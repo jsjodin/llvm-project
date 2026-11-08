@@ -19,7 +19,7 @@ class OpenMPPass<string passArg, string operation = "">
 def FunctionFilteringPass : OpenMPPass<"omp-function-filter"> {
   let summary = "Filters out functions intended for the host when compiling "
                 "for an OpenMP target device.";
-  let dependentDialects = ["LLVM::LLVMDialect"];
+  let dependentDialects = ["LLVM::LLVMDialect", "ub::UBDialect"];
 }
 
 def HostOpFilteringPass : OpenMPPass<"omp-host-op-filter"> {
