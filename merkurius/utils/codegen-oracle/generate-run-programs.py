@@ -13,7 +13,11 @@ earlier ones:
 - semidet predicates that switch on an int, and are called in conditions,
   where their output is used;
 - recursive functions, both tail recursive, with an accumulator, and not;
-- float functions, printed with io.write_float;
+- float functions, printed with io.write_float, and with --float32
+  float32 functions, printed with io.write_float32, whose every operation
+  rounds to single precision (docs/INPROGRESS.md, Sized floating point
+  types), which compare-runs.py has mmc compute with the stand-ins of
+  utils/conformance/emulation, in C's float;
 - for the types of generate-layout-programs.py, a function that builds a
   value from an int and one that folds a value into an int, by clauses.
 
@@ -24,7 +28,7 @@ on fixed arguments and, in a loop, on arguments computed at run time, and
 prints the results. The modules are det and print only, so that their
 output is the comparison.
 
-Usage: generate-run-programs.py [--seed N] [--count N] DIR
+Usage: generate-run-programs.py [--seed N] [--count N] [--float32] DIR
 """
 
 import argparse
@@ -51,8 +55,10 @@ def nonzero(rng):
 
 
 class Generator:
-    def __init__(self, rng):
+    def __init__(self, rng, float32=False):
         self.rng = rng
+        self.float32 = float32
+        self.floats32 = []     # names of float32 functions of an int
         self.functions = []    # names of int functions of two ints
         self.pairs = []        # names of det predicates (int, int, out, out)
         self.tests = []        # names of semidet predicates (int, int)
@@ -60,7 +66,7 @@ class Generator:
         self.loops = []        # names of recursive functions (int, int) = int
         self.floats = []       # names of float functions of an int
         self.code = []
-        self.layouts = layouts.Generator(rng)
+        self.layouts = layouts.Generator(rng, float32=float32)
         self.terms = []        # types with make_ and sum_ functions
         self.folds = {}        # key -> code of a fold helper
 
@@ -223,21 +229,30 @@ class Generator:
                 % (name, name, step, name, rng.randint(-3, 3), PRIME))
         self.loops.append(name)
 
-    def fexpr(self, depth=0):
+    def fexpr(self, depth=0, suffix=""):
+        """An expression of F, of type float, or with suffix "f32" of type
+        float32."""
         rng = self.rng
+        # A float32 literal, in parentheses if it is negative, so that it
+        # stays one term; a float's as it was before --float32.
+        lit = lambda x: ("%s%s" % (repr(x), suffix) if x >= 0 or not suffix
+                         else "(%s%s)" % (repr(x), suffix))
         if depth >= MAX_DEPTH or rng.random() < 0.3:
-            return rng.choice(["F", "F", "%s" % repr(rng.randint(-8, 8) + rng.choice([0.0, 0.5, 0.25]))])
-        sub = lambda: self.fexpr(depth + 1)
+            return rng.choice(["F", "F", lit(rng.randint(-8, 8) + rng.choice([0.0, 0.5, 0.25]))])
+        sub = lambda: self.fexpr(depth + 1, suffix)
         choice = rng.choice(["add", "sub", "mul", "div", "ite", "int"])
         if choice == "add":
             return "(%s + %s)" % (sub(), sub())
         if choice == "sub":
             return "(%s - %s)" % (sub(), sub())
         if choice == "mul":
-            return "(%s * %s)" % (sub(), repr(rng.choice([-1.5, 0.5, 2.0, 3.0, 0.1])))
+            return "(%s * %s)" % (sub(), lit(rng.choice([-1.5, 0.5, 2.0, 3.0, 0.1])))
         if choice == "div":
-            return "(%s / %s)" % (sub(), repr(rng.choice([-4.0, 3.0, 7.0, 0.5])))
+            return "(%s / %s)" % (sub(), lit(rng.choice([-4.0, 3.0, 7.0, 0.5])))
         if choice == "int":
+            if suffix:
+                return "float32.cast_from_int(float32.truncate_to_int(%s) rem %d)" % (
+                    sub(), PRIME)
             return "float(float.truncate_to_int(%s) rem %d)" % (sub(), PRIME)
         return "( if %s %s %s then %s else %s )" % (
             sub(), rng.choice(["<", ">", "=<", ">="]), sub(), sub(), sub())
@@ -249,6 +264,14 @@ class Generator:
             "    R = %s.\n" % (name, name, self.fexpr()))
         self.floats.append(name)
 
+    def float32_function(self):
+        name = "h%d" % len(self.code)
+        self.code.append(
+            ":- func %s(int) = float32.\n%s(A) = R :-\n"
+            "    F = float32.cast_from_int(A),\n"
+            "    R = %s.\n" % (name, name, self.fexpr(suffix="f32")))
+        self.floats32.append(name)
+
     # Terms.
 
     def fold(self, field, variable):
@@ -257,6 +280,8 @@ class Generator:
             return variable
         if kind == "float":
             return "(float.truncate_to_int(%s) rem %d)" % (variable, PRIME)
+        if kind == "float32":
+            return "(float32.truncate_to_int(%s) rem %d)" % (variable, PRIME)
         if kind == "char":
             return "( if %s = '%s' then 7 else 1 )" % (
                 variable, self.rng.choice("abcdefghijklmnopqrstuvwxyz"))
@@ -311,6 +336,10 @@ class Generator:
         rng = self.rng
         kinds = ([self.function] * 4 + [self.pair] * 2 + [self.test] * 2 +
                  [self.switch] * 2 + [self.loop] * 2 + [self.float_function])
+        # Without --float32 the kinds, and so a seed's program, are as they
+        # were before it.
+        if self.float32:
+            kinds += [self.float32_function] * 2
         for _ in range(rng.randint(6, 12)):
             rng.choice(kinds)()
         for i in range(rng.randint(1, 3)):
@@ -322,7 +351,8 @@ class Generator:
         drives = []
 
         def show(call, kind="int"):
-            write = "io.write_float" if kind == "float" else "io.write_int"
+            write = {"float": "io.write_float",
+                     "float32": "io.write_float32"}.get(kind, "io.write_int")
             return ["io.write_string(\"%s = \", !IO)" % call.replace('"', '\\"'),
                     "%s(%s, !IO)" % (write, call), "io.nl(!IO)"]
 
@@ -361,6 +391,9 @@ class Generator:
         for g in self.floats:
             goals += show("%s(%s)" % (g, fixed()), "float")
             drives.append(["io.write_float(%s(I), !IO)" % g])
+        for g in self.floats32:
+            goals += show("%s(%s)" % (g, fixed()), "float32")
+            drives.append(["io.write_float32(%s(I), !IO)" % g])
         for t in self.terms:
             drives.append(["show_%s(make_%s(I), !IO)" % (t.name, t.name),
                            "io.write_char(' ', !IO)",
@@ -391,7 +424,8 @@ class Generator:
             ":- import_module io.\n",
             ":- pred main(io::di, io::uo) is det.\n",
             ":- implementation.\n",
-            ":- import_module char, float, int, int16, int8, list, uint32, uint8.\n\n",
+            ":- import_module char, float, %sint, int16, int8, list, uint32, "
+            "uint8.\n\n" % ("float32, " if self.float32 else ""),
             ":- func imin(int, int) = int.\nimin(A, B) = min(A, B).\n\n",
             ":- func imax(int, int) = int.\nimax(A, B) = max(A, B).\n\n",
         ]
@@ -410,6 +444,8 @@ def main():
                                      formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--seed", type=int, default=1)
     parser.add_argument("--count", type=int, default=20)
+    parser.add_argument("--float32", action="store_true",
+                        help="also make float32 functions and fields")
     parser.add_argument("dir")
     args = parser.parse_args()
     os.makedirs(args.dir, exist_ok=True)
@@ -417,7 +453,7 @@ def main():
         rng = random.Random(args.seed * 100019 + i)
         name = "runs_%d_%d" % (args.seed, i)
         with open(os.path.join(args.dir, name + ".m"), "w") as f:
-            f.write(Generator(rng).module(name))
+            f.write(Generator(rng, args.float32).module(name))
 
 
 if __name__ == "__main__":

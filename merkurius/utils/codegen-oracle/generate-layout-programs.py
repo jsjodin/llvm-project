@@ -8,7 +8,9 @@ constants and constructors with arguments, whose number is chosen around the
 primary tags' boundaries, 7, 8 and 9 constructors with arguments, with and
 without constants, so that some share the last tag and have secondary tags.
 An argument is an int, a float, a char or a sized integer, which are
-narrower than a word, an earlier type, the type itself, a list or a tuple.
+narrower than a word, or with --float32 a float32 (docs/INPROGRESS.md,
+Sized floating point types), which compare-runs.py has mmc run with the
+stand-ins of utils/conformance/emulation, an earlier type, the type itself, a list or a tuple.
 Each value printed first goes through polymorphic code, where it is a word,
 and must come out as it went in. For each type the module
 prints every constructor (a switch), gives each one a code (a function by
@@ -28,7 +30,8 @@ code, which boxes and unboxes a record by its type_info, copies, fills and
 resizes the array, and writes, unifies and compares arrays. A read comes
 before the array is passed to an `in` argument, which shares it.
 
-Usage: generate-layout-programs.py [--seed N] [--count N] [--arrays] DIR
+Usage: generate-layout-programs.py [--seed N] [--count N] [--arrays]
+                                   [--float32] DIR
 """
 
 import argparse
@@ -71,7 +74,7 @@ def contains(field, t):
 
 def type_string(field):
     kind = field[0]
-    if kind in ("int", "float", "char") or kind in SIZED:
+    if kind in ("int", "float", "float32", "char") or kind in SIZED:
         return kind
     if kind == "type":
         return field[1].name
@@ -83,7 +86,7 @@ def type_string(field):
 def key(field):
     """A name for a field type, for the helpers that show it."""
     kind = field[0]
-    if kind in ("int", "float", "char") or kind in SIZED:
+    if kind in ("int", "float", "float32", "char") or kind in SIZED:
         return kind
     if kind == "type":
         return field[1].name
@@ -176,9 +179,10 @@ POLYMORPHIC_ROUTES = [
 
 
 class Generator:
-    def __init__(self, rng, arrays=False):
+    def __init__(self, rng, arrays=False, float32=False):
         self.rng = rng
         self.arrays = arrays
+        self.float32 = float32
         self.types = []
         self.helpers = {}  # key -> (field, code)
         self.values = []  # the functions that make the values
@@ -193,6 +197,10 @@ class Generator:
     def field_type(self, t, allow_self, depth=0):
         rng = self.rng
         choices = ["int", "int", "float", "char", "sized"]
+        # Without --float32 the choices, and so a seed's program, are as
+        # they were before it.
+        if self.float32:
+            choices += ["float32"]
         if self.types:
             choices += ["earlier", "earlier"]
         if allow_self:
@@ -200,7 +208,7 @@ class Generator:
         if depth == 0:
             choices += ["list", "tuple"]
         choice = rng.choice(choices)
-        if choice in ("int", "float", "char"):
+        if choice in ("int", "float", "float32", "char"):
             return (choice,)
         if choice == "sized":
             return (rng.choice(sorted(SIZED)),)
@@ -270,7 +278,7 @@ class Generator:
         kind = field[0]
         if kind == "int":
             return (field, rng.randint(-50, 50))
-        if kind == "float":
+        if kind in ("float", "float32"):
             return (field, rng.randint(-20, 20) + rng.choice([0.0, 0.25, 0.5, 0.75]))
         if kind == "char":
             return (field, rng.choice("abcdefghijklmnopqrstuvwxyz"))
@@ -295,6 +303,9 @@ class Generator:
             return str(payload) if payload >= 0 else "(%d)" % payload
         if kind == "float":
             text = repr(float(payload))
+            return text if payload >= 0 else "(%s)" % text
+        if kind == "float32":
+            text = repr(float(payload)) + "f32"
             return text if payload >= 0 else "(%s)" % text
         if kind == "char":
             return "'%s'" % payload
@@ -321,6 +332,8 @@ class Generator:
             return "io.write_int(%s, !IO)" % variable
         if kind == "float":
             return "io.write_float(%s, !IO)" % variable
+        if kind == "float32":
+            return "io.write_float32(%s, !IO)" % variable
         if kind == "char":
             return "io.write_char(%s, !IO)" % variable
         if kind in SIZED:
@@ -506,8 +519,10 @@ class Generator:
             ":- import_module io.\n",
             ":- pred main(io::di, io::uo) is det.\n",
             ":- implementation.\n",
-            ":- import_module %schar, float, int, int16, int8, list, uint32, uint8.\n\n"
-            % ("array, " if self.arrays else ""),
+            ":- import_module %schar, float, %sint, int16, int8, list, uint32, "
+            "uint8.\n\n"
+            % ("array, " if self.arrays else "",
+               "float32, " if self.float32 else ""),
         ]
         for t in self.types:
             parts.append(self.declaration(t) + "\n")
@@ -541,6 +556,8 @@ def main():
     parser.add_argument("--count", type=int, default=20)
     parser.add_argument("--arrays", action="store_true",
                         help="also put the values in arrays")
+    parser.add_argument("--float32", action="store_true",
+                        help="also give arguments of type float32")
     parser.add_argument("dir")
     args = parser.parse_args()
     os.makedirs(args.dir, exist_ok=True)
@@ -548,7 +565,7 @@ def main():
         rng = random.Random(args.seed * 100003 + i)
         name = "layouts_%d_%d" % (args.seed, i)
         with open(os.path.join(args.dir, name + ".m"), "w") as f:
-            f.write(Generator(rng, args.arrays).module(name))
+            f.write(Generator(rng, args.arrays, args.float32).module(name))
 
 
 if __name__ == "__main__":
