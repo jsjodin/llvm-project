@@ -1212,6 +1212,18 @@ mlir::LLVM::GlobalOp Lowerer::StaticCell(const TermLayout::Functor &functor,
           mlir::cast<mlir::IntegerAttr>(value.value).getValue().zext(64));
       value.type = i64;
     }
+    // A narrow float's bits, zero-extended, so that two of them are two
+    // words and not one.
+    auto real{mlir::dyn_cast<mlir::FloatType>(value.type)};
+    if (real && real.getWidth() < 64) {
+      value.kind = StaticValue::Kind::Integer;
+      value.value = rewriter_.getIntegerAttr(i64,
+          mlir::cast<mlir::FloatAttr>(value.value)
+              .getValue()
+              .bitcastToAPInt()
+              .zext(64));
+      value.type = i64;
+    }
     // A pointer in static data is its address.
     if (mlir::isa<mlir::LLVM::LLVMPointerType>(value.type)) {
       value.type = mlir::LLVM::LLVMPointerType::get(context);
@@ -3721,6 +3733,25 @@ static bool IsNarrowInteger(mlir::Type type) {
   return integer && integer.getWidth() < 64;
 }
 
+// A narrow integer's or float's, which a field holds as its whole word,
+// zero-extended from its bits.
+static bool IsNarrow(mlir::Type type) {
+  auto real{mlir::dyn_cast<mlir::FloatType>(type)};
+  return IsNarrowInteger(type) || (real && real.getWidth() < 64);
+}
+
+// A narrow value of the type from the word a field holds it in.
+static mlir::Value FromFieldWord(mlir::OpBuilder &builder, mlir::Location loc,
+    mlir::Type type, mlir::Value word) {
+  auto real{mlir::dyn_cast<mlir::FloatType>(type)};
+  if (!real) {
+    return mlir::LLVM::TruncOp::create(builder, loc, type, word);
+  }
+  mlir::Value bits{mlir::LLVM::TruncOp::create(
+      builder, loc, builder.getIntegerType(real.getWidth()), word)};
+  return mlir::LLVM::BitcastOp::create(builder, loc, type, bits);
+}
+
 // Fills a hole, as merk.construct would have stored the value there. The
 // store is into a cell just made, which a collection may have moved since:
 // the hole's address is derived from the cell's pointer, here, after any
@@ -3729,9 +3760,8 @@ void Lowerer::LowerRefStore(merk::RefStoreOp op) {
   mlir::Location loc{op.getLoc()};
   rewriter_.setInsertionPoint(op);
   mlir::Value value{LoweredValue(op->getOperand(0), loc)};
-  if (IsNarrowInteger(value.getType())) {
-    value = mlir::LLVM::ZExtOp::create(
-        rewriter_, loc, rewriter_.getI64Type(), value);
+  if (IsNarrow(value.getType())) {
+    value = ToBits(value, loc);
   }
   mlir::Value cell{LoweredValue(op->getOperand(1), loc)};
   mlir::Value address{mlir::LLVM::GEPOp::create(rewriter_, loc, cell.getType(),
@@ -5638,10 +5668,11 @@ void Lowerer::LowerMrt() {
           mlir::Type type{load.getValue().getType()};
           mlir::Value address{OffsetBytes(load.getCell(),
               8 * static_cast<std::int64_t>(load.getWord()), loc)};
-          if (IsNarrowInteger(type)) {
+          if (IsNarrow(type)) {
             mlir::Value word{
                 mlir::LLVM::LoadOp::create(rewriter_, loc, i64, address, 8)};
-            rewriter_.replaceOpWithNewOp<mlir::LLVM::TruncOp>(load, type, word);
+            rewriter_.replaceOp(
+                load, FromFieldWord(rewriter_, loc, type, word));
           } else {
             rewriter_.replaceOpWithNewOp<mlir::LLVM::LoadOp>(
                 load, type, address, 8);
@@ -5649,8 +5680,8 @@ void Lowerer::LowerMrt() {
         })
         .Case([&](mrt::FieldStoreOp store) {
           mlir::Value value{store.getValue()};
-          if (IsNarrowInteger(value.getType())) {
-            value = mlir::LLVM::ZExtOp::create(rewriter_, loc, i64, value);
+          if (IsNarrow(value.getType())) {
+            value = ToBits(value, loc);
           }
           mlir::LLVM::StoreOp::create(rewriter_, loc, value,
               OffsetBytes(store.getCell(),
