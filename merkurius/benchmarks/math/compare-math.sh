@@ -50,8 +50,9 @@ fi
 "$build/bin/clang" -x hip -O2 --offload-arch="$arch" --rocm-path="$rocm" \
   "$here/$base.hip" -L"$rocm/lib" -lamdhip64 -lm \
   -Wl,-rpath,"$rocm/lib" -o "$out/hip"
+# Its module file goes with the programs, not into the working directory.
 "$build/bin/flang" -O2 -fopenmp --offload-arch="$arch" "${flags[@]}" \
-  "$here/$base.f90" -o "$out/fortran"
+  -module-dir "$out" "$here/$base.f90" -o "$out/fortran"
 
 progs=(merkurius c hip fortran)
 : > "$out/results"
