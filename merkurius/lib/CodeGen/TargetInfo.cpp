@@ -14,6 +14,7 @@
 #include "mlir/Dialect/OpenMP/Utils/Utils.h"
 #include "mlir/IR/Builders.h"
 #include "mlir/Target/LLVMIR/Import.h"
+#include "llvm/MC/MCSubtargetInfo.h"
 #include "llvm/MC/TargetRegistry.h"
 #include "llvm/ADT/StringMap.h"
 #include "llvm/Support/MathExtras.h"
@@ -60,6 +61,16 @@ std::unique_ptr<TargetInfo> TargetInfo::Make(const TargetOptions &options,
       llvm::TargetRegistry::lookupTarget(info->triple_, error)};
   if (!target) {
     return nullptr;
+  }
+  // A CPU the target does not know is an error, as Clang's -fc1 has it,
+  // where LLVM would warn and compile for the baseline.
+  if (!info->options_.cpu.empty()) {
+    std::unique_ptr<llvm::MCSubtargetInfo> subtarget{
+        target->createMCSubtargetInfo(info->triple_, "", "")};
+    if (subtarget && !subtarget->isCPUStringValid(info->options_.cpu)) {
+      error = "unknown target CPU '" + info->options_.cpu + "'";
+      return nullptr;
+    }
   }
   // Code generation for an AMD GPU is at -O2 unless -O was given
   // (TargetOptions::optimizationLevelGiven); the passes before it follow -O.

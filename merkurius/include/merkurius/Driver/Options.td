@@ -242,6 +242,14 @@ def c : Flag<["-"], "c">,
   HelpText<"Compile each module to an object file, without linking">;
 def target_EQ : Joined<["--"], "target=">, MetaVarName<"<triple>">,
   HelpText<"Compile and link for the target <triple>">;
+def march_EQ : Joined<["-"], "march=">, MetaVarName<"<cpu>">,
+  HelpText<"On x86, compile the host's code for the CPU <cpu>, such as "
+           "znver3, or for this machine's with native, as Clang's -march= "
+           "does">;
+def mcpu_EQ : Joined<["-"], "mcpu=">, MetaVarName<"<cpu>">,
+  HelpText<"On targets other than x86, such as AArch64, compile the host's "
+           "code for the CPU <cpu>, or for this machine's with native, as "
+           "Clang's -mcpu= does">;
 def offload_arch_EQ : CommaJoined<["--"], "offload-arch=">,
   MetaVarName<"<gpus>">,
   HelpText<"With -fopenmp, compile the target regions for the GPUs <gpus> "
