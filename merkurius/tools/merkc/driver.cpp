@@ -21,8 +21,11 @@
 #include "llvm/Support/Path.h"
 #include "llvm/Support/Program.h"
 #include "llvm/Support/raw_ostream.h"
+#include "llvm/ADT/StringMap.h"
 #include "llvm/TargetParser/AMDGPUTargetParser.h"
+#include "llvm/TargetParser/Host.h"
 #include "llvm/TargetParser/Triple.h"
+#include <algorithm>
 #include <string>
 #include <vector>
 
@@ -69,6 +72,57 @@ static bool isLinkerInput(llvm::StringRef input) {
   llvm::StringRef name{llvm::sys::path::filename(input)};
   return name.ends_with(".o") || name.ends_with(".a") ||
       name.ends_with(".so") || name.contains(".so.");
+}
+
+// The host's CPU and features, for each -fc1 job that compiles the host's
+// code, as Clang's driver gives them: -march= on x86 and -mcpu= on other
+// targets, each a CPU's name, or native for this machine's CPU with each of
+// its features turned on or off. Without either, the backend's baseline for
+// the triple, as before. -fc1 rejects a CPU its target does not know. What a
+// target's CPU has decides, for one, whether float16 and bfloat16 have
+// instructions of their own (docs/INPROGRESS.md, Sized floating point
+// types).
+static bool getHostCPUOptions(
+    const InputArgList &args, std::vector<std::string> &options) {
+  llvm::Triple triple{llvm::Triple::normalize(args.hasArg(OPT_target_EQ)
+          ? args.getLastArgValue(OPT_target_EQ).str()
+          : llvm::sys::getDefaultTargetTriple())};
+  const llvm::opt::Arg *march{args.getLastArg(OPT_march_EQ)};
+  const llvm::opt::Arg *mcpu{args.getLastArg(OPT_mcpu_EQ)};
+  if (triple.isX86() && mcpu) {
+    reportError("unsupported option '-mcpu=' for target '" + triple.str() +
+        "': give the CPU with -march=, as for Clang");
+    return false;
+  }
+  // Other targets' -march= is an architecture with extensions, such as
+  // AArch64's armv8.2-a+fp16, which the driver does not parse yet.
+  if (!triple.isX86() && march) {
+    reportError("not yet implemented: -march= for target '" + triple.str() +
+        "'; give the CPU with -mcpu=");
+    return false;
+  }
+  const llvm::opt::Arg *arg{triple.isX86() ? march : mcpu};
+  if (!arg) {
+    return true;
+  }
+  llvm::StringRef cpu{arg->getValue()};
+  if (cpu != "native") {
+    options.insert(options.end(), {"-target-cpu", cpu.str()});
+    return true;
+  }
+  options.insert(
+      options.end(), {"-target-cpu", llvm::sys::getHostCPUName().str()});
+  llvm::StringMap<bool> features{llvm::sys::getHostCPUFeatures()};
+  std::vector<std::string> names;
+  for (const auto &feature : features) {
+    names.push_back(feature.getKey().str());
+  }
+  std::sort(names.begin(), names.end());
+  for (const std::string &name : names) {
+    options.insert(options.end(),
+        {"-target-feature", (features[name] ? "+" : "-") + name});
+  }
+  return true;
 }
 
 // The options the driver passes on to each -fc1 job: for the host, or with
@@ -509,6 +563,10 @@ static bool buildJobs(const InputArgList &args, llvm::StringRef executable,
     reportError("no input files");
     return false;
   }
+  std::vector<std::string> hostCPUOptions;
+  if (!getHostCPUOptions(args, hostCPUOptions)) {
+    return false;
+  }
   bool preprocess{args.hasArg(OPT_E)};
   bool assemble{!preprocess && args.hasArg(OPT_S)};
   bool compile{!preprocess && !assemble && args.hasArg(OPT_c)};
@@ -555,10 +613,11 @@ static bool buildJobs(const InputArgList &args, llvm::StringRef executable,
       ok = false;
       continue;
     }
-    std::vector<std::string> hostOptions;
+    std::vector<std::string> hostOptions{hostCPUOptions};
     if (processImages) {
-      hostOptions = addProcessImageJobs(
-          args, executable, input, archs, processModuleDirs, jobs, temporaries);
+      std::vector<std::string> images{addProcessImageJobs(args, executable,
+          input, archs, processModuleDirs, jobs, temporaries)};
+      hostOptions.insert(hostOptions.end(), images.begin(), images.end());
     }
     if (offload) {
       std::string object{link ? temporaries.Name(

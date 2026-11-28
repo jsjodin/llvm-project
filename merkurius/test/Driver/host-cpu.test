@@ -1,0 +1,51 @@
+The host's CPU, as Clang's driver gives it: -march= on x86, and -mcpu= on
+other targets, is passed on to -fc1 as -target-cpu. native is this
+machine's CPU with each of its features. Without either, -fc1 gets none
+and compiles for the triple's baseline.
+
+RUN: merkc -### -c --target=x86_64-unknown-linux-gnu %S/Inputs/sumsq.m 2>&1 \
+RUN:   | FileCheck %s --check-prefix=NONE
+NONE: "-fc1" "-emit-obj"
+NONE-NOT: -target-cpu
+
+RUN: merkc -### -c --target=x86_64-unknown-linux-gnu -march=znver3 \
+RUN:   %S/Inputs/sumsq.m 2>&1 | FileCheck %s --check-prefix=MARCH
+MARCH: "-fc1" "-emit-obj" {{.*}}"-target-cpu" "znver3"
+MARCH-NOT: -target-feature
+
+The last -march= is the one.
+RUN: merkc -### -c --target=x86_64-unknown-linux-gnu -march=haswell \
+RUN:   -march=znver3 %S/Inputs/sumsq.m 2>&1 | FileCheck %s --check-prefix=MARCH
+
+RUN: merkc -### -c --target=x86_64-unknown-linux-gnu -march=native \
+RUN:   %S/Inputs/sumsq.m 2>&1 | FileCheck %s --check-prefix=NATIVE
+NATIVE: "-fc1" "-emit-obj" {{.*}}"-target-cpu" "{{[^"]+}}" "-target-feature" "{{[-+][^"]+}}"
+
+RUN: merkc -### -c --target=aarch64-unknown-linux-gnu -mcpu=neoverse-v2 \
+RUN:   %S/Inputs/sumsq.m 2>&1 | FileCheck %s --check-prefix=MCPU
+MCPU: "-fc1" "-emit-obj" {{.*}}"-target-cpu" "neoverse-v2"
+
+On x86 -mcpu= is an error, as for Clang; on other targets -march= is not
+parsed yet.
+RUN: not merkc -### -c --target=x86_64-unknown-linux-gnu -mcpu=znver3 \
+RUN:   %S/Inputs/sumsq.m 2>&1 | FileCheck %s --check-prefix=X86-MCPU
+X86-MCPU: error: unsupported option '-mcpu=' for target 'x86_64-unknown-linux-gnu': give the CPU with -march=, as for Clang
+RUN: not merkc -### -c --target=aarch64-unknown-linux-gnu -march=armv8.2-a \
+RUN:   %S/Inputs/sumsq.m 2>&1 | FileCheck %s --check-prefix=ARM-MARCH
+ARM-MARCH: error: not yet implemented: -march= for target 'aarch64-unknown-linux-gnu'; give the CPU with -mcpu=
+
+-fc1 rejects a CPU its target does not know, where LLVM would warn and
+compile for the baseline.
+RUN: not merkc -fc1 -emit-llvm -triple x86_64-unknown-linux-gnu \
+RUN:   -target-cpu bogus %S/Inputs/scale32.m -o - 2>&1 \
+RUN:   | FileCheck %s --check-prefix=BOGUS
+BOGUS: error: unknown target CPU 'bogus'
+
+The CPU reaches code generation: a float32 multiply is SSE's at the
+baseline, and AVX's for znver3.
+RUN: merkc -S --target=x86_64-unknown-linux-gnu %S/Inputs/scale32.m -o - \
+RUN:   | FileCheck %s --check-prefix=BASE
+BASE: {{^}}	mulss
+RUN: merkc -S --target=x86_64-unknown-linux-gnu -march=znver3 \
+RUN:   %S/Inputs/scale32.m -o - | FileCheck %s --check-prefix=ZNVER3
+ZNVER3: {{^}}	vmulss

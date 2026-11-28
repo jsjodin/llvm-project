@@ -7374,8 +7374,18 @@ std::unique_ptr<llvm::Module> TranslateToLLVMIR(mlir::ModuleOp module,
 std::vector<std::string> ForeignCodeOptions(const TargetInfo &target) {
   std::vector<std::string> options{"--target=" + target.triple().str(),
       "-O" + std::to_string(target.options().optimizationLevel)};
+  // Clang takes x86's CPU with -march= and rejects -mcpu= there. The
+  // features, as -march=native gives them, go to Clang's -cc1.
   if (!target.options().cpu.empty()) {
-    options.push_back("-mcpu=" + target.options().cpu);
+    options.push_back((target.triple().isX86() ? "-march=" : "-mcpu=") +
+        target.options().cpu);
+  }
+  llvm::SmallVector<llvm::StringRef> features;
+  llvm::StringRef{target.options().features}.split(
+      features, ',', -1, /*KeepEmpty=*/false);
+  for (llvm::StringRef feature : features) {
+    options.insert(options.end(),
+        {"-Xclang", "-target-feature", "-Xclang", feature.str()});
   }
   return options;
 }

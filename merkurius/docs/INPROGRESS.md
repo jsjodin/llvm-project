@@ -9725,13 +9725,21 @@ or a NaN has none, as it has no literal.
        stand-ins. Without the flag a seed's program is as it was.
        First runs, 2026-11-28: 80 layout programs (40 with arrays),
        30 class and 40 run programs, at -O0 and -O2 and with 64-byte
-       heap chunks, all as mmc's. Distribution tests
-       wait for NODES in templates. CodeGen tests that check IR need
-       their own float32 checks, to decide when they come up.
+       heap chunks, all as mmc's.
 3. `float16` and `bfloat16`, the same, arrays packed as the sized
    integers' are, arithmetic left to the backend; the driver's `-march`
    and `-mcpu` for the host, passed to `-fc1`'s `-target-cpu` and
    `-target-feature`.
+   - *Driver built 2026-11-28,* as Clang's: on x86 `-march=` gives the
+     CPU and `-mcpu=` is an error; on other targets `-mcpu=` gives it
+     and `-march=`, an architecture with extensions there, is a NYI
+     error. `native` is this machine's CPU with each of its features
+     (`llvm::sys::getHostCPUFeatures`). Without either, no CPU, the
+     triple's baseline as before. Clang names it, `x86-64`, which gives
+     the same instructions in a different order (its scheduling model;
+     checked 2026-11-28), so merkc keeps naming none. `-fc1` rejects a CPU its target does not know.
+     Foreign C gets the CPU (`-march=` on x86) and the features.
+     test/Driver/host-cpu.test.
 
 **Deferred, decided with the user 2026-11-28: `float128`.** Rare: quad
 precision appears in a few scientific codes (ill-conditioned problems,
