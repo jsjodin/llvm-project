@@ -9701,9 +9701,24 @@ or a NaN has none, as it has no literal.
        tests, which wait for NODES in templates, and
        c-data-passing-conventions/run-primitive-types, whose C code
        takes a double: float32 through the foreign language interface
-       is a question of its own, to decide when it comes up. CodeGen
-       tests that check IR need their own float32 checks, to decide
-       then too. Distribution tests
+       is a question of its own, to decide when it comes up.
+     - CodeGen and unit tests, decided with the user 2026-11-28: the 124
+       CodeGen tests that use float stay float, as the Conformance
+       templates cover their data paths. Instead float32 has its own:
+       CodeGen/float32-lowering.m checks the IR of its arithmetic,
+       negation, division check, packed arrays and descriptor, and
+       float32-fields.m a cell's fields (a bug: a float32 field was 4
+       bytes, and a static cell packed two into one word). Unit tests
+       check the lexer's suffixes, the open layout and the encoder.
+     - The random programs of utils/codegen-oracle take float32 with
+       `--float32`: the layout generator's arguments, the class
+       generator's bases (float32 and a notag on one) and the run
+       generator's functions, whose operations round at each step.
+       compare-runs.py gives mmc a float32 program through the
+       stand-ins. Without the flag a seed's program is as it was.
+       First runs, 2026-11-28: 80 layout programs (40 with arrays),
+       30 class and 40 run programs, at -O0 and -O2 and with 64-byte
+       heap chunks, all as mmc's. Distribution tests
        wait for NODES in templates. CodeGen tests that check IR need
        their own float32 checks, to decide when they come up.
 3. `float16` and `bfloat16`, the same, arrays packed as the sized

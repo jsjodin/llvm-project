@@ -9,6 +9,12 @@ cannot compile is reported as "mmc stops", which is the generator's fault;
 one that merkc cannot compile, with merkc's first error, which is merkc's
 or a construct it has not implemented. Exits with 1 if any differ.
 
+A program that imports float32, which mmc has not got, is compiled by mmc
+with the stand-ins of utils/conformance/emulation, which compute in C's
+float, through instantiate.py's rewriting of its literals, and what mmc's
+program prints is rewritten as merkc's programs print a float32
+(docs/INPROGRESS.md, Sized floating point types).
+
 Usage: compare-runs.py --merkc MERKC --mmc MMC [--levels 0 2]
                        [--chunk-bytes 64 ...] [--jobs N] FILE...
 """
@@ -16,10 +22,15 @@ Usage: compare-runs.py --merkc MERKC --mmc MMC [--levels 0 2]
 import argparse
 import concurrent.futures
 import os
+import re
 import shutil
 import subprocess
 import sys
 import tempfile
+
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                                "..", "conformance"))
+import instantiate  # noqa: E402
 
 
 def run(command, cwd, env=None, timeout=120):
@@ -49,7 +60,15 @@ def compare(path, args):
     module = os.path.splitext(os.path.basename(path))[0]
     with tempfile.TemporaryDirectory(prefix="compare-runs-") as tmp:
         # mmc wants the file named after the module, in its own directory.
-        shutil.copy(path, os.path.join(tmp, module + ".m"))
+        with open(path, encoding="utf-8") as f:
+            text = f.read()
+        float32 = re.search(r"^:- import_module .*\bfloat32\b", text, re.M)
+        if float32:
+            text = instantiate.for_mmc(text, "float32")
+            for stand_in in instantiate.EMULATED["float32"]:
+                shutil.copy(os.path.join(instantiate.EMULATION, stand_in), tmp)
+        with open(os.path.join(tmp, module + ".m"), "w", encoding="utf-8") as f:
+            f.write(text)
         # mmc runs its own tools, such as mkinit, from beside it.
         env = dict(os.environ)
         env["PATH"] = os.path.dirname(os.path.abspath(args.mmc)) + os.pathsep + env.get("PATH", "")
@@ -58,6 +77,8 @@ def compare(path, args):
             lines = (out + err).splitlines()
             return next((l for l in lines if "error" in l), "") or "\n".join(lines[-3:])
         code, expected, _ = run([os.path.join(tmp, module)], tmp)
+        if float32:
+            expected = instantiate.normalise(expected, "float32")
         problems = []
         for level in args.levels:
             binary = os.path.join(tmp, "merkc-O%s" % level)
