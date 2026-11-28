@@ -9697,8 +9697,12 @@ or a NaN has none, as it has no literal.
        `(float32.lit("1.5"))`, so that a minus before it negates it.
      - Left as they are: tests of float syntax or of float itself
        (syntax/tokens/run-floats, float-types/), reject-, nyi-, warn-
-       and differs- tests, which are not templates, the distribution
-       tests, which wait for NODES in templates.
+       and differs- tests, which are not templates.
+     - Distribution (2026-11-28): a template may have NODES, its
+       Erlang translation instantiated for each type before nodes.py
+       runs it. run-remote-requests is one, the only distribution test
+       that sends floats; it sends 0.1 too, which a float32 keeps in
+       single precision across the wire.
      - c-data-passing-conventions/run-primitive-types is a template
        too (2026-11-28): a float32 is C's float, MR_Float32, both ways,
        as library/float32.m's foreign_procs already take it. @CT@,

@@ -7,42 +7,67 @@
 % types; pipelined requests are answered in order, as messages between two
 % processes arrive in order; and a reply can go to a third mailbox. The
 % oracle is a translation into distributed Erlang, which the design follows.
+% It is a template, run for float and float32: 0.1 shows that a float32
+% crosses the wire as it is, in single precision.
 % MERKC-FLAGS: -fprocess-declarations
 % TRANSLATION: Inputs/remote_requests_translation.erl
 % NODES: server client
 %
-% RUN: merkc -O0 -fprocess-declarations %s -o %t0
-% RUN: %nodes %t0 server client | FileCheck %s --check-prefix=OUTPUT --match-full-lines --strict-whitespace
-% RUN: env MERK_GC_EVERY_ALLOC=1 %nodes %t0 server client | FileCheck %s --check-prefix=OUTPUT --match-full-lines --strict-whitespace
-% RUN: merkc -O2 -fprocess-declarations %s -o %t2
-% RUN: %nodes %t2 server client | FileCheck %s --check-prefix=OUTPUT --match-full-lines --strict-whitespace
-% RUN: env MERK_GC_EVERY_ALLOC=1 %nodes %t2 server client | FileCheck %s --check-prefix=OUTPUT --match-full-lines --strict-whitespace
-% OUTPUT:server: served 1009 requests
-% OUTPUT-NEXT:client: connected
-% OUTPUT-NEXT:client: the server is another node: yes
-% OUTPUT-NEXT:client: echo is on the server: yes
-% OUTPUT-NEXT:client: echoed: message(int(42))
-% OUTPUT-NEXT:client: echoed: message(int(-9223372036854775808))
-% OUTPUT-NEXT:client: echoed: message(text(""))
-% OUTPUT-NEXT:client: echoed: message(text("a string with \"quotes\" and a\nnewline"))
-% OUTPUT-NEXT:client: echoed: message(floats([0.5, -1.25, 100.0]))
-% OUTPUT-NEXT:client: echoed: message(pair(int(1), pair(text("two"), none)))
-% OUTPUT-NEXT:client: echoed: message(values([none, int(3), values([]), values([text("x")])]))
-% OUTPUT-NEXT:client: echoed: message(values([int(1), int(4), int(9), int(16), int(25), int(36), int(49), int(64), int(81), int(100), int(121), int(144)]))
-% OUTPUT-NEXT:client: 1000 pipelined replies in order: yes
-% OUTPUT-NEXT:client: message(text("to a third mailbox"))
-% OUTPUT-NOT:{{.}}
+% RUN: %instantiate %s float %t.float.d
+% RUN: merkc -O0 -fprocess-declarations %t.float.d/run_remote_requests_float.m -o %t.float.0
+% RUN: %nodes %t.float.0 server client | FileCheck %s --check-prefix=OUTPUT-FLOAT --match-full-lines --strict-whitespace
+% RUN: env MERK_GC_EVERY_ALLOC=1 %nodes %t.float.0 server client | FileCheck %s --check-prefix=OUTPUT-FLOAT --match-full-lines --strict-whitespace
+% RUN: merkc -O2 -fprocess-declarations %t.float.d/run_remote_requests_float.m -o %t.float.2
+% RUN: %nodes %t.float.2 server client | FileCheck %s --check-prefix=OUTPUT-FLOAT --match-full-lines --strict-whitespace
+% RUN: env MERK_GC_EVERY_ALLOC=1 %nodes %t.float.2 server client | FileCheck %s --check-prefix=OUTPUT-FLOAT --match-full-lines --strict-whitespace
+% OUTPUT-FLOAT:server: served 1009 requests
+% OUTPUT-FLOAT-NEXT:client: connected
+% OUTPUT-FLOAT-NEXT:client: the server is another node: yes
+% OUTPUT-FLOAT-NEXT:client: echo is on the server: yes
+% OUTPUT-FLOAT-NEXT:client: echoed: message(int(42))
+% OUTPUT-FLOAT-NEXT:client: echoed: message(int(-9223372036854775808))
+% OUTPUT-FLOAT-NEXT:client: echoed: message(text(""))
+% OUTPUT-FLOAT-NEXT:client: echoed: message(text("a string with \"quotes\" and a\nnewline"))
+% OUTPUT-FLOAT-NEXT:client: echoed: message(floats([0.5, -1.25, 100.0, 0.1]))
+% OUTPUT-FLOAT-NEXT:client: echoed: message(pair(int(1), pair(text("two"), none)))
+% OUTPUT-FLOAT-NEXT:client: echoed: message(values([none, int(3), values([]), values([text("x")])]))
+% OUTPUT-FLOAT-NEXT:client: echoed: message(values([int(1), int(4), int(9), int(16), int(25), int(36), int(49), int(64), int(81), int(100), int(121), int(144)]))
+% OUTPUT-FLOAT-NEXT:client: 1000 pipelined replies in order: yes
+% OUTPUT-FLOAT-NEXT:client: message(text("to a third mailbox"))
+% OUTPUT-FLOAT-NOT:{{.}}
+% RUN: %instantiate %s float32 %t.float32.d
+% RUN: merkc -O0 -fprocess-declarations %t.float32.d/run_remote_requests_float32.m -o %t.float32.0
+% RUN: %nodes %t.float32.0 server client | FileCheck %s --check-prefix=OUTPUT-FLOAT32 --match-full-lines --strict-whitespace
+% RUN: env MERK_GC_EVERY_ALLOC=1 %nodes %t.float32.0 server client | FileCheck %s --check-prefix=OUTPUT-FLOAT32 --match-full-lines --strict-whitespace
+% RUN: merkc -O2 -fprocess-declarations %t.float32.d/run_remote_requests_float32.m -o %t.float32.2
+% RUN: %nodes %t.float32.2 server client | FileCheck %s --check-prefix=OUTPUT-FLOAT32 --match-full-lines --strict-whitespace
+% RUN: env MERK_GC_EVERY_ALLOC=1 %nodes %t.float32.2 server client | FileCheck %s --check-prefix=OUTPUT-FLOAT32 --match-full-lines --strict-whitespace
+% OUTPUT-FLOAT32:server: served 1009 requests
+% OUTPUT-FLOAT32-NEXT:client: connected
+% OUTPUT-FLOAT32-NEXT:client: the server is another node: yes
+% OUTPUT-FLOAT32-NEXT:client: echo is on the server: yes
+% OUTPUT-FLOAT32-NEXT:client: echoed: message(int(42))
+% OUTPUT-FLOAT32-NEXT:client: echoed: message(int(-9223372036854775808))
+% OUTPUT-FLOAT32-NEXT:client: echoed: message(text(""))
+% OUTPUT-FLOAT32-NEXT:client: echoed: message(text("a string with \"quotes\" and a\nnewline"))
+% OUTPUT-FLOAT32-NEXT:client: echoed: message(floats([0.5f32, -1.25f32, 100.0f32, 0.1f32]))
+% OUTPUT-FLOAT32-NEXT:client: echoed: message(pair(int(1), pair(text("two"), none)))
+% OUTPUT-FLOAT32-NEXT:client: echoed: message(values([none, int(3), values([]), values([text("x")])]))
+% OUTPUT-FLOAT32-NEXT:client: echoed: message(values([int(1), int(4), int(9), int(16), int(25), int(36), int(49), int(64), int(81), int(100), int(121), int(144)]))
+% OUTPUT-FLOAT32-NEXT:client: 1000 pipelined replies in order: yes
+% OUTPUT-FLOAT32-NEXT:client: message(text("to a third mailbox"))
+% OUTPUT-FLOAT32-NOT:{{.}}
 :- module run_remote_requests.
 :- interface.
 :- import_module io.
 :- pred main(io::di, io::uo) is det.
 :- implementation.
-:- import_module bool, int, list, maybe, process, string.
+:- import_module bool, @TM@, int, list, maybe, process, string.
 
 :- type value
     --->    int(int)
     ;       text(string)
-    ;       floats(list(float))
+    ;       floats(list(@T@))
     ;       pair(value, value)
     ;       values(list(value))
     ;       none.
@@ -137,7 +162,7 @@ requests(Echo, !IO) :-
         int(-9223372036854775808),
         text(""),
         text("a string with \"quotes\" and a\nnewline"),
-        floats([0.5, -1.25, 100.0]),
+        floats([0.5@S@, -1.25@S@, 100.0@S@, 0.1@S@]),
         pair(int(1), pair(text("two"), none)),
         values([none, int(3), values([]), values([text("x")])]),
         values(list.map(func(I) = int(I * I), 1 .. 12))

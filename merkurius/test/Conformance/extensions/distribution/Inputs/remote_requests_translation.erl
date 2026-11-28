@@ -5,6 +5,8 @@
 -export([main/1]).
 -mode(compile).
 -include("nodes.hrl").
+% A template, as the test is: FLOAT_TYPE is the instance's type.
+-define(FLOAT_TYPE, @T@).
 -include("../../gpu-processes/Inputs/mercury_write.hrl").
 
 main(["server"]) ->
@@ -39,7 +41,7 @@ requests(Echo) ->
         {int, -9223372036854775808},
         {text, <<"">>},
         {text, <<"a string with \"quotes\" and a\nnewline">>},
-        {floats, [0.5, -1.25, 100.0]},
+        {floats, [0.5, -1.25, 100.0, ?R(0.1)]},
         {pair, {int, 1}, {pair, {text, <<"two">>}, none}},
         {values, [none, {int, 3}, {values, []}, {values, [{text, <<"x">>}]}]},
         {values, [{int, I * I} || I <- lists:seq(1, 12)]}

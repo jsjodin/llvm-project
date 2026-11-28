@@ -69,7 +69,8 @@ end of the header. Other header lines are the author's:
                                   translation, are run once for each, by
                                   utils/conformance/nodes.py, which
                                   prints each node's output prefixed with
-                                  its role
+                                  its role; a template's translation is
+                                  instantiated for each type first
   % ORACLE: none                  expectations written by hand, which the
                                   script leaves as they are, for a test of an
                                   extension that has no translation, as an
@@ -207,8 +208,6 @@ class Test:
         if self.template:
             if self.kind != "run":
                 raise TestError("only a run- test is a template")
-            if self.nodes:
-                raise TestError("a template has no NODES yet")
             if self.mmc_program and not self.mmc_program.endswith(
                     (".mt", ".erl", ".pl")):
                 raise TestError("a template's TRANSLATION is a template, "
@@ -312,6 +311,11 @@ def mmc_run(test, mmc, type_name=None):
         ".erl": ["escript"],
     }
     extension = os.path.splitext(test.mmc_program or "")[1]
+    if test.nodes and test.template:
+        with tempfile.TemporaryDirectory() as tmp:
+            program = write_translation_instance(test, type_name, tmp)
+            status, out = run_nodes(["--erlang", program], test.nodes)
+            return status, instantiate.normalise(out, type_name)
     if test.nodes:
         program = os.path.join(os.path.dirname(test.path), test.mmc_program)
         return run_nodes(["--erlang", program], test.nodes)
@@ -349,28 +353,34 @@ def mmc_run(test, mmc, type_name=None):
         return status, out
 
 
-def run_translation_instance(test, interpreter, type_name):
-    """A template's translation into Erlang or Prolog, instantiated for
-    the type in a directory of its own, with the files it includes or
-    loads named by their paths, and its output as merkc's program would
-    print it."""
+def write_translation_instance(test, type_name, directory):
+    """Writes a template's translation into Erlang or Prolog, instantiated
+    for the type, to the directory, with the files it includes or loads
+    named by their paths, and returns its path."""
     program = os.path.join(os.path.dirname(test.path), test.mmc_program)
     here = os.path.dirname(program)
+    with open(program, encoding="utf-8") as f:
+        try:
+            text = instantiate.substitute(f.read(), type_name)
+        except ValueError as e:
+            raise TestError(str(e))
+    text = re.sub(r'^-include\("([^"/][^"]*)"\)',
+                  lambda m: '-include("%s")' % os.path.normpath(
+                      os.path.join(here, m.group(1))), text, flags=re.M)
+    text = re.sub(r"^:- ensure_loaded\(([a-z]\w*)\)",
+                  lambda m: ":- ensure_loaded('%s')" % os.path.join(
+                      here, m.group(1)), text, flags=re.M)
+    path = os.path.join(directory, os.path.basename(program))
+    with open(path, "w", encoding="utf-8") as f:
+        f.write(text)
+    return path
+
+
+def run_translation_instance(test, interpreter, type_name):
+    """A template's translation run by its interpreter in a directory of
+    its own, and its output as merkc's program would print it."""
     with tempfile.TemporaryDirectory() as tmp:
-        with open(program, encoding="utf-8") as f:
-            try:
-                text = instantiate.substitute(f.read(), type_name)
-            except ValueError as e:
-                raise TestError(str(e))
-        text = re.sub(r'^-include\("([^"/][^"]*)"\)',
-                      lambda m: '-include("%s")' % os.path.normpath(
-                          os.path.join(here, m.group(1))), text, flags=re.M)
-        text = re.sub(r"^:- ensure_loaded\(([a-z]\w*)\)",
-                      lambda m: ":- ensure_loaded('%s')" % os.path.join(
-                          here, m.group(1)), text, flags=re.M)
-        with open(os.path.join(tmp, os.path.basename(program)), "w",
-                  encoding="utf-8") as f:
-            f.write(text)
+        program = write_translation_instance(test, type_name, tmp)
         status, out, _ = run(interpreter + [os.path.basename(program)], tmp,
                              merge=True)
         return status, instantiate.normalise(out, type_name)
