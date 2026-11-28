@@ -184,6 +184,10 @@ const TypeCtor kInt8{
     Int8, 0, 0, 0, "", "int8", nullptr, nullptr, nullptr, {}, nullptr, nullptr};
 const TypeCtor kUint16{Uint16, 0, 0, 0, "", "uint16", nullptr, nullptr, nullptr,
     {}, nullptr, nullptr};
+const TypeCtor kFloat32{Float32, 0, 0, 0, "", "float32", nullptr, nullptr,
+    nullptr, {}, nullptr, nullptr};
+const Word kArrayOfFloat32Cell[2]{
+    reinterpret_cast<Word>(&kArray), reinterpret_cast<Word>(&kFloat32)};
 const Word kArrayOfInt8Cell[2]{
     reinterpret_cast<Word>(&kArray), reinterpret_cast<Word>(&kInt8)};
 const Word kArrayOfUint16Cell[2]{
@@ -193,6 +197,17 @@ Word ArrayOfInt() { return reinterpret_cast<Word>(kArrayOfIntCell) + 1; }
 Word ArrayOfChar() { return reinterpret_cast<Word>(kArrayOfCharCell) + 1; }
 Word ArrayOfInt8() { return reinterpret_cast<Word>(kArrayOfInt8Cell) + 1; }
 Word ArrayOfUint16() { return reinterpret_cast<Word>(kArrayOfUint16Cell) + 1; }
+Word ArrayOfFloat32() {
+  return reinterpret_cast<Word>(kArrayOfFloat32Cell) + 1;
+}
+Word Float32Type() { return reinterpret_cast<Word>(&kFloat32); }
+
+// A float32's bits, as a word holds them: in its low 32.
+Word Float32Bits(float value) {
+  std::uint32_t bits;
+  std::memcpy(&bits, &value, sizeof bits);
+  return bits;
+}
 
 Word IntType() { return reinterpret_cast<Word>(&kInt); }
 Word StringType() { return reinterpret_cast<Word>(&kString); }
@@ -322,6 +337,44 @@ TEST(EncodeTest, ArrayOfUint16RoundTrip) {
   for (Word i{0}; i < 1 + 4; ++i) {
     EXPECT_EQ(decoded[i], array[i]);
   }
+}
+
+// A float32 is its 4 bytes, in a word on the wire as in memory, and an
+// array of them is packed 4 bytes to an element.
+TEST(EncodeTest, Float32ExactBytes) {
+  EXPECT_EQ(EncodeHex(Float32Bits(1.5f), Float32Type()), "0000c03f00000000");
+  EXPECT_EQ(EncodeHex(Float32Bits(-0.0f), Float32Type()), "0000008000000000");
+  // Header: 3 elements, 4 bytes each; then 1.0, -2.0, 0.25 and padding.
+  const Word array[3]{ArrayHeader(3, kArrayBytes4),
+      Float32Bits(1.0f) | Float32Bits(-2.0f) << 32, Float32Bits(0.25f)};
+  EXPECT_EQ(EncodeHex(reinterpret_cast<Word>(array), ArrayOfFloat32()),
+      "0300000000000000"
+      "0000803f000000c0"
+      "0000803e00000000");
+}
+
+TEST(EncodeTest, Float32RoundTrip) {
+  for (float value : {0.0f, 1.0f / 3.0f, -3.4028235e38f, 1.0e-45f}) {
+    Encoded encoded;
+    ASSERT_EQ(Encode(Float32Bits(value), Float32Type(), encoded), nullptr);
+    Fragment fragment;
+    Word decoded;
+    ASSERT_EQ(Decode(encoded.bytes, encoded.size, Float32Type(), fragment,
+                  decoded),
+        nullptr);
+    std::free(encoded.bytes);
+    EXPECT_EQ(decoded, Float32Bits(value));
+  }
+}
+
+// A float32's word has nothing in its high 32 bits, so that a value has one
+// encoding.
+TEST(EncodeTest, Float32IsChecked) {
+  std::uint8_t bytes[8]{0, 0, 0xc0, 0x3f, 1, 0, 0, 0};
+  Fragment fragment;
+  Word value;
+  EXPECT_NE(Decode(bytes, sizeof bytes, Float32Type(), fragment, value),
+      nullptr);
 }
 
 // The padding must be zeros, so that a value has one encoding, and the

@@ -153,6 +153,28 @@ TEST(LexerTest, Numbers) {
   EXPECT_TRUE(lexed.messages.empty());
 }
 
+// A float's suffix names its type (docs/INPROGRESS.md, Sized floating point
+// types), and is part of its token; another letter after a float is a name.
+TEST(LexerTest, FloatSuffixes) {
+  AllSources all;
+  Lexed lexed{Lex(all, "1.5f32 2e3f32 0.5f16 1.0bf16 1.5f64 1.5f 1.5fx 1.5f32x")};
+  EXPECT_EQ(lexed.Tokens(),
+      (Strings{"float 1.5f32", "float 2e3f32", "float 0.5f16", "float 1.0bf16",
+          "float 1.5f64", "float 1.5", "name f", "float 1.5", "name fx",
+          "float 1.5", "name f32x"}));
+  EXPECT_TRUE(lexed.messages.empty());
+}
+
+TEST(LexerTest, InvalidFloatSuffixes) {
+  AllSources all;
+  Lexed lexed{Lex(all, "1.5f8 1.5f128 1.5bf32")};
+  EXPECT_EQ(lexed.Tokens(),
+      (Strings{"float 1.5f8", "float 1.5f128", "float 1.5bf32"}));
+  EXPECT_EQ(lexed.MessageTexts(),
+      (Strings{"invalid float suffix", "invalid float suffix",
+          "invalid float suffix"}));
+}
+
 TEST(LexerTest, NumberErrors) {
   AllSources all;
   Lexed lexed{Lex(all, "1_ 0x 0b102 7i7 2_e3 1_.5")};
