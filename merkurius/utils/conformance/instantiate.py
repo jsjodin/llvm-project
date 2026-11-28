@@ -16,11 +16,19 @@ these placeholders, which each type's instance replaces:
   @FROM_INT@   the conversion of an int: float.float, float32.cast_from_int
   @TO_FLOAT@   the conversion to float: nothing for float, float32.to_float
   @FROM_FLOAT@ the conversion of a float: nothing, float32.from_float
+  @CT@         the type's C type in foreign code: MR_Float, MR_Float32
+               (float for mmc, whose runtime has no MR_Float32)
+  @C_IN@       written @C_IN@(F), what reads a foreign_proc's argument F
+               of the type as @CT@: nothing, but in mmc's float32
+               instance F is the stand-in's float32, a notag of a float,
+               which mmc passes as the float's word
+  @C_OUT@      written @C_OUT@(x), what a foreign_proc assigns to its
+               output of the type from x of type @CT@, likewise
 
 An Erlang TRANSLATION of a template is one too, with the same
 placeholders, and its module keeps its name.
 
-and the module, `:- module run_x.', is run_x_float32 in float32's
+The module, `:- module run_x.', is run_x_float32 in float32's
 instance, in a file of that name. A test's other modules may be templates
 too, and keep their names (--keep-name): each type's instance is in a
 directory of its own. io.write_float32 is io.write_@T@, and
@@ -56,15 +64,22 @@ TYPES = {
     "float": {
         "T": "float", "S": "", "TM": "float", "MATH": "math",
         "MATHM": "math", "FROM_INT": "float.float", "TO_FLOAT": "",
-        "FROM_FLOAT": "",
+        "FROM_FLOAT": "", "CT": "MR_Float", "C_IN": "",
+        "C_OUT": "",
     },
     "float32": {
         "T": "float32", "S": "f32", "TM": "float, float32",
         "MATH": "math_float32", "MATHM": "math, math_float32",
         "FROM_INT": "float32.cast_from_int", "TO_FLOAT": "float32.to_float",
-        "FROM_FLOAT": "float32.from_float",
+        "FROM_FLOAT": "float32.from_float", "CT": "MR_Float32", "C_IN": "",
+        "C_OUT": "",
     },
 }
+
+# What differs in an instance for mmc, with the stand-ins.
+# mmc's runtime has no MR_Float32, so its C type is C's float.
+FOR_MMC = {"float32": {"CT": "float", "C_IN": "(float) MR_word_to_float",
+                       "C_OUT": "MR_float_to_word"}}
 
 # The stand-ins each type's mmc instance needs.
 EMULATED = {"float32": ["float32.m", "math_float32.m"]}
@@ -143,11 +158,14 @@ def for_mmc(text, type_name):
     return "".join(out)
 
 
-def substitute(text, type_name):
+def substitute(text, type_name, mmc=False):
     """The text with the type's replacements for the placeholders; for a
     translation into another language too, as an Erlang one, whose
     `-define(FLOAT_TYPE, @T@).' names the type to mercury_write.hrl."""
-    for key, value in TYPES[type_name].items():
+    replacements = dict(TYPES[type_name])
+    if mmc:
+        replacements.update(FOR_MMC.get(type_name, {}))
+    for key, value in replacements.items():
         text = text.replace("@" + key + "@", value)
     unknown = re.search(r"@[A-Z_]+@", text)
     if unknown:
@@ -163,7 +181,7 @@ def instantiate(text, type_name, mmc=False, rename=True):
         module = module_name(text, type_name)
         text = re.sub(r"^(:- (?:end_)?module) [a-z][A-Za-z0-9_]*\.",
                       r"\1 " + module + ".", text, flags=re.M)
-    text = substitute(text, type_name)
+    text = substitute(text, type_name, mmc)
     if mmc:
         text = for_mmc(text, type_name)
     return text, module

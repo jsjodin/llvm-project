@@ -9698,10 +9698,13 @@ or a NaN has none, as it has no literal.
      - Left as they are: tests of float syntax or of float itself
        (syntax/tokens/run-floats, float-types/), reject-, nyi-, warn-
        and differs- tests, which are not templates, the distribution
-       tests, which wait for NODES in templates, and
-       c-data-passing-conventions/run-primitive-types, whose C code
-       takes a double: float32 through the foreign language interface
-       is a question of its own, to decide when it comes up.
+       tests, which wait for NODES in templates.
+     - c-data-passing-conventions/run-primitive-types is a template
+       too (2026-11-28): a float32 is C's float, MR_Float32, both ways,
+       as library/float32.m's foreign_procs already take it. @CT@,
+       @C_IN@ and @C_OUT@ give the C type; mmc's instance reads the
+       stand-in's word as C's float. Passing 0.1 shows that C gets
+       single precision.
      - CodeGen and unit tests, decided with the user 2026-11-28: the 124
        CodeGen tests that use float stay float, as the Conformance
        templates cover their data paths. Instead float32 has its own:
