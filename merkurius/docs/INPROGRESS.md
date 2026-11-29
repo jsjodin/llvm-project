@@ -11015,3 +11015,119 @@ every level of Merkurius:
    tensor parallelism on the same GPUs (the gfx90a system); then sends
    by tile from inside the products' loop; then across nodes, when the
    user has several machines (The halo exchange).
+
+## A distribution library
+
+Opened 2026-11-29, after the decode experiments (paused). Distribution as
+library code, not partitioning by the compiler: the library holds data
+spread over processes on places, GPUs of a node or other nodes, and gives
+programs whole-array operations, written once with processes, mailboxes
+and messages. The compiler's part is making that library code as fast as
+hand-written code, by optimizations at the level of the merk dialect,
+not deciding the distribution.
+
+**What the library would give.**
+- *A distributed array,* `dist_array(T)` (a name to choose), whose shards
+  are held by processes on places, each shard an array or a tensor
+  (Tensors and tiles), and a distributed tensor the same way.
+- *Operations over the whole:* `map` and `reduce`; matrix products split
+  by rows or columns; `gather`, `scatter`, `all_reduce` and
+  `reduce_scatter`; halo exchanges for stencils (The halo exchange).
+- *Distributions as type classes:* block, cyclic, block-cyclic, or a
+  program's own, an instance saying which place holds which index and how
+  an operation's pieces meet. Chapel's user-defined distributions are
+  this, with support in its compiler; in Mercury they are ordinary
+  library code.
+- Tensor-parallel decoding (Tensors and tiles, step 4) would be a few
+  calls to it: the weights a `dist_array` split by rows, the activation
+  broadcast, the products local, the results gathered.
+
+**Why Mercury suits it.** An operation's result depends only on its
+inputs, so the library may reorder, batch and overlap its messages
+without a program seeing it; a unique array split into regions may be
+sent without copying, its regions given up until they come back (views,
+Tensors and tiles, Open); and processes keep a failed shard's process
+apart from the others (Failure).
+
+**What the language and runtime must give the library.**
+- Processes on places, typed mailboxes, and direct sends between the
+  GPUs of a node: built (Direct sends between the GPUs of a node).
+- Shared arrays, counted: built.
+- Views, and splitting a unique array into regions to send without a
+  copy: planned (Tensors and tiles, Open).
+- Messages between GPUs of different hosts: the goal decided 2026-11-07,
+  waiting for several machines (The halo exchange).
+- Collectives: the library's first piece, on direct sends, since the rest
+  builds on gather and all-reduce.
+
+**Where optimization at the merk level comes in.** Library code that is
+as fast as a program written by hand:
+- inlining the library's operations into the loops that use them, and
+  specializing them for the distribution's instance, as type classes are
+  specialized already (The specializer);
+- fusing a library `map` with the computation around it;
+- turning "compute a block, then send it" into sends from inside the
+  loop as each block is stored (Tensors and tiles, Across GPUs and nodes);
+- removing copies where a value is only passed on.
+
+This is how JAX's collectives are library functions that XLA optimizes;
+here the library is in the language the compiler sees.
+
+**OpenMP's proposals for distributing across devices.** Nothing came of
+them in the specifications, as far as found (2026-11-29):
+- *`target spread`,* a construct that splits a loop's offload over a list
+  of devices in chunks, with a `devices` clause naming them and a
+  `spread_schedule` clause for the split (an SC21 poster, with a
+  clang/LLVM implementation; and a paper on a set of directives for
+  multi-device programming, distributing data and work among devices).
+  Research proposals, not in the specification.
+- *HOMP,* Hybrid OpenMP: interfaces that distribute a parallel loop's
+  computation and data over several CPUs and devices, compatible with
+  the standard; research.
+- *A `map` clause that depends on the device's number,* with overlapping
+  sections for ghost cells (arXiv 2309.01906, generalizing hierarchical
+  parallelism with a `level(devices)` construct); research.
+- *OpenMP 6.0* (November 2024) has none of these: no construct over
+  several devices, no list of devices, no clause distributing data (GNU
+  libgomp's checklist of 6.0's features). Nearest are memory
+  partitioners, a `partitioner` allocator trait and the
+  `omp_init_mempartitioner` routines, which split one allocation over a
+  memory space's resources but leave the computation on one device; and
+  `OMP_AVAILABLE_DEVICES`, which lists devices for the environment.
+- So an OpenMP program distributes across devices by hand, a `target`
+  with a `device` clause for each chunk, as Intel's guide for its
+  multi-stack GPUs shows. A Merkurius program would call the library.
+
+**Others to compare with when designing it:** Chapel's distributions
+(library-level, with compiler support); Legion's partitions and regions;
+JAX's sharding, `shard_map` and collectives, optimized by XLA; Charm++'s
+chare arrays (distributed objects that migrate); Global Arrays, UPC++ and
+HPX's distributed containers; Kokkos' remote spaces over NVSHMEM.
+
+**Open.**
+- The distributed array's interface: what a shard is (an array, a tensor,
+  a view), and how a program reaches an element that another place holds
+  (not at all, through a message, or through a one-sided read where the
+  hardware has one).
+- How a distribution's type class is written, and how much of it the
+  specializer must resolve at compile time for the library to be as fast
+  as code written by hand.
+- Who owns a shard's process: the library, started by it, or the
+  program's own processes, joined into a distributed array.
+- What happens to a distributed array when a place fails: the shard lost,
+  restored from a checkpoint, or recomputed (Failure; the fault-tolerant
+  SERGHEI plan's checkpoints).
+- Whether collectives are processes of their own (a tree of them), or
+  steps each shard's process takes.
+
+**Steps.**
+1. Collectives on direct sends between a node's GPUs: gather, broadcast,
+   all-reduce, reduce-scatter, measured against RCCL on the same GPUs
+   (the gfx90a system).
+2. `dist_array` with a block distribution, `map`, `reduce` and halo
+   exchanges, its stencil measured against the halo exchange written by
+   hand.
+3. Matrix products split by rows and by columns; tensor-parallel decoding
+   as its test, when the decode experiments resume.
+4. The merk-level optimizations above, each measured on what the library
+   emits.
