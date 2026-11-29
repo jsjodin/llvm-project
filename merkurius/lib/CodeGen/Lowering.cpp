@@ -546,6 +546,7 @@ private:
   void Flatten(mlir::LLVM::LLVMFuncOp);
   // Flattens a block, whose goals that fail go to `fail`.
   void Flatten(mlir::Block *, mlir::Block *fail);
+  void EndRaise(mlir::Block *current, mlir::Block *next, mlir::Location loc);
   // Whether the runtime can free what each merk.select takes, as it must,
   // since the merk.free pass does not see it; reports where not.
   bool CheckSelects();
@@ -4362,6 +4363,22 @@ mlir::Block *Lowerer::Continue(mlir::Block *after) {
   return after;
 }
 
+// Ends a block that calls a function that does not return. In a parallel
+// or teams region, whose loop must run on every way out of the region for
+// the region to be combined with it, as a parallel do's bounds' goals are
+// (MLIRGenOpenMP.cpp, GenerateParallelLoop), it goes on to the block after
+// the check, so that the loop's block stays the region's only exit; the
+// call still ends the path. Elsewhere it is unreachable.
+void Lowerer::EndRaise(
+    mlir::Block *current, mlir::Block *next, mlir::Location loc) {
+  if (mlir::isa<mlir::omp::ParallelOp, mlir::omp::TeamsOp>(
+          current->getParentOp())) {
+    mlir::LLVM::BrOp::create(rewriter_, loc, next);
+  } else {
+    mlir::LLVM::UnreachableOp::create(rewriter_, loc);
+  }
+}
+
 void Lowerer::Flatten(mlir::Block *block, mlir::Block *fail) {
   for (mlir::Block *current{block}; current;) {
     mlir::Block *next{nullptr};
@@ -4402,7 +4419,7 @@ void Lowerer::Flatten(mlir::Block *block, mlir::Block *fail) {
           mlir::LLVM::CallOp::create(
               rewriter_, loc, ThrowFunc(), mlir::ValueRange{exception});
         }
-        mlir::LLVM::UnreachableOp::create(rewriter_, loc);
+        EndRaise(current, next, loc);
         rewriter_.setInsertionPoint(throwIf);
         rewriter_.replaceOpWithNewOp<mlir::LLVM::CondBrOp>(
             throwIf, throwIf.getCondition(), raise, next);
@@ -4432,7 +4449,7 @@ void Lowerer::Flatten(mlir::Block *block, mlir::Block *fail) {
                 mlir::LLVM::LLVMVoidType::get(rewriter_.getContext()),
                 {ptr, i64, i64}, /*noreturn=*/true),
             mlir::ValueRange{what, index, max});
-        mlir::LLVM::UnreachableOp::create(rewriter_, loc);
+        EndRaise(current, next, loc);
         rewriter_.setInsertionPoint(check);
         rewriter_.replaceOpWithNewOp<mlir::LLVM::CondBrOp>(
             check, in, next, raise);

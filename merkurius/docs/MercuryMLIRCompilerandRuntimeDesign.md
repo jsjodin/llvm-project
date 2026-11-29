@@ -1572,6 +1572,7 @@ saxpy(A, X, !Y) :-
 - **Target teams distribute parallel do** (implemented for a loop whose clauses are reductions, steps 6a, 6b and 7). The same loop, with the same checks, in a target region that maps what it uses as any target region does (Target regions), so an array the loop updates in place is mapped `tofrom` and one it reads `to`. The region holds `omp.teams` around `omp.parallel`, `omp.distribute` and `omp.wsloop` over one `omp.loop_nest`, as Flang lowers `!$omp target teams distribute parallel do`: `omp.target` and `omp.teams` are combined, and `omp.parallel`, `omp.distribute` and `omp.wsloop`, the parts of the composite `distribute parallel do`, are composite. The kernel is SPMD, as Flang makes it: the host computes the bounds and the step before `omp.target` and gives them to it as `host_eval` values, from which the host computes the trip count and so the teams and threads to launch, and the host's nest runs over them. The device compile has no `host_eval`, as Flang's has none: its nest runs over the bounds computed in the region. So the bounds' goals are generated in the region on both sides, and on the host before it too: the host and the device then map the same values, such as `N` in `for(I, 0, N - 1)`, which only the device's nest reads. The host's copy in the region is not used.
   - *Which kernel.* MLIRGen decides from the leaves, by Flang's patterns (`KernelTypeVisitor` and `HostEvalVisitor`), as ClangIR's `isTargetSPMD` decides from the directive: after `target`, `teams distribute parallel do` and `parallel do` are SPMD, with the bounds on the host; `teams distribute` is generic, with the bounds on the host too, from which the host computes the number of teams; anything else, such as a plain `target`, is generic. Flang also follows a target region whose body is a single directive, as a combined directive; that waits for directives in target regions.
   - *Where the bounds are computed* in the region. In `omp.parallel`, where the region also reads the values it is given, as Flang places them when they are not evaluated on the host. OpenMP allows nothing in the target region but `teams`, and on an AMD GPU a generic kernel traps when the parallel in its `teams` uses a value computed outside the parallel, in `teams` or before it. The OMPIRBuilder passes such a value through `__kmpc_alloc_shared` memory that the teams function allocates and the kernel frees after it returns; why that traps is not known yet, and a reduced case for the OMPIRBuilder is to be made. Flang never makes one, since its values are in memory and loaded where they are used.
+  - *Bounds that can throw* (2026-11-29), as `N / 2 - 1` does when its divisor is zero: the check's throw is a block of its own, and `omp.parallel`'s verifier requires the combined loop to run on every way out of the region, which a block that ends in `unreachable` is. In a parallel or teams region the throw's block goes on to the block after the check instead (`Lowering.cpp`, `EndRaise`); the call does not return, so the path still ends there. Every thread computes the bounds, so every thread throws, and an uncaught exception that ends the program is reported once, by the first (`exception.cpp`, `merk_uncaught_exception`). Test: `CodeGen/omp-loop-bound-checks.m`.
   - *Reductions.* The decomposition puts a `reduction` on `teams` and on the `do`, and implies a `map` of its variable on `target`, as Flang has them: the slot is mapped `tofrom` by reference, the target region's argument for it is the `teams`' reduction variable, and the `teams`' copy is the `do`'s. The device combines the threads' and then the teams' partial results through the runtime (`__kmpc_nvptx_parallel_reduce_nowait_v2` and `__kmpc_gpu_xteam_reduce_nowait`), as Flang's does. `CodeGen/omp-target-teams-distribute-parallel-do-reduction.m` checks both sides and runs π, the `normalize` example below and a `min` and `max` of ints on the host's threads and sequentially; its `-gpu.test` runs them on the GPU and checks the maps, `!A` `to` in `normalize`'s first loop and `tofrom` in its second, which reads `Sum` `to`.
   - *A barrier after each round* (shared with Flang, in `OpenMPIRBuilder` and the device runtime). On the device, the loop is a call to the runtime's `__kmpc_distribute_for_static_loop`, which deals the iterations out in rounds: a team's threads take the next `threads` iterations, all the teams' threads `teams × threads` apart, as clang's lowering deals them out. Clang's has the implicit barrier of its inner worksharing loop after each round, and the runtime's had none, so a team's warps drifted apart. In a stencil, the warps of a team read the same rows of the input, and warps far apart read them from memory again instead of from the cache. The 4096² Game of Life read 24% more from memory than the same loop compiled by clang and was 26% slower, the reacting front 18% slower (Measurements, "Dense stencils"); Flang's build of the same Life was slower still. The runtime now goes round in lockstep, with a barrier across the team after each round, when the call's flags ask for it, which `OpenMPIRBuilder` does for a combined loop on the device unless it is `nowait` or `spmd_no_loop`, as clang has its barrier. Every thread goes round as often as the team's first, so that all reach every barrier, and only in SPMD mode with all the block's threads in the parallel region, which a barrier across the block needs. `LIBOMPTARGET_LOOP_BARRIER=on` or `off` overrides the flags for the whole program, to measure a loop both ways; any other value is reported and ignored.
     - *Why not the round loop in the kernel,* as clang's, with `OpenMPIRBuilder`'s own barrier in it: it would take the body out of the runtime's call and change much more of what Flang's tests check, for the same barrier. The flag keeps the decision per loop with the compiler, as clang's is, in one constant.
@@ -6945,6 +6946,62 @@ The sums of Merkurius, C and Flang are again the same bits, each within
   at about 3 ms a loop the kernels' launch and reduction may count, not
   investigated.
 - Flang's `pow` is five times HIP's here too.
+
+### Decoding a large language model
+
+2026-11-29, on 4923ae189dc4 with the bound-check fix (Parallel do, "Bounds
+that can throw"), `-O2`, the gfx1030 with compute units 0-39, llama.cpp
+b80ec40d's ROCm backend on the same units (`HSA_CU_MASK`). The programs and
+scripts are in the companion repository merkurius-llms, `decode/`: a decode
+step at batch 1 of Llama 3.1 8B, the weights in llama.cpp's Q8_0 format,
+1.0625 bytes a weight, the activation quantized to int8 blocks as
+llama.cpp's MMVQ kernel quantizes it. Merkurius' values are made up and
+checked against the host's; llama.cpp runs the downloaded model.
+
+One 4096 by 14336 product, the down projection, in µs:
+
+| Version | Weights in the 128 MB last cache |
+| --- | ---: |
+| llama.cpp, `test-backend-ops perf` | 54.9 (average) |
+| Merkurius, two target regions | 96.4 (best), 31.5 of it two launches |
+| Merkurius, a GPU process's loops | 62.7 (best), 63.0 (median) |
+
+A whole layer, Merkurius' median of 200 runs with two copies of the
+weights and cache (464 MB, read from memory), llama.cpp's from llama-bench's
+token time of the model less that of its first layer alone, over 31
+layers, 128 tokens from the depth, 5 repetitions:
+
+| Context | Merkurius | Its products | Its attention | llama.cpp |
+| ---: | ---: | ---: | ---: | ---: |
+| 512 | 584 µs | 513 µs | 48 µs | 503 µs |
+| 4096 | 669 µs | 515 µs | 138 µs | 561 µs |
+
+- **Launches.** A target region costs 16.5 µs before it does anything;
+  ten operations a layer would be 5 ms a token. A GPU process's loops run
+  in its kernel, two of them in 7.7 µs.
+- **The products** reach 440 to 470 GB/s of the card's 512, LLVM making
+  `v_dot4c_i32_i8` of plain shifts. Each weight word is rebuilt with
+  about five shifts and permutes before its dot instruction, and the
+  addresses are 64-bit: ALU work, below the bandwidth's limit.
+- **Attention** was first a loop of 4096 lanes, one a head's dimension,
+  each walking every position: 230 µs at 512 and 1812 µs at 4096, bound
+  by memory latency. As flash decoding splits it (the scores, each chunk's
+  largest, the weights, the chunks' sums, their combination), with the
+  keys transposed so that neighbouring positions' lanes read neighbouring
+  keys, it is 48 and 138 µs. At 4096 the scores take 47 µs, the chunks'
+  sums 47, the weights 18; five loops cost 22 µs at context 0.
+- **The memory clock** idles at 96 MHz and takes about 100 ms to reach
+  1124 MHz, so short runs measured a clock still rising; the programs run
+  untimed for 0.3 s first.
+- **The 128 MB last cache** holds `test-backend-ops`' one copy of the
+  product's weights, 1.15 TB/s, more than twice the memory's bandwidth.
+  Four copies of the product's weights (250 MB) give medians from 134 to
+  293 µs from run to run with bests at the cached time, so some runs hit
+  the cache: the layer, at 464 MB, is the measurement from memory.
+- **The check.** Rounding activations to int8 amplifies the smallest
+  differences: the host's own result changes by 0.3% (X1) and 1% (X2)
+  when each element of X changes by up to a millionth. The GPU's are
+  0.06% and 0.8% from the host's.
 
 ### Spawns
 

@@ -870,10 +870,15 @@ void CheckStop() {
   Finish(self);
 }
 
+bool FailureEndsProgram() {
+  Process *self{current};
+  return !self || self == &firstProcess || self->pinned != 0 ||
+      (omp_get_level && omp_get_level() > 0);
+}
+
 void EndAfterFailure(const char *reason) {
   Process *self{current};
-  if (!self || self == &firstProcess || self->pinned != 0 ||
-      (omp_get_level && omp_get_level() > 0)) {
+  if (FailureEndsProgram()) {
     return;
   }
   // Nothing to unwind: its stack and heap go as a whole, from any depth.
