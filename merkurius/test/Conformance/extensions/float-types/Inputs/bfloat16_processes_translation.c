@@ -3,8 +3,6 @@
    printed as the Merkurius runtime prints it. */
 #define EXPONENT_BITS 8
 #define FRACTION_BITS 7
-#define FEWEST 2
-#define MOST 4
 #define SUFFIX "bf16"
 #include "float16_emulation.h"
 

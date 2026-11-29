@@ -9763,11 +9763,21 @@ or a NaN has none, as it has no literal.
        as their bits (runtime/float16.h), and the library's C passes
        them so; foreign C, compiled by clang, has both types,
        `MR_Float16` and `MR_BFloat16`.
-     - io.write gives the fewest of 3 to 5 digits for float16 and 2 to
-       4 for bfloat16, as 6 to 9 for float32 (FLT16_DIG to the digits
-       that always read back), with the suffix `f16` or `bf16`. So
-       bfloat16's 300.0 is `3e+02bf16` and 3.375 is `3.38bf16`, which
-       read back exactly but look odd; to decide.
+     - *io.write prints a float16 or a bfloat16 as the float32 that
+       holds it* (decided with the user 2026-11-28): the fewest of 6 to
+       9 digits that read back as that float32, with the suffix `f16`
+       or `bf16`. 0.1bf16 is `0.100097656bf16`, 3.375bf16 `3.375bf16`,
+       65504.0f16 `65504.0f16`. Rejected:
+       - The shortest text that reads back as the 16-bit value, 3 to 5
+         digits for float16 and 2 to 4 for bfloat16, as NumPy prints
+         float16. It hides which value it is: bfloat16's 3.375 printed
+         as `3.38`, its 2048 as `2.05e+03`, float16's 65504 as
+         `6.55e+04`, and 65500 is not a float16.
+       - All of the value's digits. Too many: 0.1bf16 is
+         0.10009765625, the least normal bfloat16 has 89 digits.
+       - Exact, and short, would be a hex float, `0x1.9ap-4`, as C's
+         %a. Mercury has no such literal, so io.write's text could not
+         be read back; a separate conversion could give it, to decide.
      - OpenMP reductions and atomic updates of them are NYI errors, as
        they were.
      - Tests: test/Conformance/extensions/float-types/run-sized-
