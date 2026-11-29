@@ -732,6 +732,242 @@ void MerkGenerator::FieldAccess(const Body &goal, const Procedure &callee,
   Equal(out, bound, body.vars[result].type, loc);
 }
 
+// math's module and the sized floats' math modules, math_float32 and the
+// others, whose functions are the same on their type.
+static bool IsMathModule(llvm::StringRef module) {
+  return llvm::is_contained(
+      {"math", "math_float32", "math_float16", "math_bfloat16"}, module);
+}
+
+namespace {
+// What a math function computes: its operation, of one or two arguments,
+// and the condition on them that is its domain error, none for the
+// unchecked forms and the functions defined everywhere.
+enum class MathOp {
+  Sqrt, Pow, Exp, Ln, Log10, Log2, Log, Sin, Cos, Tan, Asin, Acos, Atan,
+  Atan2, Sinh, Cosh, Tanh, Ceiling, Floor, Round, Truncate, Fma, Pi, E
+};
+} // namespace
+
+static std::optional<std::pair<MathOp, unsigned>> MathFunction(
+    llvm::StringRef name) {
+  using Entry = std::optional<std::pair<MathOp, unsigned>>;
+  return llvm::StringSwitch<Entry>(name)
+      .Case("sqrt", std::pair{MathOp::Sqrt, 1u})
+      .Case("pow", std::pair{MathOp::Pow, 2u})
+      .Case("exp", std::pair{MathOp::Exp, 1u})
+      .Case("ln", std::pair{MathOp::Ln, 1u})
+      .Case("log10", std::pair{MathOp::Log10, 1u})
+      .Case("log2", std::pair{MathOp::Log2, 1u})
+      .Case("log", std::pair{MathOp::Log, 2u})
+      .Case("sin", std::pair{MathOp::Sin, 1u})
+      .Case("cos", std::pair{MathOp::Cos, 1u})
+      .Case("tan", std::pair{MathOp::Tan, 1u})
+      .Case("asin", std::pair{MathOp::Asin, 1u})
+      .Case("acos", std::pair{MathOp::Acos, 1u})
+      .Case("atan", std::pair{MathOp::Atan, 1u})
+      .Case("atan2", std::pair{MathOp::Atan2, 2u})
+      .Case("sinh", std::pair{MathOp::Sinh, 1u})
+      .Case("cosh", std::pair{MathOp::Cosh, 1u})
+      .Case("tanh", std::pair{MathOp::Tanh, 1u})
+      .Case("ceiling", std::pair{MathOp::Ceiling, 1u})
+      .Case("floor", std::pair{MathOp::Floor, 1u})
+      .Case("round", std::pair{MathOp::Round, 1u})
+      .Case("truncate", std::pair{MathOp::Truncate, 1u})
+      .Case("fma", std::pair{MathOp::Fma, 3u})
+      .Case("pi", std::pair{MathOp::Pi, 0u})
+      .Case("e", std::pair{MathOp::E, 0u})
+      .Default(std::nullopt);
+}
+
+// The library's functions as math operations (docs/INPROGRESS.md, Math on
+// the GPU): the domain check first, the library's, throwing what its C
+// throws, domain_error("math.ln"), then the operation, which Lowering makes
+// an intrinsic or the call of libm's function that the C called. A 16-bit
+// type computes as the library's C does, in float on its argument extended
+// exactly, its fma in double, and rounds the result once to the type.
+bool MerkGenerator::MathBuiltin(const Body &goal, const Procedure &callee,
+    llvm::ArrayRef<BodyVar> arguments, const ProcedureBody &body) {
+  namespace arith = mlir::arith;
+  namespace math = mlir::math;
+  const semantics::Symbol &symbol{*callee.symbol};
+  if (symbol.kind != semantics::SymbolKind::Function) {
+    return false;
+  }
+  llvm::StringRef name{symbol.name};
+  bool unchecked{name.consume_front("unchecked_")};
+  std::optional<std::pair<MathOp, unsigned>> function{MathFunction(name)};
+  if (!function || function->second + 1 != arguments.size()) {
+    return false;
+  }
+  llvm::SmallVector<mlir::Value> in;
+  for (auto [i, argument, mode] : llvm::enumerate(arguments, callee.modes)) {
+    bool result{i + 1 == arguments.size()};
+    if (IsOutput(mode) != result || (!result && !ValueOf(argument))) {
+      return false;
+    }
+    if (!result) {
+      in.push_back(ValueOf(argument));
+    }
+  }
+  std::optional<Represented> represented{
+      Represent(body.vars[arguments.back()].type)};
+  if (!represented || !mlir::isa<mlir::FloatType>(represented->type)) {
+    return false;
+  }
+  mlir::Location loc{Location(goal.tokens)};
+  mlir::Type type{represented->type};
+  MathOp op{function->first};
+  if (op == MathOp::Pi || op == MathOp::E) {
+    values_[arguments.back()] = arith::ConstantOp::create(builder_, loc,
+        builder_.getFloatAttr(type,
+            op == MathOp::Pi ? 3.14159265358979323846 : 2.7182818284590452354));
+    return true;
+  }
+  // The type computed in: a 16-bit type's float, or double for its fma.
+  mlir::Type wide{type};
+  if (type.getIntOrFloatBitWidth() < 32) {
+    wide = op == MathOp::Fma ? builder_.getF64Type() : builder_.getF32Type();
+  }
+  for (mlir::Value &value : in) {
+    if (value.getType() != wide) {
+      value = arith::ExtFOp::create(builder_, loc, wide, value);
+    }
+  }
+  auto constant{[&](double value) -> mlir::Value {
+    return arith::ConstantOp::create(
+        builder_, loc, builder_.getFloatAttr(wide, value));
+  }};
+  auto compare{[&](arith::CmpFPredicate predicate, mlir::Value a,
+                   double b) -> mlir::Value {
+    return arith::CmpFOp::create(builder_, loc, predicate, a, constant(b));
+  }};
+  auto either{[&](mlir::Value a, mlir::Value b) -> mlir::Value {
+    return arith::OrIOp::create(builder_, loc, a, b);
+  }};
+  // The domain errors, as the library's C compares: false for a NaN.
+  mlir::Value error;
+  if (!unchecked) {
+    using P = arith::CmpFPredicate;
+    switch (op) {
+    case MathOp::Sqrt:
+      error = compare(P::OLT, in[0], 0.0);
+      break;
+    case MathOp::Pow:
+      error = either(compare(P::OLT, in[0], 0.0),
+          arith::AndIOp::create(builder_, loc, compare(P::OEQ, in[0], 0.0),
+              compare(P::OLE, in[1], 0.0)));
+      break;
+    case MathOp::Ln:
+    case MathOp::Log10:
+    case MathOp::Log2:
+      error = compare(P::OLE, in[0], 0.0);
+      break;
+    case MathOp::Log:
+      error = either(either(compare(P::OLE, in[1], 0.0),
+                         compare(P::OLE, in[0], 0.0)),
+          compare(P::OEQ, in[0], 1.0));
+      break;
+    case MathOp::Asin:
+    case MathOp::Acos:
+      error = either(
+          compare(P::OLT, in[0], -1.0), compare(P::OGT, in[0], 1.0));
+      break;
+    default:
+      break;
+    }
+  }
+  if (error) {
+    merk::ThrowIfOp::create(builder_, loc, error,
+        ("domain_error(\"" + symbol.module + "." + symbol.name + "\")").str());
+  }
+  mlir::Value result;
+  switch (op) {
+  case MathOp::Sqrt:
+    result = math::SqrtOp::create(builder_, loc, in[0]);
+    break;
+  case MathOp::Pow:
+    result = math::PowFOp::create(builder_, loc, in[0], in[1]);
+    break;
+  case MathOp::Exp:
+    result = math::ExpOp::create(builder_, loc, in[0]);
+    break;
+  case MathOp::Ln:
+    result = math::LogOp::create(builder_, loc, in[0]);
+    break;
+  case MathOp::Log10:
+    result = math::Log10Op::create(builder_, loc, in[0]);
+    break;
+  case MathOp::Log2:
+    result = math::Log2Op::create(builder_, loc, in[0]);
+    break;
+  case MathOp::Log: // log(B, X) is ln(X) / ln(B).
+    result = arith::DivFOp::create(builder_, loc,
+        math::LogOp::create(builder_, loc, in[1]),
+        math::LogOp::create(builder_, loc, in[0]));
+    break;
+  case MathOp::Sin:
+    result = math::SinOp::create(builder_, loc, in[0]);
+    break;
+  case MathOp::Cos:
+    result = math::CosOp::create(builder_, loc, in[0]);
+    break;
+  case MathOp::Tan:
+    result = math::TanOp::create(builder_, loc, in[0]);
+    break;
+  case MathOp::Asin:
+    result = math::AsinOp::create(builder_, loc, in[0]);
+    break;
+  case MathOp::Acos:
+    result = math::AcosOp::create(builder_, loc, in[0]);
+    break;
+  case MathOp::Atan:
+    result = math::AtanOp::create(builder_, loc, in[0]);
+    break;
+  case MathOp::Atan2:
+    result = math::Atan2Op::create(builder_, loc, in[0], in[1]);
+    break;
+  case MathOp::Sinh:
+    result = math::SinhOp::create(builder_, loc, in[0]);
+    break;
+  case MathOp::Cosh:
+    result = math::CoshOp::create(builder_, loc, in[0]);
+    break;
+  case MathOp::Tanh:
+    result = math::TanhOp::create(builder_, loc, in[0]);
+    break;
+  case MathOp::Ceiling:
+    result = math::CeilOp::create(builder_, loc, in[0]);
+    break;
+  case MathOp::Floor:
+    result = math::FloorOp::create(builder_, loc, in[0]);
+    break;
+  case MathOp::Round: // floor(X + 0.5): a fraction of 0.5 rounds up.
+    result = math::FloorOp::create(builder_, loc,
+        arith::AddFOp::create(builder_, loc, in[0], constant(0.5)));
+    break;
+  case MathOp::Truncate:
+    result = math::TruncOp::create(builder_, loc, in[0]);
+    break;
+  case MathOp::Fma:
+    result = math::FmaOp::create(builder_, loc, in[0], in[1], in[2]);
+    break;
+  case MathOp::Pi:
+  case MathOp::E:
+    llvm_unreachable("a constant");
+  }
+  // Double to bfloat16 by float32 rounded to odd, which rounds once, as
+  // FloatConversion does: libgcc has no __truncdfbf2.
+  if (wide.isF64() && type.isBF16()) {
+    result = RoundToOddFloat32(builder_, loc, result);
+  }
+  if (result.getType() != type) {
+    result = arith::TruncFOp::create(builder_, loc, type, result);
+  }
+  values_[arguments.back()] = result;
+  return true;
+}
+
 bool MerkGenerator::Builtin(const Body &goal, const Procedure &callee,
     llvm::ArrayRef<BodyVar> arguments, const ProcedureBody &body) {
   const semantics::Symbol &symbol{*callee.symbol};
@@ -809,6 +1045,9 @@ bool MerkGenerator::Builtin(const Body &goal, const Procedure &callee,
   // would otherwise be called and fail to link. Step 6 compiles them.
   if (module == "bool") {
     return LibraryCallNotYet(goal, symbol);
+  }
+  if (IsMathModule(module)) {
+    return MathBuiltin(goal, callee, arguments, body);
   }
   bool isFloat{mlirgen::IsFloatModule(module)};
   bool isUnsigned{module.starts_with("uint")};

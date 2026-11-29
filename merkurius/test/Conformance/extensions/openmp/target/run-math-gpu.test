@@ -1,0 +1,21 @@
+The program of run-math.mt, run on the machine's GPU for each floating
+point type: the math library's functions in target regions, as the
+device's intrinsics and calls of LLVM libc's libm.
+REQUIRES: amdgpu-gpu
+
+RUN: %instantiate %S/run-math.mt float %t.float.d
+RUN: merkc -O2 -fopenmp --offload-arch=%offload-arch %libomp-flags %t.float.d/run_math_float.m -o %t.float
+RUN: %libomp-env OMP_TARGET_OFFLOAD=MANDATORY timeout -k 1 60 %t.float 2>&1 \
+RUN:   | FileCheck %S/run-math.mt --check-prefix=OUTPUT-FLOAT --match-full-lines --strict-whitespace
+RUN: %instantiate %S/run-math.mt float32 %t.float32.d
+RUN: merkc -O2 -fopenmp --offload-arch=%offload-arch %libomp-flags %t.float32.d/run_math_float32.m -o %t.float32
+RUN: %libomp-env OMP_TARGET_OFFLOAD=MANDATORY timeout -k 1 60 %t.float32 2>&1 \
+RUN:   | FileCheck %S/run-math.mt --check-prefix=OUTPUT-FLOAT32 --match-full-lines --strict-whitespace
+RUN: %instantiate %S/run-math.mt float16 %t.float16.d
+RUN: merkc -O2 -fopenmp --offload-arch=%offload-arch %libomp-flags %t.float16.d/run_math_float16.m -o %t.float16
+RUN: %libomp-env OMP_TARGET_OFFLOAD=MANDATORY timeout -k 1 60 %t.float16 2>&1 \
+RUN:   | FileCheck %S/run-math.mt --check-prefix=OUTPUT-FLOAT16 --match-full-lines --strict-whitespace
+RUN: %instantiate %S/run-math.mt bfloat16 %t.bfloat16.d
+RUN: merkc -O2 -fopenmp --offload-arch=%offload-arch %libomp-flags %t.bfloat16.d/run_math_bfloat16.m -o %t.bfloat16
+RUN: %libomp-env OMP_TARGET_OFFLOAD=MANDATORY timeout -k 1 60 %t.bfloat16 2>&1 \
+RUN:   | FileCheck %S/run-math.mt --check-prefix=OUTPUT-BFLOAT16 --match-full-lines --strict-whitespace

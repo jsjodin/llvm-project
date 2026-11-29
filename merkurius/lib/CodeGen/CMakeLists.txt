@@ -40,6 +40,8 @@ add_merkurius_library(MerkuriusCodeGen
   MLIRLLVMCommonConversion
   MLIRLLVMDialect
   MLIRLLVMToLLVMIRTranslation
+  MLIRMathDialect
+  MLIRMathToLLVM
   MLIROpenMPDialect
   MLIROpenMPToLLVMIRTranslation
   MLIROpenMPTransforms

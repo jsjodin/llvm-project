@@ -40,6 +40,8 @@
 #include "llvm/Transforms/Utils/ModuleUtils.h"
 #include "mlir/Conversion/ArithToLLVM/ArithToLLVM.h"
 #include "mlir/Conversion/LLVMCommon/TypeConverter.h"
+#include "mlir/Conversion/MathToLLVM/MathToLLVM.h"
+#include "mlir/Dialect/Math/IR/Math.h"
 #include "mlir/Dialect/Arith/IR/Arith.h"
 #include "mlir/Dialect/DLTI/DLTI.h"
 #include "mlir/Dialect/LLVMIR/LLVMDialect.h"
@@ -533,6 +535,10 @@ private:
       mlir::Value array, mlir::Value index, std::int64_t width, mlir::Location);
   // A function of the runtime library, declared once.
   llvm::DenseMap<mlir::Operation *, llvm::SmallVector<bool>> foreignWords_;
+  void LowerMathToCalls();
+  // The libm functions LowerMathToCalls calls, which the device link
+  // resolves from LLVM libc's libm.
+  llvm::StringSet<> libmFunctions_;
   mlir::LLVM::LLVMFuncOp RuntimeFunc(llvm::StringRef name, mlir::Type result,
       llvm::ArrayRef<mlir::Type> arguments, bool noreturn = false);
   // Makes the if-then-elses, switches, negations, tests and calls that can
@@ -4647,6 +4653,56 @@ void Lowerer::Flatten(mlir::LLVM::LLVMFuncOp func) {
   }
 }
 
+// The math operations of the library's functions (MLIRGen's MathBuiltin)
+// that a GPU's backend does not expand, as calls of libm's functions, of
+// float's or of float32's, sin or sinf, which the device link resolves from
+// LLVM libc's libm, as the library's C called them. The host's backend
+// makes the same calls of LLVM's intrinsics. sqrt, floor, ceil, trunc and
+// fma stay intrinsics, which the backend expands as Clang's do.
+void Lowerer::LowerMathToCalls() {
+  llvm::SmallVector<mlir::Operation *> ops;
+  module_.walk([&](mlir::Operation *op) {
+    if (mlir::isa<mlir::math::MathDialect>(op->getDialect()) &&
+        !mlir::isa<mlir::math::SqrtOp, mlir::math::FloorOp,
+            mlir::math::CeilOp, mlir::math::TruncOp, mlir::math::FmaOp>(op)) {
+      ops.push_back(op);
+    }
+  });
+  for (mlir::Operation *op : ops) {
+    llvm::StringRef base{
+        llvm::TypeSwitch<mlir::Operation *, llvm::StringRef>(op)
+            .Case([](mlir::math::PowFOp) { return "pow"; })
+            .Case([](mlir::math::ExpOp) { return "exp"; })
+            .Case([](mlir::math::LogOp) { return "log"; })
+            .Case([](mlir::math::Log10Op) { return "log10"; })
+            .Case([](mlir::math::Log2Op) { return "log2"; })
+            .Case([](mlir::math::SinOp) { return "sin"; })
+            .Case([](mlir::math::CosOp) { return "cos"; })
+            .Case([](mlir::math::TanOp) { return "tan"; })
+            .Case([](mlir::math::AsinOp) { return "asin"; })
+            .Case([](mlir::math::AcosOp) { return "acos"; })
+            .Case([](mlir::math::AtanOp) { return "atan"; })
+            .Case([](mlir::math::Atan2Op) { return "atan2"; })
+            .Case([](mlir::math::SinhOp) { return "sinh"; })
+            .Case([](mlir::math::CoshOp) { return "cosh"; })
+            .Case([](mlir::math::TanhOp) { return "tanh"; })
+            .Default([](mlir::Operation *) { return ""; })};
+    mlir::Type type{op->getResult(0).getType()};
+    if (base.empty() || !(type.isF32() || type.isF64())) {
+      continue; // MathToLLVM's, or an error there.
+    }
+    std::string name{base.str() + (type.isF32() ? "f" : "")};
+    libmFunctions_.insert(name);
+    llvm::SmallVector<mlir::Type> arguments(op->getNumOperands(), type);
+    mlir::LLVM::LLVMFuncOp callee{RuntimeFunc(name, type, arguments)};
+    rewriter_.setInsertionPoint(op);
+    rewriter_.replaceOp(op,
+        mlir::LLVM::CallOp::create(
+            rewriter_, op->getLoc(), callee, op->getOperands())
+            .getResults());
+  }
+}
+
 mlir::LLVM::LLVMFuncOp Lowerer::RuntimeFunc(llvm::StringRef name,
     mlir::Type result, llvm::ArrayRef<mlir::Type> arguments, bool noreturn) {
   if (auto func{module_.lookupSymbol<mlir::LLVM::LLVMFuncOp>(name)}) {
@@ -6988,12 +7044,19 @@ llvm::LogicalResult Lowerer::Lower() {
   if (!device_) {
     EmitRootTable();
   }
-  // Arithmetic, which is the arith dialect's.
+  // Arithmetic, which is the arith dialect's, and math, the math
+  // dialect's: on a device the calls of libm's functions first, and the
+  // rest of math LLVM's intrinsics.
+  if (device_) {
+    LowerMathToCalls();
+  }
   mlir::LLVMTypeConverter converter{module_.getContext()};
   mlir::RewritePatternSet patterns{module_.getContext()};
   mlir::arith::populateArithToLLVMConversionPatterns(converter, patterns);
+  mlir::populateMathToLLVMConversionPatterns(converter, patterns);
   mlir::ConversionTarget target{*module_.getContext()};
-  target.addIllegalDialect<mlir::arith::ArithDialect>();
+  target.addIllegalDialect<mlir::arith::ArithDialect,
+      mlir::math::MathDialect>();
   target.markUnknownOpDynamicallyLegal([](mlir::Operation *) { return true; });
   if (mlir::failed(mlir::applyPartialConversion(
           module_.getOperation(), target, std::move(patterns)))) {
@@ -7017,7 +7080,8 @@ llvm::LogicalResult Lowerer::Lower() {
   // Every operation left must be the LLVM dialect's or OpenMP's.
   mlir::WalkResult result{module_.walk([](mlir::Operation *op) {
     if (mlir::isa_and_present<merk::MerkDialect, mrt::MrtDialect,
-            mlir::arith::ArithDialect>(op->getDialect())) {
+            mlir::arith::ArithDialect, mlir::math::MathDialect>(
+            op->getDialect())) {
       op->emitOpError("is not lowered yet");
       return mlir::WalkResult::interrupt();
     }
@@ -7241,6 +7305,7 @@ llvm::LogicalResult Lowerer::CheckDeviceCalls() {
     if (!func.isExternal() || func.getSymName().starts_with("merk_device_") ||
         func.getSymName().starts_with("merk_foreign_") ||
         func.getSymName().starts_with("merk_array_") ||
+        libmFunctions_.contains(func.getSymName()) ||
         (!kernels_ && func.getSymName() == "omp_get_num_teams")) {
       continue;
     }

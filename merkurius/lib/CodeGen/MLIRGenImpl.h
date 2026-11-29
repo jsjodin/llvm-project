@@ -37,6 +37,7 @@
 #include "llvm/Support/raw_ostream.h"
 #include "mlir/Dialect/Arith/IR/Arith.h"
 #include "mlir/Dialect/LLVMIR/LLVMDialect.h"
+#include "mlir/Dialect/Math/IR/Math.h"
 #include "mlir/Dialect/OpenMP/OpenMPDialect.h"
 #include "mlir/IR/Builders.h"
 #include "mlir/IR/Verifier.h"
@@ -480,6 +481,11 @@ private:
   // modules or float that code generation has built in, as arith
   // operations; false if it is to be called instead.
   bool Builtin(const Body &, const Procedure &,
+      llvm::ArrayRef<BodyVar> arguments, const ProcedureBody &);
+  // A call of a function of math or of a sized float's math module, as math
+  // operations after the library's domain check; false if it is to be
+  // called instead.
+  bool MathBuiltin(const Body &, const Procedure &,
       llvm::ArrayRef<BodyVar> arguments, const ProcedureBody &);
   // A call of a predicate or function of the library's array module, which
   // code generation has built in as merk's array operations; false if it
