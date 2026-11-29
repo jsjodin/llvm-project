@@ -9486,8 +9486,10 @@ explained yet.
 
 ## Sized floating point types
 
-*Proposed 2026-11-28; steps 1 to 3 built 2026-11-28; the templates over
-the 16-bit types next.*
+*Proposed 2026-11-28; steps 1 to 3 built 2026-11-28 and 2026-11-29, with
+the templates and random programs over the 16-bit types. Left: the
+float32 math benchmark's run, atomic updates of the 16-bit types (NYI),
+and a hex float conversion (to decide).*
 `float64`, `float32`,
 `float16` and `bfloat16`, beside `float`, which is the only floating
 point type now (`f64`); `float128` and 8-bit floats deferred (below).
@@ -9805,7 +9807,14 @@ or a NaN has none, as it has no literal.
          check took only int, float and float32, and the declared
          reduction's name now tells bf16 from f16 (add_reduction_bf16).
          Atomic updates of them are still NYI.
-       - Left: `--float16` for the random program generators.
+     - The random programs take float16 and bfloat16 with `--float16`
+       (2026-11-29): layout fields, class bases (each and a notag on
+       each) and run functions, whose values stay below 1000.
+       compare-runs.py gives mmc every sized float a program imports.
+       Without the flag a seed's program is as it was. First run: 20
+       layout programs, 20 with arrays, 20 class and 20 run programs,
+       with --float32 too, at -O0 and -O2 and with 64-byte heap chunks,
+       all as mmc's.
 
 **Deferred, decided with the user 2026-11-28: `float128`.** Rare: quad
 precision appears in a few scientific codes (ill-conditioned problems,
