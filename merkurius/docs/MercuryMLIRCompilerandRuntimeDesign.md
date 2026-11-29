@@ -6916,6 +6916,36 @@ bits, each within 1e-14 of HIP's, whose atomics add in another order.
   investigated: the call of `__ocml_pow_f64` that MathToROCDL makes may be
   simplified where C's, through the wrapper header, is not.
 
+**Single precision.** `MATH_PRECISION=32 compare-math.sh`, the same loops
+in `float32` (`math_float32`, C's `sqrtf` and the like, Fortran's
+`real(4)`), on the gfx1030 with the same masks, 2026-11-29, at
+eae688b04f56, Firefox closed; the best of 5 runs, then of 3 rounds.
+
+| Function | Merkurius (libc) | C OpenMP (ocml) | HIP (ocml) | Flang (ocml) |
+| --- | --- | --- | --- | --- |
+| sqrt | 4.10 ms, 1.05x | 2.96 ms, 0.76x | 3.90 ms | 2.91 ms, 0.75x |
+| exp | 4.74 ms, 1.28x | 2.47 ms, 0.67x | 3.71 ms | 2.42 ms, 0.65x |
+| ln | 29.08 ms, 7.81x | 2.51 ms, 0.67x | 3.73 ms | 2.47 ms, 0.66x |
+| sin | 4.94 ms, 1.10x | 5.17 ms, 1.15x | 4.51 ms | 5.11 ms, 1.13x |
+| cos | 4.76 ms, 0.99x | 4.87 ms, 1.02x | 4.80 ms | 4.68 ms, 0.98x |
+| pow | 17.52 ms, 0.61x | 30.40 ms, 1.06x | 28.73 ms | 5.72 ms, 0.20x |
+| tanh | 69.12 ms, 17.92x | 4.02 ms, 1.04x | 3.86 ms | 3.95 ms, 1.02x |
+
+The sums of Merkurius, C and Flang are again the same bits, each within
+5e-6 of HIP's.
+
+- libc's `logf` and `tanhf` compute in double: their kernels have 14 and
+  64 f64 instructions, every other function's none (the LTO assembly of
+  math_loop32.m's image). At the gfx1030's 1/16 rate that makes `ln` 7.8
+  and `tanh` 18 times HIP's. Correct rounding is what the double buys.
+- The rest are within 30% of HIP; `pow` is faster than ocml's, as in
+  double.
+- The OpenMP programs' loops of the cheap functions, `sqrt`, `exp` and
+  `ln`, run in two thirds of HIP's time, Merkurius' `sqrt` and `exp` not:
+  at about 3 ms a loop the kernels' launch and reduction may count, not
+  investigated.
+- Flang's `pow` is five times HIP's here too.
+
 ## Target applications
 
 Recorded on 2026-11-05. This is judgement, not a result: the only performance evidence so far is the bandwidth benchmark, whose program is no simpler than its C version (`benchmarks/bandwidth/README.md`). That the code is simpler has still to be shown on a program with real logic in it.
