@@ -9439,7 +9439,9 @@ reported as not yet implemented where the compiler meets it:
 ## Math on the GPU
 
 *Opened 2026-11-28, to measure, then decide with the user. Option 2
-decided 2026-11-29; step 1 built 2026-11-29; step 2 to decide.*
+decided 2026-11-29; step 1 built 2026-11-29; step 2 waits, decided with
+the user 2026-11-29, for compare-math.sh in both precisions on a gfx90a,
+whose double runs at full rate.*
 
 **What is so:** Merkurius' device math is LLVM libc's; every baseline's
 is ROCm's ocml. `library/math.m`'s functions are C foreign procs calling
