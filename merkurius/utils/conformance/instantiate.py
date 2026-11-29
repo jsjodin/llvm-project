@@ -236,15 +236,14 @@ def format_float32(x):
     return s + "f32"
 
 
-# A 16-bit format: exponent and fraction bits, and the fewest and most
-# digits it is written with (runtime/write.cpp, Format16Text).
-FORMATS16 = {"float16": (5, 10, 3, 5), "bfloat16": (8, 7, 2, 4)}
+# A 16-bit format: exponent and fraction bits.
+FORMATS16 = {"float16": (5, 10), "bfloat16": (8, 7)}
 
 
 def round16(x, type_name):
     """x rounded to the 16-bit type, ties to even, as runtime/float16.h's
     Round16 rounds it."""
-    e, f = FORMATS16[type_name][:2]
+    e, f = FORMATS16[type_name]
     bias = (1 << (e - 1)) - 1
     if x != x or x in (float("inf"), float("-inf")) or x == 0:
         return x
@@ -257,21 +256,13 @@ def round16(x, type_name):
 
 
 def format_float16(x, type_name):
-    """A 16-bit float as merkc's programs write it with io.write: the
-    fewest digits of its range that read back as the same value, and the
-    suffix."""
-    if x != x:
-        return "nan"
-    if x in (float("inf"), float("-inf")):
-        return "infinity" if x > 0 else "-infinity"
-    fewest, most = FORMATS16[type_name][2:]
-    for p in range(fewest, most + 1):
-        s = "%.*g" % (p, x)
-        if round16(float(s), type_name) == x:
-            break
-    if "." not in s and "e" not in s:
-        s += ".0"
-    return s + SUFFIXES[type_name]
+    """A 16-bit float as merkc's programs write it with io.write: as the
+    float32 that holds it exactly, with its own suffix
+    (runtime/write.cpp, merk_format_float16)."""
+    s = format_float32(x)
+    if s.endswith("f32"):
+        s = s[:-3] + SUFFIXES[type_name]
+    return s
 
 
 STAND_IN = re.compile(

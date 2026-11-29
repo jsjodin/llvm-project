@@ -793,36 +793,18 @@ extern "C" void merk_write_float32(float number) {
   std::fputs(buffer, stdout);
 }
 
-// A 16-bit float as merk_format_float32 gives a float32: the shortest of
-// `fewest` to `most` digits that reads back as the same value, which are
-// FLT16_DIG to the digits that always read back, 3 to 5 for float16, and 2
-// to 4 for bfloat16, as 6 to 9 are float32's.
-static void Format16Text(std::uint16_t bits, Format16 format, int fewest,
-    int most, char *buffer) {
-  double number{Decode16(bits, format)};
-  if (std::isnan(number)) {
-    std::strcpy(buffer, "nan");
-  } else if (std::isinf(number)) {
-    std::strcpy(buffer, number < 0 ? "-infinity" : "infinity");
-  } else {
-    for (int precision{fewest}; precision <= most; ++precision) {
-      std::snprintf(buffer, 64, "%.*g", precision, number);
-      if (Round16(std::strtod(buffer, nullptr), format) == bits) {
-        break;
-      }
-    }
-    if (std::strpbrk(buffer, ".e") == nullptr) {
-      std::strcat(buffer, ".0");
-    }
-  }
-}
-
+// A float16 or a bfloat16 as the float32 that holds it exactly, as
+// merk_format_float32 writes it: the shortest of 6 to 9 digits that reads
+// back as that float32. The shortest text that reads back as the 16-bit
+// value, of 2 to 5 digits, would hide which value it is, as 3.38 is
+// bfloat16's 3.375 and 6.55e+04 float16's 65504, and all of its digits are
+// too many, up to 89 for a bfloat16.
 extern "C" void merk_format_float16(std::uint16_t bits, char *buffer) {
-  Format16Text(bits, kFloat16, 3, 5, buffer);
+  merk_format_float32(static_cast<float>(Decode16(bits, kFloat16)), buffer);
 }
 
 extern "C" void merk_format_bfloat16(std::uint16_t bits, char *buffer) {
-  Format16Text(bits, kBFloat16, 2, 4, buffer);
+  merk_format_float32(static_cast<float>(Decode16(bits, kBFloat16)), buffer);
 }
 
 extern "C" void merk_write_float16(std::uint16_t bits) {

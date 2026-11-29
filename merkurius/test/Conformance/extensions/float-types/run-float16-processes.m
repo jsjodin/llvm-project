@@ -16,10 +16,10 @@
 % RUN: merkc -O2 -fprocess-declarations %s -o %t2
 % RUN: %t2 2>&1 | FileCheck %s --check-prefix=OUTPUT --match-full-lines --strict-whitespace
 % RUN: env MERK_GC_EVERY_ALLOC=1 %t2 2>&1 | FileCheck %s --check-prefix=OUTPUT --match-full-lines --strict-whitespace
-% OUTPUT:message(half(0.05f16))
-% OUTPUT-NEXT:message(scaled(0.2505f16, array([0.5f16, 1.25f16, -1.5f16, 0.0005f16])))
+% OUTPUT:message(half(0.049987793f16))
+% OUTPUT-NEXT:message(scaled(0.25048828f16, array([0.5f16, 1.25f16, -1.5f16, 0.0005002022f16])))
 % OUTPUT-NEXT:message(length(5.0f16, 7))
-% OUTPUT-NEXT:message(length(1.414f16, 8))
+% OUTPUT-NEXT:message(length(1.4140625f16, 8))
 % OUTPUT-NOT:{{.}}
 :- module run_float16_processes.
 :- interface.

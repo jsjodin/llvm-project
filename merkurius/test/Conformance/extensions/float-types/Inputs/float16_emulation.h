@@ -2,8 +2,8 @@
    double that holds one, and each operation computes in double and rounds
    once, which gives the exact result rounded, as a double's result of +,
    -, *, / and sqrt rounds to the same 16-bit value as the exact one. A
-   translation defines EXPONENT_BITS, FRACTION_BITS, FEWEST and MOST, the
-   digits it is written with, and SUFFIX, then includes this. */
+   translation defines EXPONENT_BITS, FRACTION_BITS and SUFFIX, then
+   includes this. */
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -26,15 +26,16 @@ static double r16(double x) {
   return x < 0 ? -a : a;
 }
 
-/* As the runtime writes one with io.write: the fewest digits that read
-   back as the same value, and the suffix. */
+/* As the runtime writes one with io.write: as the float32 that holds it
+   exactly, the fewest of 6 to 9 digits that read back as that float32,
+   and the suffix. */
 static const char *w16(double x) {
   static char buffer[8][64];
   static int next;
   char *b = buffer[next++ % 8];
-  for (int p = FEWEST; p <= MOST; ++p) {
+  for (int p = 6; p <= 9; ++p) {
     snprintf(b, 64, "%.*g", p, x);
-    if (r16(strtod(b, NULL)) == x) {
+    if (strtof(b, NULL) == (float)x) {
       break;
     }
   }

@@ -110,8 +110,8 @@ static double emulated_int16(MR_Integer n)
     return n < 0 ? -a : a;
 }
 
-/* As runtime/write.cpp's merk_format_float16: the fewest of 3 to 5
-   digits that read back as the same float16. */
+/* As runtime/write.cpp's merk_format_float16: as the float32 that holds
+   it, the fewest of 6 to 9 digits that read back as that float32. */
 static void emulated_format16(double x, char *b)
 {
     if (isnan(x)) {
@@ -120,9 +120,9 @@ static void emulated_format16(double x, char *b)
         strcpy(b, x < 0 ? \"-infinity\" : \"infinity\");
     } else {
         int p;
-        for (p = 3; p <= 5; ++p) {
+        for (p = 6; p <= 9; ++p) {
             snprintf(b, 64, \"%.*g\", p, x);
-            if (emulated_round16(strtod(b, NULL)) == x) {
+            if (strtof(b, NULL) == (float) x) {
                 break;
             }
         }
