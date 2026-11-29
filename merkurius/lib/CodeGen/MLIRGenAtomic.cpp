@@ -60,10 +60,10 @@ static bool IsWriteName(llvm::StringRef name) {
       {"set", "unsafe_set", "elem :=", "unsafe_elem :="}, name);
 }
 
-// The operators of OpenMP's atomic update that the int, float and float32
-// modules have as functions, built in.
+// The operators of OpenMP's atomic update that the int module and the
+// float modules have as functions, built in.
 static bool IsAtomicOperator(llvm::StringRef module, llvm::StringRef name) {
-  if (module == "float" || module == "float32") {
+  if (IsFloatModule(module)) {
     return llvm::is_contained({"+", "-", "*"}, name);
   }
   return module == "int" &&
@@ -129,8 +129,8 @@ void MerkGenerator::OmpAtomic(const Body &goal, const ProcedureBody &body) {
   }
   static constexpr char kUpdateForm[]{
       "an atomic update must be !A ^ elem(I) := !.A ^ elem(I) op E, with op "
-      "one of int's or float's +, -, * or int's /\\, \\/ and xor, and E "
-      "not using the element"};
+      "one of int's or a float type's +, -, * or int's /\\, \\/ and xor, "
+      "and E not using the element"};
   static constexpr char kCaptureForm[]{
       "an atomic capture must be an atomic update and a read of its "
       "element, V = !.A ^ elem(I) before it or V = !.A ^ elem(I) after it"};
@@ -320,10 +320,15 @@ void MerkGenerator::OmpAtomic(const Body &goal, const ProcedureBody &body) {
       return;
     }
   }
+  // An element of the operator's type, an array of int, float or a sized
+  // float. A 16-bit one is updated in a compare-and-swap loop on the word
+  // that holds it, as the backends expand it.
   mlir::Type type{mlir::cast<merk::ArrayType>(array.getType()).getElement()};
   if (!(type.isInteger(64) && opSymbol.module == "int") &&
       !(type.isF64() && opSymbol.module == "float") &&
-      !(type.isF32() && opSymbol.module == "float32")) {
+      !(type.isF32() && opSymbol.module == "float32") &&
+      !(type.isF16() && opSymbol.module == "float16") &&
+      !(type.isBF16() && opSymbol.module == "bfloat16")) {
     NotYet(at, "atomic updates of arrays other than of ints and floats");
     return;
   }

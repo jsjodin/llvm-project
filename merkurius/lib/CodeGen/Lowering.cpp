@@ -5125,7 +5125,7 @@ void Lowerer::LowerArrayElementRef(merk::ArrayElementRefOp op) {
   mlir::Location loc{op->getLoc()};
   rewriter_.setInsertionPoint(op);
   // The operands, not the accessors: the array may be lowered already. An
-  // array of float32s is packed, 4 bytes to an element.
+  // array of a sized float is packed, 4 or 2 bytes to an element.
   mlir::Value address{ElementAddress(LoweredValue(op->getOperand(0), loc),
       op->getOperand(1), elementRefWidths_.lookup(op), loc)};
   mlir::Type type{op->getResult(0).getType()};

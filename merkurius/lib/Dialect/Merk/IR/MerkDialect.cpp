@@ -137,8 +137,9 @@ llvm::LogicalResult ArraySetOp::verify() {
 llvm::LogicalResult ArrayElementRefOp::verify() {
   mlir::Type element{
       mlir::cast<ArrayType>(getArray().getType()).getElement()};
-  if (!element.isInteger(64) && !element.isF64() && !element.isF32()) {
-    return emitOpError("needs an array of ints, floats or float32s");
+  if (!element.isInteger(64) && !element.isF64() && !element.isF32() &&
+      !element.isF16() && !element.isBF16()) {
+    return emitOpError("needs an array of ints or floating point numbers");
   }
   return mlir::success();
 }
