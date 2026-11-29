@@ -35,6 +35,36 @@
 % OUTPUT-FLOAT32-NEXT:9.007199e+15f32
 % OUTPUT-FLOAT32-NEXT:16777216.0f32
 % OUTPUT-FLOAT32-NOT:{{.}}
+% RUN: %instantiate %s float16 %t.float16.d
+% RUN: merkc -O0 %t.float16.d/run_precision_float16.m -o %t.float16.0
+% RUN: %t.float16.0 2>&1 | FileCheck %s --check-prefix=OUTPUT-FLOAT16 --match-full-lines --strict-whitespace
+% RUN: env MERK_GC_EVERY_ALLOC=1 %t.float16.0 2>&1 | FileCheck %s --check-prefix=OUTPUT-FLOAT16 --match-full-lines --strict-whitespace
+% RUN: merkc -O2 %t.float16.d/run_precision_float16.m -o %t.float16.2
+% RUN: %t.float16.2 2>&1 | FileCheck %s --check-prefix=OUTPUT-FLOAT16 --match-full-lines --strict-whitespace
+% RUN: env MERK_GC_EVERY_ALLOC=1 %t.float16.2 2>&1 | FileCheck %s --check-prefix=OUTPUT-FLOAT16 --match-full-lines --strict-whitespace
+% OUTPUT-FLOAT16:0.0009765625f16
+% OUTPUT-FLOAT16-NEXT:65504.0f16
+% OUTPUT-FLOAT16-NEXT:6.1035156e-05f16
+% OUTPUT-FLOAT16-NEXT:0.2998047f16
+% OUTPUT-FLOAT16-NEXT:0.33325195f16
+% OUTPUT-FLOAT16-NEXT:infinity
+% OUTPUT-FLOAT16-NEXT:infinity
+% OUTPUT-FLOAT16-NOT:{{.}}
+% RUN: %instantiate %s bfloat16 %t.bfloat16.d
+% RUN: merkc -O0 %t.bfloat16.d/run_precision_bfloat16.m -o %t.bfloat16.0
+% RUN: %t.bfloat16.0 2>&1 | FileCheck %s --check-prefix=OUTPUT-BFLOAT16 --match-full-lines --strict-whitespace
+% RUN: env MERK_GC_EVERY_ALLOC=1 %t.bfloat16.0 2>&1 | FileCheck %s --check-prefix=OUTPUT-BFLOAT16 --match-full-lines --strict-whitespace
+% RUN: merkc -O2 %t.bfloat16.d/run_precision_bfloat16.m -o %t.bfloat16.2
+% RUN: %t.bfloat16.2 2>&1 | FileCheck %s --check-prefix=OUTPUT-BFLOAT16 --match-full-lines --strict-whitespace
+% RUN: env MERK_GC_EVERY_ALLOC=1 %t.bfloat16.2 2>&1 | FileCheck %s --check-prefix=OUTPUT-BFLOAT16 --match-full-lines --strict-whitespace
+% OUTPUT-BFLOAT16:0.0078125bf16
+% OUTPUT-BFLOAT16-NEXT:3.3895314e+38bf16
+% OUTPUT-BFLOAT16-NEXT:1.1754944e-38bf16
+% OUTPUT-BFLOAT16-NEXT:0.30078125bf16
+% OUTPUT-BFLOAT16-NEXT:0.33398438bf16
+% OUTPUT-BFLOAT16-NEXT:9.007199e+15bf16
+% OUTPUT-BFLOAT16-NEXT:16777216.0bf16
+% OUTPUT-BFLOAT16-NOT:{{.}}
 
 :- module run_precision.
 :- interface.

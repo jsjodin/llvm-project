@@ -5,8 +5,8 @@
 % and comes back, the same array after the goal. Arrays of narrow integers
 % and of an enum's constants hold their elements unboxed, and cross as
 % arrays of words do. The goal's procedures run on the device too. It is
-% a template, run for float and float32, whose arrays are packed 4 bytes to
-% an element.
+% a template, run for each floating point type, whose arrays are packed 4
+% bytes to an element for float32 and 2 for the 16-bit types.
 % MERKC-FLAGS: -fopenmp
 %
 % REQUIRES: libomp
@@ -44,6 +44,40 @@
 % OUTPUT-FLOAT32-NEXT:251u8 255u8 0u8 194u8
 % OUTPUT-FLOAT32-NEXT:green blue red
 % OUTPUT-FLOAT32-NOT:{{.}}
+% RUN: %instantiate %s float16 %t.float16.d
+% RUN: merkc -O0 -fopenmp %t.float16.d/run_arrays_float16.m %libomp-flags -o %t.float16.0
+% RUN: %libomp-env OMP_NUM_THREADS=4 %t.float16.0 2>&1 | FileCheck %s --check-prefix=OUTPUT-FLOAT16 --match-full-lines --strict-whitespace
+% RUN: %libomp-env OMP_NUM_THREADS=4 MERK_GC_EVERY_ALLOC=1 %t.float16.0 2>&1 | FileCheck %s --check-prefix=OUTPUT-FLOAT16 --match-full-lines --strict-whitespace
+% RUN: merkc -O2 -fopenmp %t.float16.d/run_arrays_float16.m %libomp-flags -o %t.float16.2
+% RUN: %libomp-env OMP_NUM_THREADS=4 %t.float16.2 2>&1 | FileCheck %s --check-prefix=OUTPUT-FLOAT16 --match-full-lines --strict-whitespace
+% RUN: %libomp-env OMP_NUM_THREADS=4 MERK_GC_EVERY_ALLOC=1 %t.float16.2 2>&1 | FileCheck %s --check-prefix=OUTPUT-FLOAT16 --match-full-lines --strict-whitespace
+% RUN: merkc -O0 %t.float16.d/run_arrays_float16.m -o %t.float16.0s
+% RUN: %t.float16.0s 2>&1 | FileCheck %s --check-prefix=OUTPUT-FLOAT16 --match-full-lines --strict-whitespace
+% RUN: merkc -O2 %t.float16.d/run_arrays_float16.m -o %t.float16.2s
+% RUN: %t.float16.2s 2>&1 | FileCheck %s --check-prefix=OUTPUT-FLOAT16 --match-full-lines --strict-whitespace
+% OUTPUT-FLOAT16:4.0
+% OUTPUT-FLOAT16-NEXT:4.0f16 -8.0f16 1.0f16 32.0f16
+% OUTPUT-FLOAT16-NEXT:0.5f16 1.5f16 2.0f16
+% OUTPUT-FLOAT16-NEXT:251u8 255u8 0u8 194u8
+% OUTPUT-FLOAT16-NEXT:green blue red
+% OUTPUT-FLOAT16-NOT:{{.}}
+% RUN: %instantiate %s bfloat16 %t.bfloat16.d
+% RUN: merkc -O0 -fopenmp %t.bfloat16.d/run_arrays_bfloat16.m %libomp-flags -o %t.bfloat16.0
+% RUN: %libomp-env OMP_NUM_THREADS=4 %t.bfloat16.0 2>&1 | FileCheck %s --check-prefix=OUTPUT-BFLOAT16 --match-full-lines --strict-whitespace
+% RUN: %libomp-env OMP_NUM_THREADS=4 MERK_GC_EVERY_ALLOC=1 %t.bfloat16.0 2>&1 | FileCheck %s --check-prefix=OUTPUT-BFLOAT16 --match-full-lines --strict-whitespace
+% RUN: merkc -O2 -fopenmp %t.bfloat16.d/run_arrays_bfloat16.m %libomp-flags -o %t.bfloat16.2
+% RUN: %libomp-env OMP_NUM_THREADS=4 %t.bfloat16.2 2>&1 | FileCheck %s --check-prefix=OUTPUT-BFLOAT16 --match-full-lines --strict-whitespace
+% RUN: %libomp-env OMP_NUM_THREADS=4 MERK_GC_EVERY_ALLOC=1 %t.bfloat16.2 2>&1 | FileCheck %s --check-prefix=OUTPUT-BFLOAT16 --match-full-lines --strict-whitespace
+% RUN: merkc -O0 %t.bfloat16.d/run_arrays_bfloat16.m -o %t.bfloat16.0s
+% RUN: %t.bfloat16.0s 2>&1 | FileCheck %s --check-prefix=OUTPUT-BFLOAT16 --match-full-lines --strict-whitespace
+% RUN: merkc -O2 %t.bfloat16.d/run_arrays_bfloat16.m -o %t.bfloat16.2s
+% RUN: %t.bfloat16.2s 2>&1 | FileCheck %s --check-prefix=OUTPUT-BFLOAT16 --match-full-lines --strict-whitespace
+% OUTPUT-BFLOAT16:4.0
+% OUTPUT-BFLOAT16-NEXT:4.0bf16 -8.0bf16 1.0bf16 32.0bf16
+% OUTPUT-BFLOAT16-NEXT:0.5bf16 1.5bf16 2.0bf16
+% OUTPUT-BFLOAT16-NEXT:251u8 255u8 0u8 194u8
+% OUTPUT-BFLOAT16-NEXT:green blue red
+% OUTPUT-BFLOAT16-NOT:{{.}}
 :- module run_arrays.
 :- interface.
 :- import_module io.

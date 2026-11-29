@@ -10,3 +10,7 @@ RUN: %gpu-env timeout -k 1 60 %t.float gpu 2>&1 | FileCheck %S/run-gpu-record-ar
 RUN: %instantiate %S/run-gpu-record-arrays.mt float32 %t.float32.d
 RUN: merkc -O2 -fprocess-declarations --offload-arch=%offload-arch %libomp-flags %t.float32.d/run_gpu_record_arrays_float32.m -o %t.float32
 RUN: %gpu-env timeout -k 1 60 %t.float32 gpu 2>&1 | FileCheck %S/run-gpu-record-arrays.mt --check-prefix=OUTPUT-FLOAT32 --match-full-lines --strict-whitespace
+
+RUN: %instantiate %S/run-gpu-record-arrays.mt bfloat16 %t.bfloat16.d
+RUN: merkc -O2 -fprocess-declarations --offload-arch=%offload-arch %libomp-flags %t.bfloat16.d/run_gpu_record_arrays_bfloat16.m -o %t.bfloat16
+RUN: %gpu-env timeout -k 1 60 %t.bfloat16 gpu 2>&1 | FileCheck %S/run-gpu-record-arrays.mt --check-prefix=OUTPUT-BFLOAT16 --match-full-lines --strict-whitespace

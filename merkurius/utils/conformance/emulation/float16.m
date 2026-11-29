@@ -64,6 +64,18 @@
 :- implementation.
 :- import_module exception, float, int.
 
+% What a test's foreign C, which computes the type in double, assigns to
+% its output of the type: x rounded to the type, as the word of the
+% stand-in's float (instantiate.py, FOR_MMC).
+:- pragma foreign_decl("C", "MR_Word emulated_float16_word(double x);").
+
+:- pragma foreign_code("C", "
+MR_Word emulated_float16_word(double x)
+{
+    return MR_float_to_word(emulated_round16(x));
+}
+").
+
 :- pragma foreign_decl("C", local, "
 #include <float.h>
 #include <math.h>

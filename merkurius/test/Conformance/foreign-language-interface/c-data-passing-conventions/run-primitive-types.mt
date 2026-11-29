@@ -1,9 +1,11 @@
 % MANUAL: C data passing conventions
 % DESIGN: Sized floating point types
 % Each primitive type is passed as its C type, at the sizes the manual
-% gives, and a string comes back from C. It is a template, run for float and
-% float32, which is passed as C's float, both ways: 0.1 shows which
-% precision C got, and C gives back a third of its argument.
+% gives, and a string comes back from C. It is a template, run for each
+% floating point type, which is passed as its C type, float32 as C's float,
+% float16 as _Float16 and bfloat16 as __bf16, both ways: 0.1 shows which
+% precision C got, and C gives back a third of its argument. The 16-bit
+% types are not promoted to double in a variadic call, so C converts it.
 %
 % RUN: %instantiate %s float %t.float.d
 % RUN: merkc -O0 %t.float.d/run_primitive_types_float.m -o %t.float.0
@@ -25,6 +27,26 @@
 % OUTPUT-FLOAT32:-5 -8 -16 -32 -64 5 8 16 32 64 0.1000000015 233 str
 % OUTPUT-FLOAT32-NEXT:0.33333334f32
 % OUTPUT-FLOAT32-NOT:{{.}}
+% RUN: %instantiate %s float16 %t.float16.d
+% RUN: merkc -O0 %t.float16.d/run_primitive_types_float16.m -o %t.float16.0
+% RUN: %t.float16.0 2>&1 | FileCheck %s --check-prefix=OUTPUT-FLOAT16 --match-full-lines --strict-whitespace
+% RUN: env MERK_GC_EVERY_ALLOC=1 %t.float16.0 2>&1 | FileCheck %s --check-prefix=OUTPUT-FLOAT16 --match-full-lines --strict-whitespace
+% RUN: merkc -O2 %t.float16.d/run_primitive_types_float16.m -o %t.float16.2
+% RUN: %t.float16.2 2>&1 | FileCheck %s --check-prefix=OUTPUT-FLOAT16 --match-full-lines --strict-whitespace
+% RUN: env MERK_GC_EVERY_ALLOC=1 %t.float16.2 2>&1 | FileCheck %s --check-prefix=OUTPUT-FLOAT16 --match-full-lines --strict-whitespace
+% OUTPUT-FLOAT16:-5 -8 -16 -32 -64 5 8 16 32 64 0.0999755859 233 str
+% OUTPUT-FLOAT16-NEXT:0.33325195f16
+% OUTPUT-FLOAT16-NOT:{{.}}
+% RUN: %instantiate %s bfloat16 %t.bfloat16.d
+% RUN: merkc -O0 %t.bfloat16.d/run_primitive_types_bfloat16.m -o %t.bfloat16.0
+% RUN: %t.bfloat16.0 2>&1 | FileCheck %s --check-prefix=OUTPUT-BFLOAT16 --match-full-lines --strict-whitespace
+% RUN: env MERK_GC_EVERY_ALLOC=1 %t.bfloat16.0 2>&1 | FileCheck %s --check-prefix=OUTPUT-BFLOAT16 --match-full-lines --strict-whitespace
+% RUN: merkc -O2 %t.bfloat16.d/run_primitive_types_bfloat16.m -o %t.bfloat16.2
+% RUN: %t.bfloat16.2 2>&1 | FileCheck %s --check-prefix=OUTPUT-BFLOAT16 --match-full-lines --strict-whitespace
+% RUN: env MERK_GC_EVERY_ALLOC=1 %t.bfloat16.2 2>&1 | FileCheck %s --check-prefix=OUTPUT-BFLOAT16 --match-full-lines --strict-whitespace
+% OUTPUT-BFLOAT16:-5 -8 -16 -32 -64 5 8 16 32 64 0.1000976562 233 str
+% OUTPUT-BFLOAT16-NEXT:0.33398438bf16
+% OUTPUT-BFLOAT16-NOT:{{.}}
 
 :- module run_primitive_types.
 :- interface.
@@ -48,7 +70,7 @@
     char buf[256];
     snprintf(buf, sizeof buf, ""%ld %d %d %d %lld %lu %u %u %u %llu %.10f %d %s"",
         (long) i, i8, i16, i32, (long long) i64, (unsigned long) u, u8, u16,
-        u32, (unsigned long long) u64, f, (int) c, s);
+        u32, (unsigned long long) u64, (double) f, (int) c, s);
     Out = strdup(buf);
 ").
 

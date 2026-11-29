@@ -6,7 +6,7 @@
 % processes do. It may poll with after(0), and send to another GPU
 % process directly. Run with no argument the kinds run at the host, which
 % the oracle checks; run-gpu-kinds-gpu.test runs them on the GPU and
-% checks the same output. It is a template, run for float and float32.
+% checks the same output. It is a template, run for each floating point type.
 % MERKC-FLAGS: -fprocess-declarations
 % TRANSLATION: Inputs/gpu_kinds_translation.erl
 %
@@ -38,6 +38,34 @@
 % OUTPUT-FLOAT32-NEXT:message(summed_floats(3.75f32))
 % OUTPUT-FLOAT32-NEXT:message(moved(point(7, 3.0f32)))
 % OUTPUT-FLOAT32-NOT:{{.}}
+% RUN: %instantiate %s float16 %t.float16.d
+% RUN: merkc -O0 -fprocess-declarations %t.float16.d/run_gpu_kinds_float16.m -o %t.float16.0
+% RUN: %t.float16.0 2>&1 | FileCheck %s --check-prefix=OUTPUT-FLOAT16 --match-full-lines --strict-whitespace
+% RUN: env MERK_GC_EVERY_ALLOC=1 %t.float16.0 2>&1 | FileCheck %s --check-prefix=OUTPUT-FLOAT16 --match-full-lines --strict-whitespace
+% RUN: merkc -O2 -fprocess-declarations %t.float16.d/run_gpu_kinds_float16.m -o %t.float16.2
+% RUN: %t.float16.2 2>&1 | FileCheck %s --check-prefix=OUTPUT-FLOAT16 --match-full-lines --strict-whitespace
+% RUN: env MERK_GC_EVERY_ALLOC=1 %t.float16.2 2>&1 | FileCheck %s --check-prefix=OUTPUT-FLOAT16 --match-full-lines --strict-whitespace
+% OUTPUT-FLOAT16:message(count(303, 3))
+% OUTPUT-FLOAT16-NEXT:message(polled("timeout"))
+% OUTPUT-FLOAT16-NEXT:message(pinged(623))
+% OUTPUT-FLOAT16-NEXT:message(summed(5050))
+% OUTPUT-FLOAT16-NEXT:message(summed_floats(3.75f16))
+% OUTPUT-FLOAT16-NEXT:message(moved(point(7, 3.0f16)))
+% OUTPUT-FLOAT16-NOT:{{.}}
+% RUN: %instantiate %s bfloat16 %t.bfloat16.d
+% RUN: merkc -O0 -fprocess-declarations %t.bfloat16.d/run_gpu_kinds_bfloat16.m -o %t.bfloat16.0
+% RUN: %t.bfloat16.0 2>&1 | FileCheck %s --check-prefix=OUTPUT-BFLOAT16 --match-full-lines --strict-whitespace
+% RUN: env MERK_GC_EVERY_ALLOC=1 %t.bfloat16.0 2>&1 | FileCheck %s --check-prefix=OUTPUT-BFLOAT16 --match-full-lines --strict-whitespace
+% RUN: merkc -O2 -fprocess-declarations %t.bfloat16.d/run_gpu_kinds_bfloat16.m -o %t.bfloat16.2
+% RUN: %t.bfloat16.2 2>&1 | FileCheck %s --check-prefix=OUTPUT-BFLOAT16 --match-full-lines --strict-whitespace
+% RUN: env MERK_GC_EVERY_ALLOC=1 %t.bfloat16.2 2>&1 | FileCheck %s --check-prefix=OUTPUT-BFLOAT16 --match-full-lines --strict-whitespace
+% OUTPUT-BFLOAT16:message(count(303, 3))
+% OUTPUT-BFLOAT16-NEXT:message(polled("timeout"))
+% OUTPUT-BFLOAT16-NEXT:message(pinged(623))
+% OUTPUT-BFLOAT16-NEXT:message(summed(5050))
+% OUTPUT-BFLOAT16-NEXT:message(summed_floats(3.75bf16))
+% OUTPUT-BFLOAT16-NEXT:message(moved(point(7, 3.0bf16)))
+% OUTPUT-BFLOAT16-NOT:{{.}}
 :- module run_gpu_kinds.
 :- interface.
 :- import_module io.

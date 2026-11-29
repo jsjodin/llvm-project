@@ -60,6 +60,56 @@
 % OUTPUT-FLOAT32-NEXT:array([point(1i32, 2i32), point(-3i32, 4i32), point(0i32, 0i32), point(0i32, 0i32)])
 % OUTPUT-FLOAT32-NEXT:-71
 % OUTPUT-FLOAT32-NOT:{{.}}
+% RUN: %instantiate %s float16 %t.float16.d
+% RUN: merkc -O0 %t.float16.d/run_record_arrays_float16.m -o %t.float16.0
+% RUN: %t.float16.0 2>&1 | FileCheck %s --check-prefix=OUTPUT-FLOAT16 --match-full-lines --strict-whitespace
+% RUN: env MERK_GC_EVERY_ALLOC=1 %t.float16.0 2>&1 | FileCheck %s --check-prefix=OUTPUT-FLOAT16 --match-full-lines --strict-whitespace
+% RUN: merkc -O2 %t.float16.d/run_record_arrays_float16.m -o %t.float16.2
+% RUN: %t.float16.2 2>&1 | FileCheck %s --check-prefix=OUTPUT-FLOAT16 --match-full-lines --strict-whitespace
+% RUN: env MERK_GC_EVERY_ALLOC=1 %t.float16.2 2>&1 | FileCheck %s --check-prefix=OUTPUT-FLOAT16 --match-full-lines --strict-whitespace
+% OUTPUT-FLOAT16:particle(point(2i32, 3i32), blue, 'f', -45i8, -815i16, 25u8, celsius(2.5f16), 6.25f16, 5000015u64)
+% OUTPUT-FLOAT16-NEXT:particle(point(0i32, 7i32), blue, 'd', -47i8, -889i16, 15u8, celsius(1.5f16), 2.25f16, 3000009u64)
+% OUTPUT-FLOAT16-NEXT:point(100i32, -100i32)
+% OUTPUT-FLOAT16-NEXT:{-962, -9223372036854775546}
+% OUTPUT-FLOAT16-NEXT:1396
+% OUTPUT-FLOAT16-NEXT:5132.0f16
+% OUTPUT-FLOAT16-NEXT:particle(point(-3i32, 0i32), red, 'a', -50i8, -1000i16, 0u8, celsius(0.0f16), 0.0f16, 0u64)
+% OUTPUT-FLOAT16-NEXT:4000012u64
+% OUTPUT-FLOAT16-NEXT:yes
+% OUTPUT-FLOAT16-NEXT:[-962, -904, -858, -812, -718]
+% OUTPUT-FLOAT16-NEXT:{43, yes, yes}
+% OUTPUT-FLOAT16-NEXT:array([particle(point(-3i32, 0i32), red, 'a', -50i8, -1000i16, 0u8, celsius(0.0f16), 0.0f16, 0u64), particle(point(-2i32, 11i32), green, 'b', -49i8, -963i16, 5u8, celsius(0.5f16), 0.25f16, 1000003u64)])
+% OUTPUT-FLOAT16-NEXT:40
+% OUTPUT-FLOAT16-NEXT:[point(-3i32, 0i32) - red, point(-3i32, 8i32) - blue, point(-3i32, 9i32) - green]
+% OUTPUT-FLOAT16-NEXT:{(<), yes, no}
+% OUTPUT-FLOAT16-NEXT:array([point(1i32, 2i32), point(-3i32, 4i32), point(0i32, 0i32), point(0i32, 0i32)])
+% OUTPUT-FLOAT16-NEXT:-71
+% OUTPUT-FLOAT16-NOT:{{.}}
+% RUN: %instantiate %s bfloat16 %t.bfloat16.d
+% RUN: merkc -O0 %t.bfloat16.d/run_record_arrays_bfloat16.m -o %t.bfloat16.0
+% RUN: %t.bfloat16.0 2>&1 | FileCheck %s --check-prefix=OUTPUT-BFLOAT16 --match-full-lines --strict-whitespace
+% RUN: env MERK_GC_EVERY_ALLOC=1 %t.bfloat16.0 2>&1 | FileCheck %s --check-prefix=OUTPUT-BFLOAT16 --match-full-lines --strict-whitespace
+% RUN: merkc -O2 %t.bfloat16.d/run_record_arrays_bfloat16.m -o %t.bfloat16.2
+% RUN: %t.bfloat16.2 2>&1 | FileCheck %s --check-prefix=OUTPUT-BFLOAT16 --match-full-lines --strict-whitespace
+% RUN: env MERK_GC_EVERY_ALLOC=1 %t.bfloat16.2 2>&1 | FileCheck %s --check-prefix=OUTPUT-BFLOAT16 --match-full-lines --strict-whitespace
+% OUTPUT-BFLOAT16:particle(point(2i32, 3i32), blue, 'f', -45i8, -815i16, 25u8, celsius(2.5bf16), 6.25bf16, 5000015u64)
+% OUTPUT-BFLOAT16-NEXT:particle(point(0i32, 7i32), blue, 'd', -47i8, -889i16, 15u8, celsius(1.5bf16), 2.25bf16, 3000009u64)
+% OUTPUT-BFLOAT16-NEXT:point(100i32, -100i32)
+% OUTPUT-BFLOAT16-NEXT:{-962, 250118}
+% OUTPUT-BFLOAT16-NEXT:1394
+% OUTPUT-BFLOAT16-NEXT:5120.0bf16
+% OUTPUT-BFLOAT16-NEXT:particle(point(-3i32, 0i32), red, 'a', -50i8, -1000i16, 0u8, celsius(0.0bf16), 0.0bf16, 0u64)
+% OUTPUT-BFLOAT16-NEXT:4000012u64
+% OUTPUT-BFLOAT16-NEXT:yes
+% OUTPUT-BFLOAT16-NEXT:[-962, -904, -858, -812, -718]
+% OUTPUT-BFLOAT16-NEXT:{43, yes, yes}
+% OUTPUT-BFLOAT16-NEXT:array([particle(point(-3i32, 0i32), red, 'a', -50i8, -1000i16, 0u8, celsius(0.0bf16), 0.0bf16, 0u64), particle(point(-2i32, 11i32), green, 'b', -49i8, -963i16, 5u8, celsius(0.5bf16), 0.25bf16, 1000003u64)])
+% OUTPUT-BFLOAT16-NEXT:40
+% OUTPUT-BFLOAT16-NEXT:[point(-3i32, 0i32) - red, point(-3i32, 8i32) - blue, point(-3i32, 9i32) - green]
+% OUTPUT-BFLOAT16-NEXT:{(<), yes, no}
+% OUTPUT-BFLOAT16-NEXT:array([point(1i32, 2i32), point(-3i32, 4i32), point(0i32, 0i32), point(0i32, 0i32)])
+% OUTPUT-BFLOAT16-NEXT:-71
+% OUTPUT-BFLOAT16-NOT:{{.}}
 :- module run_record_arrays.
 :- interface.
 :- import_module io.

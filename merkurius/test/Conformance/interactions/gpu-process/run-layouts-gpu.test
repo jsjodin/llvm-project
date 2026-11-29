@@ -11,3 +11,11 @@ RUN: %gpu-env timeout -k 1 60 %t.float gpu 2>&1 | FileCheck %S/run-layouts.mt --
 RUN: %instantiate %S/run-layouts.mt float32 %t.float32.d
 RUN: merkc -O2 -fprocess-declarations --offload-arch=%offload-arch %libomp-flags %t.float32.d/gpu_process_layouts_float32.m -o %t.float32
 RUN: %gpu-env timeout -k 1 60 %t.float32 gpu 2>&1 | FileCheck %S/run-layouts.mt --check-prefix=OUTPUT-FLOAT32 --match-full-lines --strict-whitespace
+
+RUN: %instantiate %S/run-layouts.mt float16 %t.float16.d
+RUN: merkc -O2 -fprocess-declarations --offload-arch=%offload-arch %libomp-flags %t.float16.d/gpu_process_layouts_float16.m -o %t.float16
+RUN: %gpu-env timeout -k 1 60 %t.float16 gpu 2>&1 | FileCheck %S/run-layouts.mt --check-prefix=OUTPUT-FLOAT16 --match-full-lines --strict-whitespace
+
+RUN: %instantiate %S/run-layouts.mt bfloat16 %t.bfloat16.d
+RUN: merkc -O2 -fprocess-declarations --offload-arch=%offload-arch %libomp-flags %t.bfloat16.d/gpu_process_layouts_bfloat16.m -o %t.bfloat16
+RUN: %gpu-env timeout -k 1 60 %t.bfloat16 gpu 2>&1 | FileCheck %S/run-layouts.mt --check-prefix=OUTPUT-BFLOAT16 --match-full-lines --strict-whitespace

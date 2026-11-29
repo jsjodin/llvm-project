@@ -66,10 +66,13 @@ halves_loop(I, Hi, S0, Sum, P0, Product) :-
 
     % The terms of the pi sum, and the digits it is printed to, that no
     % order of the threads' additions changes: fewer for float32, whose
-    % sum's rounding errors grow faster.
+    % sum's rounding errors grow faster, and 4 terms for the 16-bit types.
 :- func pi_precision = {int, int}.
 pi_precision =
-    ( if @T@.mantissa_digits > 24 then {100000, 8} else {1000, 2} ).
+    ( if @T@.mantissa_digits > 24 then {100000, 8}
+    else if @T@.mantissa_digits > 11 then {1000, 2}
+    else {4, 2}
+    ).
 
 main(!IO) :-
     {Terms, Digits} = pi_precision,

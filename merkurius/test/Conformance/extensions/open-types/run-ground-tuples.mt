@@ -4,7 +4,7 @@
 % field, is ground too, as an int or a list of ints there is
 % (run-ground-parts.m), and so is a tuple of such tuples; such a tuple,
 % whole or a part of one, may be passed as in. The translation is the same program with the open
-% field ground. It is a template, run for float and float32.
+% field ground. It is a template, run for each floating point type.
 % MERKC-FLAGS: -fopen-types
 % TRANSLATION: Inputs/ground_tuples_translation.mt
 %
@@ -26,6 +26,24 @@
 % RUN: env MERK_GC_EVERY_ALLOC=1 %t.float32.2 2>&1 | FileCheck %s --check-prefix=OUTPUT-FLOAT32 --match-full-lines --strict-whitespace
 % OUTPUT-FLOAT32:three: 3, 2 weights, 0.5, 7
 % OUTPUT-FLOAT32-NOT:{{.}}
+% RUN: %instantiate %s float16 %t.float16.d
+% RUN: merkc -O0 -fopen-types %t.float16.d/run_ground_tuples_float16.m -o %t.float16.0
+% RUN: %t.float16.0 2>&1 | FileCheck %s --check-prefix=OUTPUT-FLOAT16 --match-full-lines --strict-whitespace
+% RUN: env MERK_GC_EVERY_ALLOC=1 %t.float16.0 2>&1 | FileCheck %s --check-prefix=OUTPUT-FLOAT16 --match-full-lines --strict-whitespace
+% RUN: merkc -O2 -fopen-types %t.float16.d/run_ground_tuples_float16.m -o %t.float16.2
+% RUN: %t.float16.2 2>&1 | FileCheck %s --check-prefix=OUTPUT-FLOAT16 --match-full-lines --strict-whitespace
+% RUN: env MERK_GC_EVERY_ALLOC=1 %t.float16.2 2>&1 | FileCheck %s --check-prefix=OUTPUT-FLOAT16 --match-full-lines --strict-whitespace
+% OUTPUT-FLOAT16:three: 3, 2 weights, 0.5, 7
+% OUTPUT-FLOAT16-NOT:{{.}}
+% RUN: %instantiate %s bfloat16 %t.bfloat16.d
+% RUN: merkc -O0 -fopen-types %t.bfloat16.d/run_ground_tuples_bfloat16.m -o %t.bfloat16.0
+% RUN: %t.bfloat16.0 2>&1 | FileCheck %s --check-prefix=OUTPUT-BFLOAT16 --match-full-lines --strict-whitespace
+% RUN: env MERK_GC_EVERY_ALLOC=1 %t.bfloat16.0 2>&1 | FileCheck %s --check-prefix=OUTPUT-BFLOAT16 --match-full-lines --strict-whitespace
+% RUN: merkc -O2 -fopen-types %t.bfloat16.d/run_ground_tuples_bfloat16.m -o %t.bfloat16.2
+% RUN: %t.bfloat16.2 2>&1 | FileCheck %s --check-prefix=OUTPUT-BFLOAT16 --match-full-lines --strict-whitespace
+% RUN: env MERK_GC_EVERY_ALLOC=1 %t.bfloat16.2 2>&1 | FileCheck %s --check-prefix=OUTPUT-BFLOAT16 --match-full-lines --strict-whitespace
+% OUTPUT-BFLOAT16:three: 3, 2 weights, 0.5, 7
+% OUTPUT-BFLOAT16-NOT:{{.}}
 :- module run_ground_tuples.
 :- interface.
 :- import_module io.

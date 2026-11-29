@@ -9787,10 +9787,25 @@ or a NaN has none, as it has no literal.
        oracle; run-float16-processes and run-bfloat16-processes, on the
        host and the GPU, with C translations; CodeGen/float16-lowering.m;
        unittests/Runtime/Float16Test.cpp, every bit pattern and midpoint.
-     - Left for the next commit: the templates over float and float32
-       extended to the 16-bit types where their values fit 16 bits, the
-       Erlang and Prolog translations' rounding for them, and
-       `--float16` for the random program generators.
+     - *The shared templates run for all four types (2026-11-29)*:
+       instantiate.py's DEFAULT_TYPES. A template whose values do not
+       fit names its types: run-gpu-record-arrays' heats exceed
+       float16's 65504. Where a sum's order would change its 16-bit
+       result, the template sizes it by mantissa_digits: run-reductions'
+       pi with 4 terms, run-teams-loop's array of 64 halves.
+       - The Erlang translations round to 16 bits exactly
+         (mercury_write.hrl, round16, as Round16); Erlang's floats have
+         no bfloat16 and no infinity. The Prolog writer names any type.
+       - For mmc, the C placeholders of a 16-bit type are double and the
+         stand-in's emulated_float16_word, which rounds, as GCC 12's C
+         has no _Float16 on x86-64.
+       - A 16-bit float is not promoted to double in a variadic call, so
+         run-primitive-types converts it for printf.
+       - OpenMP reductions of float16 and bfloat16 are built: the type
+         check took only int, float and float32, and the declared
+         reduction's name now tells bf16 from f16 (add_reduction_bf16).
+         Atomic updates of them are still NYI.
+       - Left: `--float16` for the random program generators.
 
 **Deferred, decided with the user 2026-11-28: `float128`.** Rare: quad
 precision appears in a few scientific codes (ill-conditioned problems,

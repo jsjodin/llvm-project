@@ -3,7 +3,7 @@
 % A term of a type of one constructor whose arguments are all scalars is a
 % cell of scalars, which crosses into a target region as an array does, by
 % its words, and the goal reads its arguments there. It is a template, run
-% for float and float32, whose cells hold their floats in words.
+% for each floating point type, whose cells hold their floats in words.
 % MERKC-FLAGS: -fopenmp
 %
 % REQUIRES: libomp
@@ -37,6 +37,36 @@
 % OUTPUT-FLOAT32-NEXT:26
 % OUTPUT-FLOAT32-NEXT:8
 % OUTPUT-FLOAT32-NOT:{{.}}
+% RUN: %instantiate %s float16 %t.float16.d
+% RUN: merkc -O0 -fopenmp %t.float16.d/run_cells_float16.m %libomp-flags -o %t.float16.0
+% RUN: %libomp-env OMP_NUM_THREADS=4 %t.float16.0 2>&1 | FileCheck %s --check-prefix=OUTPUT-FLOAT16 --match-full-lines --strict-whitespace
+% RUN: %libomp-env OMP_NUM_THREADS=4 MERK_GC_EVERY_ALLOC=1 %t.float16.0 2>&1 | FileCheck %s --check-prefix=OUTPUT-FLOAT16 --match-full-lines --strict-whitespace
+% RUN: merkc -O2 -fopenmp %t.float16.d/run_cells_float16.m %libomp-flags -o %t.float16.2
+% RUN: %libomp-env OMP_NUM_THREADS=4 %t.float16.2 2>&1 | FileCheck %s --check-prefix=OUTPUT-FLOAT16 --match-full-lines --strict-whitespace
+% RUN: %libomp-env OMP_NUM_THREADS=4 MERK_GC_EVERY_ALLOC=1 %t.float16.2 2>&1 | FileCheck %s --check-prefix=OUTPUT-FLOAT16 --match-full-lines --strict-whitespace
+% RUN: merkc -O0 %t.float16.d/run_cells_float16.m -o %t.float16.0s
+% RUN: %t.float16.0s 2>&1 | FileCheck %s --check-prefix=OUTPUT-FLOAT16 --match-full-lines --strict-whitespace
+% RUN: merkc -O2 %t.float16.d/run_cells_float16.m -o %t.float16.2s
+% RUN: %t.float16.2s 2>&1 | FileCheck %s --check-prefix=OUTPUT-FLOAT16 --match-full-lines --strict-whitespace
+% OUTPUT-FLOAT16:10.5
+% OUTPUT-FLOAT16-NEXT:26
+% OUTPUT-FLOAT16-NEXT:8
+% OUTPUT-FLOAT16-NOT:{{.}}
+% RUN: %instantiate %s bfloat16 %t.bfloat16.d
+% RUN: merkc -O0 -fopenmp %t.bfloat16.d/run_cells_bfloat16.m %libomp-flags -o %t.bfloat16.0
+% RUN: %libomp-env OMP_NUM_THREADS=4 %t.bfloat16.0 2>&1 | FileCheck %s --check-prefix=OUTPUT-BFLOAT16 --match-full-lines --strict-whitespace
+% RUN: %libomp-env OMP_NUM_THREADS=4 MERK_GC_EVERY_ALLOC=1 %t.bfloat16.0 2>&1 | FileCheck %s --check-prefix=OUTPUT-BFLOAT16 --match-full-lines --strict-whitespace
+% RUN: merkc -O2 -fopenmp %t.bfloat16.d/run_cells_bfloat16.m %libomp-flags -o %t.bfloat16.2
+% RUN: %libomp-env OMP_NUM_THREADS=4 %t.bfloat16.2 2>&1 | FileCheck %s --check-prefix=OUTPUT-BFLOAT16 --match-full-lines --strict-whitespace
+% RUN: %libomp-env OMP_NUM_THREADS=4 MERK_GC_EVERY_ALLOC=1 %t.bfloat16.2 2>&1 | FileCheck %s --check-prefix=OUTPUT-BFLOAT16 --match-full-lines --strict-whitespace
+% RUN: merkc -O0 %t.bfloat16.d/run_cells_bfloat16.m -o %t.bfloat16.0s
+% RUN: %t.bfloat16.0s 2>&1 | FileCheck %s --check-prefix=OUTPUT-BFLOAT16 --match-full-lines --strict-whitespace
+% RUN: merkc -O2 %t.bfloat16.d/run_cells_bfloat16.m -o %t.bfloat16.2s
+% RUN: %t.bfloat16.2s 2>&1 | FileCheck %s --check-prefix=OUTPUT-BFLOAT16 --match-full-lines --strict-whitespace
+% OUTPUT-BFLOAT16:10.5
+% OUTPUT-BFLOAT16-NEXT:26
+% OUTPUT-BFLOAT16-NEXT:8
+% OUTPUT-BFLOAT16-NOT:{{.}}
 :- module run_cells.
 :- interface.
 :- import_module io.

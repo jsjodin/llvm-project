@@ -4,7 +4,7 @@
 % with a showable constraint built by make_list with 'new cons' and shown
 % by process_list, the same through list(showable), and the type bar(T)
 % with several quantified variables and constraints. It is a template, run
-% for float and float32.
+% for each floating point type.
 %
 % RUN: %instantiate %s float %t.float.d
 % RUN: merkc -O0 %t.float.d/run_showable_float.m -o %t.float.0
@@ -30,6 +30,30 @@
 % OUTPUT-FLOAT32-NEXT:["1", "x"]
 % OUTPUT-FLOAT32-NEXT:["f1", "f2 2", "f3", "4 four 4", "int and string"]
 % OUTPUT-FLOAT32-NOT:{{.}}
+% RUN: %instantiate %s float16 %t.float16.d
+% RUN: merkc -O0 %t.float16.d/run_showable_float16.m -o %t.float16.0
+% RUN: %t.float16.0 2>&1 | FileCheck %s --check-prefix=OUTPUT-FLOAT16 --match-full-lines --strict-whitespace
+% RUN: env MERK_GC_EVERY_ALLOC=1 %t.float16.0 2>&1 | FileCheck %s --check-prefix=OUTPUT-FLOAT16 --match-full-lines --strict-whitespace
+% RUN: merkc -O2 %t.float16.d/run_showable_float16.m -o %t.float16.2
+% RUN: %t.float16.2 2>&1 | FileCheck %s --check-prefix=OUTPUT-FLOAT16 --match-full-lines --strict-whitespace
+% RUN: env MERK_GC_EVERY_ALLOC=1 %t.float16.2 2>&1 | FileCheck %s --check-prefix=OUTPUT-FLOAT16 --match-full-lines --strict-whitespace
+% OUTPUT-FLOAT16:["42", "1.0", "blah"]
+% OUTPUT-FLOAT16-NEXT:2
+% OUTPUT-FLOAT16-NEXT:["1", "x"]
+% OUTPUT-FLOAT16-NEXT:["f1", "f2 2", "f3", "4 four 4", "int and string"]
+% OUTPUT-FLOAT16-NOT:{{.}}
+% RUN: %instantiate %s bfloat16 %t.bfloat16.d
+% RUN: merkc -O0 %t.bfloat16.d/run_showable_bfloat16.m -o %t.bfloat16.0
+% RUN: %t.bfloat16.0 2>&1 | FileCheck %s --check-prefix=OUTPUT-BFLOAT16 --match-full-lines --strict-whitespace
+% RUN: env MERK_GC_EVERY_ALLOC=1 %t.bfloat16.0 2>&1 | FileCheck %s --check-prefix=OUTPUT-BFLOAT16 --match-full-lines --strict-whitespace
+% RUN: merkc -O2 %t.bfloat16.d/run_showable_bfloat16.m -o %t.bfloat16.2
+% RUN: %t.bfloat16.2 2>&1 | FileCheck %s --check-prefix=OUTPUT-BFLOAT16 --match-full-lines --strict-whitespace
+% RUN: env MERK_GC_EVERY_ALLOC=1 %t.bfloat16.2 2>&1 | FileCheck %s --check-prefix=OUTPUT-BFLOAT16 --match-full-lines --strict-whitespace
+% OUTPUT-BFLOAT16:["42", "1.0", "blah"]
+% OUTPUT-BFLOAT16-NEXT:2
+% OUTPUT-BFLOAT16-NEXT:["1", "x"]
+% OUTPUT-BFLOAT16-NEXT:["f1", "f2 2", "f3", "4 four 4", "int and string"]
+% OUTPUT-BFLOAT16-NOT:{{.}}
 
 :- module run_showable.
 :- interface.

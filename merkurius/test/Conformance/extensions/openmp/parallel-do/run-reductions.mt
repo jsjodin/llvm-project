@@ -8,7 +8,7 @@
 % four threads, the loop gives what the sequential loop gives: its
 % operator is associative, and the floats added here are exact, or
 % printed to fewer digits than the order can change. It is a template, run
-% for float and float32.
+% for each floating point type.
 % MERKC-FLAGS: -fdo-loops -fopenmp
 % TRANSLATION: Inputs/reductions_translation.mt
 %
@@ -47,6 +47,40 @@
 % OUTPUT-FLOAT32-NEXT:{58.25f32, 0.5f32}
 % OUTPUT-FLOAT32-NEXT:{1000, -5}
 % OUTPUT-FLOAT32-NOT:{{.}}
+% RUN: %instantiate %s float16 %t.float16.d
+% RUN: merkc -O0 -fdo-loops -fopenmp %t.float16.d/run_reductions_float16.m %libomp-flags -o %t.float16.0
+% RUN: %libomp-env OMP_NUM_THREADS=4 %t.float16.0 2>&1 | FileCheck %s --check-prefix=OUTPUT-FLOAT16 --match-full-lines --strict-whitespace
+% RUN: %libomp-env OMP_NUM_THREADS=4 MERK_GC_EVERY_ALLOC=1 %t.float16.0 2>&1 | FileCheck %s --check-prefix=OUTPUT-FLOAT16 --match-full-lines --strict-whitespace
+% RUN: merkc -O2 -fdo-loops -fopenmp %t.float16.d/run_reductions_float16.m %libomp-flags -o %t.float16.2
+% RUN: %libomp-env OMP_NUM_THREADS=4 %t.float16.2 2>&1 | FileCheck %s --check-prefix=OUTPUT-FLOAT16 --match-full-lines --strict-whitespace
+% RUN: %libomp-env OMP_NUM_THREADS=4 MERK_GC_EVERY_ALLOC=1 %t.float16.2 2>&1 | FileCheck %s --check-prefix=OUTPUT-FLOAT16 --match-full-lines --strict-whitespace
+% RUN: merkc -O0 -fdo-loops %t.float16.d/run_reductions_float16.m -o %t.float16.0s
+% RUN: %t.float16.0s 2>&1 | FileCheck %s --check-prefix=OUTPUT-FLOAT16 --match-full-lines --strict-whitespace
+% RUN: merkc -O2 -fdo-loops %t.float16.d/run_reductions_float16.m -o %t.float16.2s
+% RUN: %t.float16.2s 2>&1 | FileCheck %s --check-prefix=OUTPUT-FLOAT16 --match-full-lines --strict-whitespace
+% OUTPUT-FLOAT16:3.15
+% OUTPUT-FLOAT16-NEXT:{6050, 10095}
+% OUTPUT-FLOAT16-NEXT:{3628800, -6, 6, 65535, -21846, 2396745, 10}
+% OUTPUT-FLOAT16-NEXT:{58.25f16, 0.5f16}
+% OUTPUT-FLOAT16-NEXT:{1000, -5}
+% OUTPUT-FLOAT16-NOT:{{.}}
+% RUN: %instantiate %s bfloat16 %t.bfloat16.d
+% RUN: merkc -O0 -fdo-loops -fopenmp %t.bfloat16.d/run_reductions_bfloat16.m %libomp-flags -o %t.bfloat16.0
+% RUN: %libomp-env OMP_NUM_THREADS=4 %t.bfloat16.0 2>&1 | FileCheck %s --check-prefix=OUTPUT-BFLOAT16 --match-full-lines --strict-whitespace
+% RUN: %libomp-env OMP_NUM_THREADS=4 MERK_GC_EVERY_ALLOC=1 %t.bfloat16.0 2>&1 | FileCheck %s --check-prefix=OUTPUT-BFLOAT16 --match-full-lines --strict-whitespace
+% RUN: merkc -O2 -fdo-loops -fopenmp %t.bfloat16.d/run_reductions_bfloat16.m %libomp-flags -o %t.bfloat16.2
+% RUN: %libomp-env OMP_NUM_THREADS=4 %t.bfloat16.2 2>&1 | FileCheck %s --check-prefix=OUTPUT-BFLOAT16 --match-full-lines --strict-whitespace
+% RUN: %libomp-env OMP_NUM_THREADS=4 MERK_GC_EVERY_ALLOC=1 %t.bfloat16.2 2>&1 | FileCheck %s --check-prefix=OUTPUT-BFLOAT16 --match-full-lines --strict-whitespace
+% RUN: merkc -O0 -fdo-loops %t.bfloat16.d/run_reductions_bfloat16.m -o %t.bfloat16.0s
+% RUN: %t.bfloat16.0s 2>&1 | FileCheck %s --check-prefix=OUTPUT-BFLOAT16 --match-full-lines --strict-whitespace
+% RUN: merkc -O2 -fdo-loops %t.bfloat16.d/run_reductions_bfloat16.m -o %t.bfloat16.2s
+% RUN: %t.bfloat16.2s 2>&1 | FileCheck %s --check-prefix=OUTPUT-BFLOAT16 --match-full-lines --strict-whitespace
+% OUTPUT-BFLOAT16:3.14
+% OUTPUT-BFLOAT16-NEXT:{6050, 10095}
+% OUTPUT-BFLOAT16-NEXT:{3628800, -6, 6, 65535, -21846, 2396745, 10}
+% OUTPUT-BFLOAT16-NEXT:{58.25bf16, 0.5bf16}
+% OUTPUT-BFLOAT16-NEXT:{1000, -5}
+% OUTPUT-BFLOAT16-NOT:{{.}}
 :- module run_reductions.
 :- interface.
 :- import_module io.
@@ -103,10 +137,15 @@ halves(N, Sum, Product) :-
 
     % The terms of the pi sum, and the digits it is printed to, that no
     % order of the threads' additions changes: fewer for float32, whose
-    % sum's rounding errors grow faster.
+    % sum's rounding errors grow faster, and 4 terms for the 16-bit types,
+    % whose sums are the same in every order of additions, which 8 or more
+    % are not.
 :- func pi_precision = {int, int}.
 pi_precision =
-    ( if @T@.mantissa_digits > 24 then {100000, 8} else {1000, 2} ).
+    ( if @T@.mantissa_digits > 24 then {100000, 8}
+    else if @T@.mantissa_digits > 11 then {1000, 2}
+    else {4, 2}
+    ).
 
 main(!IO) :-
     {Terms, Digits} = pi_precision,

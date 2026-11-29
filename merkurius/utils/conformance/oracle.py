@@ -20,11 +20,11 @@ and whose class is the start of its file name:
 
 A run- test may be a template, run-x.mt, written once for every floating
 point type with the placeholders of instantiate.py, for the types its
-`% FLOAT-TYPES:` line names (float and float32 if it has none). The script
+`% FLOAT-TYPES:` line names (every one if it has none). The script
 writes RUN lines that instantiate it for each type and check that
 instance's output under its own prefix, OUTPUT-FLOAT, OUTPUT-FLOAT32. mmc
-runs each instance, a float32 one with the stand-in modules in emulation/,
-which compute in C's float; a TRANSLATION that is a template too is
+runs each instance, a sized float's with the stand-in modules in
+emulation/, which compute in C's float or round to 16 bits; a TRANSLATION that is a template too is
 instantiated for each type with the test.
 
 A run- or reject- test that merkc gets wrong, a known bug rather than a

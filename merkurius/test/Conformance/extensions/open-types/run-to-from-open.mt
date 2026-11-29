@@ -61,6 +61,56 @@
 % OUTPUT-FLOAT32-NEXT:1 - closed("filled")
 % OUTPUT-FLOAT32-NEXT:{[1, _1, 3, _1, _2], _2}
 % OUTPUT-FLOAT32-NOT:{{.}}
+% RUN: %instantiate %s float16 %t.float16.d
+% RUN: merkc -O0 -fopen-types %t.float16.d/run_to_from_open_float16.m -o %t.float16.0
+% RUN: %t.float16.0 2>&1 | FileCheck %s --check-prefix=OUTPUT-FLOAT16 --match-full-lines --strict-whitespace
+% RUN: env MERK_GC_EVERY_ALLOC=1 %t.float16.0 2>&1 | FileCheck %s --check-prefix=OUTPUT-FLOAT16 --match-full-lines --strict-whitespace
+% RUN: merkc -O2 -fopen-types %t.float16.d/run_to_from_open_float16.m -o %t.float16.2
+% RUN: %t.float16.2 2>&1 | FileCheck %s --check-prefix=OUTPUT-FLOAT16 --match-full-lines --strict-whitespace
+% RUN: env MERK_GC_EVERY_ALLOC=1 %t.float16.2 2>&1 | FileCheck %s --check-prefix=OUTPUT-FLOAT16 --match-full-lines --strict-whitespace
+% OUTPUT-FLOAT16:42
+% OUTPUT-FLOAT16-NEXT:-7
+% OUTPUT-FLOAT16-NEXT:2.5f16
+% OUTPUT-FLOAT16-NEXT:"text"
+% OUTPUT-FLOAT16-NEXT:green
+% OUTPUT-FLOAT16-NEXT:[1, 2, 3]
+% OUTPUT-FLOAT16-NEXT:["x", "y"]
+% OUTPUT-FLOAT16-NEXT:{1, "one", 1.5f16}
+% OUTPUT-FLOAT16-NEXT:3 - "three"
+% OUTPUT-FLOAT16-NEXT:yes(0.25f16)
+% OUTPUT-FLOAT16-NEXT:no
+% OUTPUT-FLOAT16-NEXT:[circle(1.0f16), box(2, 3), named("n", blue)]
+% OUTPUT-FLOAT16-NEXT:[]
+% OUTPUT-FLOAT16-NEXT:["a", "b", "c"]
+% OUTPUT-FLOAT16-NEXT:["var", "nonvar", "not var", "nonvar"]
+% OUTPUT-FLOAT16-NEXT:1 - closed("filled")
+% OUTPUT-FLOAT16-NEXT:{[1, _1, 3, _1, _2], _2}
+% OUTPUT-FLOAT16-NOT:{{.}}
+% RUN: %instantiate %s bfloat16 %t.bfloat16.d
+% RUN: merkc -O0 -fopen-types %t.bfloat16.d/run_to_from_open_bfloat16.m -o %t.bfloat16.0
+% RUN: %t.bfloat16.0 2>&1 | FileCheck %s --check-prefix=OUTPUT-BFLOAT16 --match-full-lines --strict-whitespace
+% RUN: env MERK_GC_EVERY_ALLOC=1 %t.bfloat16.0 2>&1 | FileCheck %s --check-prefix=OUTPUT-BFLOAT16 --match-full-lines --strict-whitespace
+% RUN: merkc -O2 -fopen-types %t.bfloat16.d/run_to_from_open_bfloat16.m -o %t.bfloat16.2
+% RUN: %t.bfloat16.2 2>&1 | FileCheck %s --check-prefix=OUTPUT-BFLOAT16 --match-full-lines --strict-whitespace
+% RUN: env MERK_GC_EVERY_ALLOC=1 %t.bfloat16.2 2>&1 | FileCheck %s --check-prefix=OUTPUT-BFLOAT16 --match-full-lines --strict-whitespace
+% OUTPUT-BFLOAT16:42
+% OUTPUT-BFLOAT16-NEXT:-7
+% OUTPUT-BFLOAT16-NEXT:2.5bf16
+% OUTPUT-BFLOAT16-NEXT:"text"
+% OUTPUT-BFLOAT16-NEXT:green
+% OUTPUT-BFLOAT16-NEXT:[1, 2, 3]
+% OUTPUT-BFLOAT16-NEXT:["x", "y"]
+% OUTPUT-BFLOAT16-NEXT:{1, "one", 1.5bf16}
+% OUTPUT-BFLOAT16-NEXT:3 - "three"
+% OUTPUT-BFLOAT16-NEXT:yes(0.25bf16)
+% OUTPUT-BFLOAT16-NEXT:no
+% OUTPUT-BFLOAT16-NEXT:[circle(1.0bf16), box(2, 3), named("n", blue)]
+% OUTPUT-BFLOAT16-NEXT:[]
+% OUTPUT-BFLOAT16-NEXT:["a", "b", "c"]
+% OUTPUT-BFLOAT16-NEXT:["var", "nonvar", "not var", "nonvar"]
+% OUTPUT-BFLOAT16-NEXT:1 - closed("filled")
+% OUTPUT-BFLOAT16-NEXT:{[1, _1, 3, _1, _2], _2}
+% OUTPUT-BFLOAT16-NOT:{{.}}
 :- module run_to_from_open.
 :- interface.
 :- import_module io.
