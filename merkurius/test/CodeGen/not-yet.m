@@ -8,7 +8,7 @@
 :- import_module io.
 :- pred main(io::di, io::uo) is det.
 :- implementation.
-:- import_module array, bool, int, list.
+:- import_module array, int, list.
 
 main(!IO).
 
@@ -27,11 +27,6 @@ map_size(_) = [].
 :- func w(int) = int.
 w(X) = pow(X, 3).
 % CHECK: not-yet.m:[[@LINE-1]]:8: error: not yet implemented: code generation for calls of int.pow/2
-
-% Calls of library modules that are not compiled yet and not built in.
-:- func negate(bool) = bool.
-negate(B) = bool.not(B).
-% CHECK: not-yet.m:[[@LINE-1]]:13: error: not yet implemented: code generation for calls of bool.not/1
 
 % Of array, fetch_items is not compiled yet.
 :- func total(array(int)) = int.

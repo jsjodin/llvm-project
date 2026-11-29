@@ -1040,12 +1040,6 @@ bool MerkGenerator::Builtin(const Body &goal, const Procedure &callee,
   if (module == "array") {
     return ArrayBuiltin(goal, callee, arguments, body);
   }
-  // Temporary (chunk 1 step 6, docs/INPROGRESS.md): modules of the library
-  // that are not compiled yet and whose predicates are not built in, which
-  // would otherwise be called and fail to link. Step 6 compiles them.
-  if (module == "bool") {
-    return LibraryCallNotYet(goal, symbol);
-  }
   if (IsMathModule(module)) {
     return MathBuiltin(goal, callee, arguments, body);
   }
