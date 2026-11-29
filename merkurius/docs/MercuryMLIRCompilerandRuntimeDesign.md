@@ -6946,6 +6946,50 @@ The sums of Merkurius, C and Flang are again the same bits, each within
   investigated.
 - Flang's `pow` is five times HIP's here too.
 
+### Spawns
+
+2026-11-29, on 4923ae189dc4 and `benchmarks/spawn`, `-O2`, `run.sh`, the
+best of 5 rounds, 24 cores with 48 threads, the gfx1030 with compute
+units 0-39. At the host, 100,000 processes spawned, each with four ints
+and a mailbox captured, which wait; then a message to each and its end.
+Erlang (OTP 24) spawns a fun with the same captures, on as many
+schedulers as Merkurius has workers.
+
+| Host, µs each | Spawn, 1 worker | Message and end, 1 | Spawn, 48 | Message and end, 48 |
+| --- | ---: | ---: | ---: | ---: |
+| Closure | 3.57 | 1.13 | 4.62 | 4.45 |
+| Kind written out | 3.58 | 1.11 | 4.59 | 4.46 |
+| Erlang | 1.37 | 0.84 | 3.72 | 1.96 |
+
+At `gpu(0)`, 1,024 GPU processes of a kind with four ints and a mailbox,
+each of which replies and ends, in batches whose replies are collected
+before the next.
+
+| Batch | µs a spawn and its reply | The spawn's call | The wait |
+| ---: | ---: | ---: | ---: |
+| 1 | 52.4 | 3.7 | 48.7 |
+| 8 | 18.5 | 3.8 | 14.5 |
+| 32 | 8.6 | 5.0 | 3.5 |
+
+- A host spawn is mostly the kernel's time: 0.2 s of user time and 0.45
+  s of system time for 100,000 spawns, their messages and ends. Each
+  spawn makes one `getrandom` system call, the new mailbox's secret
+  (mailbox.cpp, `Random`), and takes 1.4 minor page faults, the first
+  touch of a new stack slot and of the heap. Under callgrind a spawn is
+  about 2,900 instructions, of which copying the closure is about 830.
+- A kind written out costs what a closure does: both are a closure's
+  spawn today.
+- Erlang's spawn is 2.6 times faster on one scheduler. Its processes'
+  first heaps are 233 words with no system call; with 48 schedulers the
+  two are within 25%.
+- At a GPU the spawn's call at the host is 3.7 to 5 µs. Gathering the
+  arguments' words into a list and an array is a few hundred
+  instructions of it. Each spawn makes about one `ioctl` and four
+  `futex` calls (strace, 64 against 320 spawns), likely the host memory
+  for its words through ROCr, not investigated further.
+- One GPU spawn at a time waits 49 µs for its reply: the kernel finding
+  the slot started, and the reply's way back. Batches hide it.
+
 ## Target applications
 
 Recorded on 2026-11-05. This is judgement, not a result: the only performance evidence so far is the bandwidth benchmark, whose program is no simpler than its C version (`benchmarks/bandwidth/README.md`). That the code is simpler has still to be shown on a program with real logic in it.

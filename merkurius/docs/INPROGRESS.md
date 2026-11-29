@@ -10446,6 +10446,18 @@ runtime has no such check now.
        type class calls and no list. A benchmark of spawns a second, at
        the host and at a GPU, comes first.
 
+       *Measured 2026-11-29 (design document, Measurements, "Spawns"):
+       not worth building as it stands.* A host spawn is 3.6 µs, mostly
+       the kernel's time: a `getrandom` call for the mailbox's secret
+       and 1.4 page faults. Copying the closure is about 830 of 2,900
+       instructions, perhaps 0.3 µs. A GPU spawn's call is 3.7 to 5 µs,
+       of which the list and array are a few hundred instructions.
+       What would pay instead, each to measure first:
+       - the mailbox secrets from a generator per worker, seeded by
+         `getrandom`, in place of a system call a mailbox;
+       - at a GPU, the words' host memory and the arena from a pool,
+         if the `ioctl` a spawn is their allocation.
+
      **Rejected:**
      - *Forming it in desugaring,* in place of `'spawn_at$Kind'`: the
        place's switch would move into lowering, and the front end would
@@ -10457,7 +10469,9 @@ runtime has no such check now.
      - *The body always as a closure value:* an analysis could not see
        which code a process runs, which is what the operation is for.
 
-     **Decided:** (c1) first, then (c2) only after a benchmark.
+     **Decided:** (c1) first, then (c2) only after a benchmark. The benchmark
+     found (c2)'s savings small (2026-11-29); left unbuilt unless an
+     analysis needs the closure gone.
 
      *(c1) Built 2026-11-27:* `merk.spawn`, formed from every call of
      `spawn/4`, `spawn/5`, `spawn_with_stack/5` and a kind's
