@@ -1,6 +1,7 @@
 % The float and math modules of the compiled standard library, whose
 % functions are foreign_procs calling C's math library, and float's
-% arithmetic, which is built in. As in mmc's programs, -X is 0.0 - X, so
+% arithmetic, which is built in, as are math's functions, math operations
+% after their domain checks. As in mmc's programs, -X is 0.0 - X, so
 % -0.0 is 0.0; max and min are those of >= and =<; round adds 0.5 and takes
 % the floor; float.pow multiplies by squaring; a float out of int's range
 % converts to min_int; math's domain restrictions throw domain_error. The
@@ -20,7 +21,10 @@
 % MERK: %[[Z:.*]] = merk.call @float_math.zero_1_0() : () -> f64
 % MERK: %[[ZERO:.*]] = arith.constant 0.000000e+00 : f64
 % MERK-NEXT: %{{.*}} = arith.subf %[[ZERO]], %[[Z]] : f64
-% MERK: merk.call @math.sqrt_f1_0(%{{.*}}) : (f64) -> f64
+% MERK: %[[ZERO2:.*]] = arith.constant 0.000000e+00 : f64
+% MERK-NEXT: %[[NEGATIVE:.*]] = arith.cmpf olt, %[[X:.*]], %[[ZERO2]] : f64
+% MERK-NEXT: merk.throw_if %[[NEGATIVE]], "domain_error(\22math.sqrt\22)"
+% MERK-NEXT: %{{.*}} = math.sqrt %[[X]] : f64
 
 % OUTPUT:0.0 finite zero
 % OUTPUT-NEXT:-0.0 finite zero

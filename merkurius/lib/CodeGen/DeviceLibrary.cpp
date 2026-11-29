@@ -24,6 +24,7 @@
 #include "mlir/Dialect/Arith/IR/Arith.h"
 #include "mlir/Dialect/DLTI/DLTI.h"
 #include "mlir/Dialect/LLVMIR/LLVMDialect.h"
+#include "mlir/Dialect/Math/IR/Math.h"
 #include "mlir/Dialect/OpenMP/OpenMPDialect.h"
 #include "mlir/IR/SymbolTable.h"
 #include "mlir/Parser/Parser.h"
@@ -545,7 +546,7 @@ llvm::LogicalResult CopyDeviceLibrary(mlir::ModuleOp module,
   }
   module.getContext()
       ->loadDialect<merk::MerkDialect, mlir::arith::ArithDialect,
-          mlir::DLTIDialect, mlir::LLVM::LLVMDialect,
+          mlir::math::MathDialect, mlir::DLTIDialect, mlir::LLVM::LLVMDialect,
           mlir::omp::OpenMPDialect>();
   return Copier{module, moduleDirectories, libraryDirectory, array}.Copy();
 }

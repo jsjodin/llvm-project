@@ -9438,7 +9438,8 @@ reported as not yet implemented where the compiler meets it:
 
 ## Math on the GPU
 
-*Opened 2026-11-28, to measure, then decide with the user.*
+*Opened 2026-11-28, to measure, then decide with the user. Option 2
+decided 2026-11-29; step 1 built 2026-11-29; step 2 to decide.*
 
 **What is so:** Merkurius' device math is LLVM libc's; every baseline's
 is ROCm's ocml. `library/math.m`'s functions are C foreign procs calling
@@ -9485,6 +9486,40 @@ explained yet.
    operation (Concurrency in merk) in kind. Pays only with MLIR-level
    optimization of math, which nothing does now.
 3. Keep libc, for its accuracy, and say so where results are compared.
+
+**Decided with the user 2026-11-29: option 2,** the math and arith
+dialects rather than library calls from the start, so that later MLIR
+passes can see and optimize math. Built in two steps, so that the first
+changes no result and the second is a choice of library alone:
+1. *Code generation.* A call of a function of `math`, `math_float32`,
+   `math_float16` or `math_bfloat16` that the program names directly
+   becomes `math` operations, with the domain check before it as a
+   `merk.throw_if` of the same `domain_error("math.ln")` the library
+   throws, as `/` checks for zero. `pi` and `e` are constants, `round` is
+   `floor(X + 0.5)` and the `unchecked_` forms have no check. A 16-bit
+   type's operation is the `f32` one on its argument extended exactly,
+   truncated once to the type, as the library's C does; `fma` the `f64`
+   one. `solve_quadratic` and `have_fma` stay calls, and a closure of a
+   math function calls the library's procedure, which computes the same.
+   Lowering, before the arith conversion: on the host `MathToLLVM`'s
+   intrinsics, which the backend makes the same libm calls the C made;
+   on an AMDGPU device, the operations that the backend expands, `sqrt`,
+   `floor`, `ceil`, `trunc`, `fma`, as intrinsics, and the rest calls of
+   libm's names, `tanhf` and so on, which LLVM libc resolves as now.
+   Check: every test's output as before, and benchmarks/math's times.
+   *Built 2026-11-29:* MLIRGenBuiltins' MathBuiltin, Lowering's
+   LowerMathToCalls and MathToLLVM; CheckDeviceCalls admits the libm
+   calls it makes. float and float32 programs of every function print
+   the same bits as the previous compiler's at -O0 and -O2, the 16-bit
+   ones what mmc's stand-ins print; benchmarks/math's times and sums are
+   as before in both precisions. A double's fma rounds to bfloat16
+   through float32 rounded to odd, as libgcc has no __truncdfbf2.
+   omp-target-foreign.m's library foreign proc is now float.abs.
+2. *The device's library.* `MathToROCDL` in place of the libm calls makes
+   ocml's, as Flang's, with `ocml.bc` linked; or per function, keeping
+   libc where it is faster (float64 `ln`, `pow`, `tanh` on the gfx1030)
+   and ocml where libc computes in double (float32 `ln`, `tanh`). To
+   decide with the user from the gfx1030 numbers and a gfx90a run.
 
 ## Sized floating point types
 

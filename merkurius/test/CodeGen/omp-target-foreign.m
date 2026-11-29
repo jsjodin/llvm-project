@@ -4,6 +4,7 @@
 % compiles C for the device, with the GPU's libc and libm, whose printf goes
 % to the host. Only the functions reached are compiled and linked: pid's C
 % and host_pid, in foreign_code, call getpid, which the device does not have.
+% The library's here is float.abs; math's functions are math operations.
 %
 % RUN: merkc -fc1 -fopenmp --offload-targets=amdgpu-amd-amdhsa -emit-llvm-bc -triple x86_64-unknown-linux-gnu %s -o %t.host.bc
 % RUN: merkc -fc1 -fopenmp -fopenmp-is-target-device -fopenmp-host-ir-file-path %t.host.bc -triple amdgpu10.30-amd-amdhsa -emit-llvm %s -o - | FileCheck %s --check-prefix=DEVICE
@@ -40,7 +41,7 @@ main(!IO) :-
 
 compute(N, X) :-
     N = hello(plus_one(40)) + string.length("abc"),
-    X = my_sin(0.5) + hypotenuse(3.0, 4.0) + math.ceiling(2.25) +
+    X = my_sin(0.5) + hypotenuse(3.0, 4.0) + float.abs(-3.0) +
         math.floor(1.75).
 
 :- func plus_one(int) = int.
@@ -71,7 +72,7 @@ compute(N, X) :-
 % DEVICE-DAG: define internal i64 @merk_foreign_omp__target__foreign_Dplus__one__f1__0(
 % DEVICE-DAG: define internal i64 @merk_foreign_omp__target__foreign_Dhello__f1__0(
 % DEVICE-DAG: define internal double @merk_foreign_omp__target__foreign_Dmy__sin__f1__0(
-% DEVICE-DAG: define internal double @merk_foreign_math_Dceiling__f1__0(
+% DEVICE-DAG: define internal double @merk_foreign_float_Dabs__f1__0(
 % DEVICE-DAG: declare {{.*}}double @sin(
 % DEVICE-DAG: declare {{.*}}i32 @printf(
 % DEVICE-NOT: pid

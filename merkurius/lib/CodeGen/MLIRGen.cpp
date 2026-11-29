@@ -1804,7 +1804,8 @@ void MerkGenerator::MarkInlining(merk::ProcOp proc, const Procedure &procedure) 
 }
 
 mlir::OwningOpRef<mlir::ModuleOp> MerkGenerator::Generate() {
-  context_.loadDialect<merk::MerkDialect, mlir::arith::ArithDialect>();
+  context_.loadDialect<merk::MerkDialect, mlir::arith::ArithDialect,
+      mlir::math::MathDialect>();
   mlir::OwningOpRef<mlir::ModuleOp> owned{
       mlir::ModuleOp::create(builder_.getUnknownLoc(), moduleName_)};
   module_ = *owned;
