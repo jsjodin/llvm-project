@@ -37,7 +37,7 @@
 no_operator(I, !A) :-
     %$omp atomic
     !A ^ elem(I) := 1.
-% CHECK: omp-atomic-errors.m:[[@LINE-2]]:5: error: an atomic update must be !A ^ elem(I) := !.A ^ elem(I) op E, with op one of int's or float's +, -, * or int's /\, \/ and xor, and E not using the element
+% CHECK: omp-atomic-errors.m:[[@LINE-2]]:5: error: an atomic update must be !A ^ elem(I) := !.A ^ elem(I) op E, with op one of int's or a float type's +, -, * or int's /\, \/ and xor, and E not using the element
 
 no_read(I, !A) :-
     %$omp atomic

@@ -1044,8 +1044,8 @@ def Merk_ArrayElementRefOp : Merk_Op<"array_element_ref"> {
   let summary = "the address of an array's element, for an atomic operation";
   let description = [{
     The address of element `index` of an array of ints or floats, which
-    are words, or of float32s, which are packed 4 bytes to an element,
-    which an OpenMP atomic operation updates in place (`%$omp atomic`,
+    are words, or of float32s, float16s or bfloat16s, which are packed 4 or
+    2 bytes to an element, which an OpenMP atomic operation updates in place (`%$omp atomic`,
     docs/INPROGRESS.md, Atomic updates of array elements). It is a generic
     pointer, or in the target's address space for atomic operations
     (TargetInfo::AtomicAddressSpace): on the host, the heap pointer

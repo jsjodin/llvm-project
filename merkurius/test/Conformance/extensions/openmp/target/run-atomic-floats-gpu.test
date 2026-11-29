@@ -1,0 +1,22 @@
+The program of run-atomic-floats.mt, run on the machine's GPU for each
+floating point type: its atomic updates and captures of array elements on
+the device, a 16-bit type's in a compare-and-swap loop on the 32-bit word
+that holds it.
+REQUIRES: amdgpu-gpu
+
+RUN: %instantiate %S/run-atomic-floats.mt float %t.float.d
+RUN: merkc -O2 -fdo-loops -fopenmp --offload-arch=%offload-arch %libomp-flags %t.float.d/run_atomic_floats_float.m -o %t.float
+RUN: %libomp-env OMP_TARGET_OFFLOAD=MANDATORY timeout -k 1 60 %t.float 2>&1 \
+RUN:   | FileCheck %S/run-atomic-floats.mt --check-prefix=OUTPUT-FLOAT --match-full-lines --strict-whitespace
+RUN: %instantiate %S/run-atomic-floats.mt float32 %t.float32.d
+RUN: merkc -O2 -fdo-loops -fopenmp --offload-arch=%offload-arch %libomp-flags %t.float32.d/run_atomic_floats_float32.m -o %t.float32
+RUN: %libomp-env OMP_TARGET_OFFLOAD=MANDATORY timeout -k 1 60 %t.float32 2>&1 \
+RUN:   | FileCheck %S/run-atomic-floats.mt --check-prefix=OUTPUT-FLOAT32 --match-full-lines --strict-whitespace
+RUN: %instantiate %S/run-atomic-floats.mt float16 %t.float16.d
+RUN: merkc -O2 -fdo-loops -fopenmp --offload-arch=%offload-arch %libomp-flags %t.float16.d/run_atomic_floats_float16.m -o %t.float16
+RUN: %libomp-env OMP_TARGET_OFFLOAD=MANDATORY timeout -k 1 60 %t.float16 2>&1 \
+RUN:   | FileCheck %S/run-atomic-floats.mt --check-prefix=OUTPUT-FLOAT16 --match-full-lines --strict-whitespace
+RUN: %instantiate %S/run-atomic-floats.mt bfloat16 %t.bfloat16.d
+RUN: merkc -O2 -fdo-loops -fopenmp --offload-arch=%offload-arch %libomp-flags %t.bfloat16.d/run_atomic_floats_bfloat16.m -o %t.bfloat16
+RUN: %libomp-env OMP_TARGET_OFFLOAD=MANDATORY timeout -k 1 60 %t.bfloat16 2>&1 \
+RUN:   | FileCheck %S/run-atomic-floats.mt --check-prefix=OUTPUT-BFLOAT16 --match-full-lines --strict-whitespace

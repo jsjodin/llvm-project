@@ -9487,9 +9487,9 @@ explained yet.
 ## Sized floating point types
 
 *Proposed 2026-11-28; steps 1 to 3 built 2026-11-28 and 2026-11-29, with
-the templates and random programs over the 16-bit types. Left: the
-float32 math benchmark's run, atomic updates of the 16-bit types (NYI),
-and a hex float conversion (to decide).*
+the templates and random programs over the 16-bit types, and atomic
+updates of their array elements (2026-11-29). Left: the float32 math
+benchmark's run and a hex float conversion (to decide).*
 `float64`, `float32`,
 `float16` and `bfloat16`, beside `float`, which is the only floating
 point type now (`f64`); `float128` and 8-bit floats deferred (below).
@@ -9780,8 +9780,8 @@ or a NaN has none, as it has no literal.
        - Exact, and short, would be a hex float, `0x1.9ap-4`, as C's
          %a. Mercury has no such literal, so io.write's text could not
          be read back; a separate conversion could give it, to decide.
-     - OpenMP reductions and atomic updates of them are NYI errors, as
-       they were.
+     - OpenMP reductions and atomic updates of them were NYI errors at
+       first; both are built now (below).
      - Tests: test/Conformance/extensions/float-types/run-sized-
        floats.mt, a template over float32, float16 and bfloat16 with
        mmc's stand-ins (utils/conformance/emulation/float16.m and the
@@ -9806,7 +9806,14 @@ or a NaN has none, as it has no literal.
        - OpenMP reductions of float16 and bfloat16 are built: the type
          check took only int, float and float32, and the declared
          reduction's name now tells bf16 from f16 (add_reduction_bf16).
-         Atomic updates of them are still NYI.
+     - Atomic updates and captures of 16-bit elements (2026-11-29): the
+       atomic lowering takes the 16-bit types' `+`, `-` and `*`, and
+       merk.array_element_ref their packed arrays. The backends expand
+       `omp.atomic.update` of an `i16` to a compare-and-swap loop:
+       `lock cmpxchgw` on x86-64, `global_atomic_cmpswap` on the 32-bit
+       word on the gfx1030. Test: openmp/target/run-atomic-floats.mt, a
+       template over every floating point type, with mmc as its oracle
+       through the stand-ins, on the host and the GPU.
      - The random programs take float16 and bfloat16 with `--float16`
        (2026-11-29): layout fields, class bases (each and a notag on
        each) and run functions, whose values stay below 1000.
