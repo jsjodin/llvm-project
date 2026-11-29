@@ -10795,9 +10795,21 @@ WMMA, `v_dot4` or FMAs.
    RDNA3 in WMMA.
 
 A program's shapes then carry over GPUs whose instructions differ. `tile`
-is the compiler's, the instruction-sized piece with its layout; it may be
-offered to experts as a low-level type, as CuTe's and Mojo's layouts are,
-but programs need not see it.
+is the compiler's, not a type of the language: in the compiler a tile is a
+small tensor, an MLIR `vector<32x32xi32>`, with a layout attribute saying
+how its elements are spread over the wave's lanes, as IREE's layouts and
+the `amdgpu` dialect's MFMA operands are. Offered to experts, as CuTe's
+and Mojo's layouts are, it would be a tensor with a layout annotation,
+not a new type.
+
+**Tensors and arrays** (2026-11-29). A tensor is like an array of fixed
+length stored inline, but it is a value, as an `int` is: copying it is
+copying the number, with no uniqueness modes, no counts, and nothing else
+holding it, which is what lets it live in registers and in messages. An
+array is a reference with an identity, updated in place when unique. So
+tensors are for computing and arrays for storing, with views between
+them: a `tensor(float32, [1024, 1024])` would be a 4 MB value, copied as
+one, and belongs in an array.
 
 **Why the name `tensor`** (2026-11-29). The mathematical word for an
 n-dimensional array of numbers, and Triton's for exactly this: statically
@@ -10918,6 +10930,22 @@ every level of Merkurius:
   later).
 - How a tile loop is written: a clause on `do` or a schedule, and what an
   iteration may do besides tensor operations (scalars of the team).
+- *Functions over a team's tensors.* The loop decides who holds a tensor,
+  so a predicate taking a `tensor(int32, [128, 128])` means a lane's value
+  (probably too large) when a lane loop calls it and one spread over the
+  team, in some layout, when a tile loop does; across a call both sides
+  would have to agree on the layout. Proposed, as Triton does: what a tile
+  loop calls is inlined, and specialized for its context as polymorphic
+  code is specialized already, as a rule written down, not left implicit.
+  What to do with a call that cannot be inlined (recursion, a closure): an
+  error naming it, or a layout passed with the tensors.
+- *Operations that depend on the context.* Indexing an element by a
+  variable is allowed on a lane's tensor and not on a team's, of the same
+  type. Proposed: the checker enforces it as it enforces other
+  restrictions of a context (what a GPU process may call), with an error
+  that says why: the element would be on another lane, reached by a
+  shuffle or through local memory, so the program should store the
+  tensor to a view and index the array.
 - How much of splitting into tiles to take from MLIR's vector lowering
   (`vector.contract` unrolling, vector distribution, `amdgpu.mfma`) and
   how much to write: the instructions' shapes, layouts, the K loop and
