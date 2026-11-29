@@ -6,18 +6,25 @@ A template, TEST.mt, is a test written once for every floating point type
 line names the types, float and float32 if it has none, and its text uses
 these placeholders, which each type's instance replaces:
 
-  @T@          the type's name: float, float32
+  @T@          the type's name: float, float32, float16, bfloat16
   @S@          the literal suffix, after a literal's digits: 1.5@S@ is
-               1.5 or 1.5f32
+               1.5, 1.5f32, 1.5f16 or 1.5bf16
   @TM@         the modules to import for the type: float, or float and
-               float32, so that float's names are there in every instance
-  @MATH@       the math module of the type: math, math_float32
+               float32 and so on, so that float's names are there in every
+               instance
+  @MATH@       the math module of the type: math, math_float32 and so on
   @MATHM@      the math modules to import: math, or math and math_float32
+               and so on
   @FROM_INT@   the conversion of an int: float.float, float32.cast_from_int
+               and so on
   @TO_FLOAT@   the conversion to float: nothing for float, float32.to_float
-  @FROM_FLOAT@ the conversion of a float: nothing, float32.from_float
-  @CT@         the type's C type in foreign code: MR_Float, MR_Float32
-               (float for mmc, whose runtime has no MR_Float32)
+               and so on
+  @FROM_FLOAT@ the conversion of a float: nothing, float32.from_float and so
+               on
+  @CT@         the type's C type in foreign code: MR_Float, MR_Float32,
+               MR_Float16, MR_BFloat16 (float for mmc's float32, whose
+               runtime has no MR_Float32; the 16-bit types have no mmc
+               form yet)
   @C_IN@       written @C_IN@(F), what reads a foreign_proc's argument F
                of the type as @CT@: nothing, but in mmc's float32
                instance F is the stand-in's float32, a notag of a float,
@@ -49,6 +56,7 @@ its path. With --emulation it also copies the stand-in modules there.
 """
 
 import argparse
+import math
 import os
 import re
 import shutil
@@ -58,8 +66,7 @@ import sys
 HERE = os.path.dirname(os.path.abspath(__file__))
 EMULATION = os.path.join(HERE, "emulation")
 
-# Each type's replacements. float16 and bfloat16 join when they are built
-# (step 3), with stand-ins of their own.
+# Each type's replacements.
 TYPES = {
     "float": {
         "T": "float", "S": "", "TM": "float", "MATH": "math",
@@ -74,6 +81,20 @@ TYPES = {
         "FROM_FLOAT": "float32.from_float", "CT": "MR_Float32", "C_IN": "",
         "C_OUT": "",
     },
+    "float16": {
+        "T": "float16", "S": "f16", "TM": "float, float16",
+        "MATH": "math_float16", "MATHM": "math, math_float16",
+        "FROM_INT": "float16.cast_from_int", "TO_FLOAT": "float16.to_float",
+        "FROM_FLOAT": "float16.from_float", "CT": "MR_Float16", "C_IN": "",
+        "C_OUT": "",
+    },
+    "bfloat16": {
+        "T": "bfloat16", "S": "bf16", "TM": "float, bfloat16",
+        "MATH": "math_bfloat16", "MATHM": "math, math_bfloat16",
+        "FROM_INT": "bfloat16.cast_from_int", "TO_FLOAT": "bfloat16.to_float",
+        "FROM_FLOAT": "bfloat16.from_float", "CT": "MR_BFloat16", "C_IN": "",
+        "C_OUT": "",
+    },
 }
 
 # What differs in an instance for mmc, with the stand-ins.
@@ -82,7 +103,15 @@ FOR_MMC = {"float32": {"CT": "float", "C_IN": "(float) MR_word_to_float",
                        "C_OUT": "MR_float_to_word"}}
 
 # The stand-ins each type's mmc instance needs.
-EMULATED = {"float32": ["float32.m", "math_float32.m"]}
+# A 16-bit one's from_float32 and to_float32 need float32's.
+EMULATED = {
+    "float32": ["float32.m", "math_float32.m"],
+    "float16": ["float16.m", "math_float16.m", "float32.m"],
+    "bfloat16": ["bfloat16.m", "math_bfloat16.m", "float32.m"],
+}
+
+# Each sized float's literal suffix.
+SUFFIXES = {"float32": "f32", "float16": "f16", "bfloat16": "bf16"}
 
 DEFAULT_TYPES = ["float", "float32"]
 
@@ -136,7 +165,7 @@ def code_segments(text):
 
 
 LITERAL = re.compile(
-    r"(?<![\w.])(\d+\.\d+(?:[eE][-+]?\d+)?|\d+[eE][-+]?\d+)(f32)\b")
+    r"(?<![\w.])(\d+\.\d+(?:[eE][-+]?\d+)?|\d+[eE][-+]?\d+)(f32|bf16|f16)\b")
 
 
 def for_mmc(text, type_name):
@@ -147,7 +176,9 @@ def for_mmc(text, type_name):
     for is_code, segment in code_segments(text):
         if is_code:
             segment = LITERAL.sub(
-                lambda m: '(%s.lit("%s"))' % (type_name, m.group(1)),
+                lambda m: '(%s.lit("%s"))' % (
+                    next(t for t, x in SUFFIXES.items() if x == m.group(2)),
+                    m.group(1)),
                 segment)
             segment = segment.replace("io.write_" + type_name,
                                       type_name + ".write_" + type_name)
@@ -205,15 +236,62 @@ def format_float32(x):
     return s + "f32"
 
 
-STAND_IN = re.compile(r"float32_value\(([-+0-9.eE]+|infinity|-infinity|nan)\)")
+# A 16-bit format: exponent and fraction bits, and the fewest and most
+# digits it is written with (runtime/write.cpp, Format16Text).
+FORMATS16 = {"float16": (5, 10, 3, 5), "bfloat16": (8, 7, 2, 4)}
+
+
+def round16(x, type_name):
+    """x rounded to the 16-bit type, ties to even, as runtime/float16.h's
+    Round16 rounds it."""
+    e, f = FORMATS16[type_name][:2]
+    bias = (1 << (e - 1)) - 1
+    if x != x or x in (float("inf"), float("-inf")) or x == 0:
+        return x
+    a = abs(x)
+    unbiased = max(math.frexp(a)[1] - 1, 1 - bias)
+    a = math.ldexp(round(math.ldexp(a, f - unbiased)), unbiased - f)
+    if a > math.ldexp((1 << (f + 1)) - 1, bias - f):
+        a = float("inf")
+    return -a if x < 0 else a
+
+
+def format_float16(x, type_name):
+    """A 16-bit float as merkc's programs write it with io.write: the
+    fewest digits of its range that read back as the same value, and the
+    suffix."""
+    if x != x:
+        return "nan"
+    if x in (float("inf"), float("-inf")):
+        return "infinity" if x > 0 else "-infinity"
+    fewest, most = FORMATS16[type_name][2:]
+    for p in range(fewest, most + 1):
+        s = "%.*g" % (p, x)
+        if round16(float(s), type_name) == x:
+            break
+    if "." not in s and "e" not in s:
+        s += ".0"
+    return s + SUFFIXES[type_name]
+
+
+STAND_IN = re.compile(
+    r"(float32|float16|bfloat16)_value\(([-+0-9.eE]+|infinity|-infinity|nan)\)")
+
+
+def format_stand_in(m):
+    x = float(m.group(2).replace("infinity", "inf"))
+    if m.group(1) == "float32":
+        return format_float32(x)
+    return format_float16(x, m.group(1))
 
 
 def normalise(output, type_name):
-    """What mmc's program printed, as merkc's would print it."""
-    if type_name != "float32":
+    """What mmc's program printed, as merkc's would print it: each stand-in
+    value as its type's, as a 16-bit type's instance may print float32s
+    too."""
+    if type_name not in EMULATED:
         return output
-    return STAND_IN.sub(lambda m: format_float32(float(
-        m.group(1).replace("infinity", "inf"))), output)
+    return STAND_IN.sub(format_stand_in, output)
 
 
 def write_instance(template, type_name, directory, mmc=False,

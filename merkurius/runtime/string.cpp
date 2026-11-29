@@ -421,6 +421,22 @@ extern "C" char *merk_string_from_float32(float value) {
   return Copy(buffer, std::strlen(buffer));
 }
 
+// float16's and bfloat16's, from their bits (float16.h).
+extern "C" void merk_format_float16(std::uint16_t bits, char *buffer);
+extern "C" void merk_format_bfloat16(std::uint16_t bits, char *buffer);
+
+extern "C" char *merk_string_from_float16(std::uint16_t bits) {
+  char buffer[64];
+  merk_format_float16(bits, buffer);
+  return Copy(buffer, std::strlen(buffer));
+}
+
+extern "C" char *merk_string_from_bfloat16(std::uint16_t bits) {
+  char buffer[64];
+  merk_format_bfloat16(bits, buffer);
+  return Copy(buffer, std::strlen(buffer));
+}
+
 // string.format's conversions of integers, d, i, o, x, X, u and p, of a value
 // of `bits` bits: sign-extended for d and i, which only the signed types
 // take, and as an unsigned value of its bits for the others, as C's are.

@@ -55,6 +55,14 @@ using semantics::UnifyKind;
 
 namespace mlirgen {
 
+// Whether a library module is float's or a sized float's, whose arithmetic,
+// comparisons and conversions are built in (docs/INPROGRESS.md, Sized
+// floating point types).
+inline bool IsFloatModule(llvm::StringRef module) {
+  return module == "float" || module == "float32" || module == "float16" ||
+      module == "bfloat16";
+}
+
 // A type constructor's name in merk.type_info, with its arity
 // (MLIRGenTypeInfo.cpp).
 std::optional<std::string> TypeConstructorName(const semantics::Type &);

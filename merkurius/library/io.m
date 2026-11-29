@@ -89,6 +89,9 @@
     % types): a float32 as write_float writes a float, with the fewest
     % digits that read back as the same float32.
 :- pred write_float32(float32::in, io::di, io::uo) is det.
+    % float16's and bfloat16's, likewise.
+:- pred write_float16(float16::in, io::di, io::uo) is det.
+:- pred write_bfloat16(bfloat16::in, io::di, io::uo) is det.
 :- pred write_string(string::in, io::di, io::uo) is det.
 :- pred write_string(io.text_output_stream::in, string::in, io::di, io::uo)
     is det.
@@ -166,6 +169,9 @@
 #include <math.h>
 extern void merk_write_float(double);
 extern void merk_write_float32(float);
+/* A 16-bit float goes to the runtime as its bits (runtime/float16.h). */
+extern void merk_write_float16(uint16_t);
+extern void merk_write_bfloat16(uint16_t);
 extern void merk_write(MR_Word, MR_Word, MR_Word);
 extern MR_Integer merk_argument_count(void);
 extern MR_String merk_argument(MR_Integer);
@@ -355,6 +361,24 @@ write_uint32(N, !IO) :- write_uint(uint32.cast_to_uint(N), !IO).
     [will_not_call_merkurius, promise_pure, thread_safe],
 "
     merk_write_float32(F);
+").
+
+:- pragma foreign_proc("C",
+    write_float16(F::in, _IO0::di, _IO::uo),
+    [will_not_call_merkurius, promise_pure, thread_safe],
+"
+    uint16_t bits;
+    memcpy(&bits, &F, sizeof bits);
+    merk_write_float16(bits);
+").
+
+:- pragma foreign_proc("C",
+    write_bfloat16(F::in, _IO0::di, _IO::uo),
+    [will_not_call_merkurius, promise_pure, thread_safe],
+"
+    uint16_t bits;
+    memcpy(&bits, &F, sizeof bits);
+    merk_write_bfloat16(bits);
 ").
 
 % A value by its type_info, in runtime/write.cpp. Its third argument's bits

@@ -334,18 +334,112 @@ static std::string DomainError(llvm::StringRef module, llvm::StringRef what,
   return ("domain_error(\"" + module + "." + what + ": " + problem + "\")").str();
 }
 
-// What is not built in is called: float's and float32's functions are the
+// What is not built in is called: the float modules' functions are the
 // compiled library's; the integer modules have no implementation yet.
 bool MerkGenerator::NotBuiltIn(
     const Body &goal, const semantics::Symbol &symbol) {
-  return symbol.module != "float" && symbol.module != "float32" &&
+  return !mlirgen::IsFloatModule(symbol.module) &&
       LibraryCallNotYet(goal, symbol);
+}
+
+// A float rounded to float32 to odd: toward zero, with the lowest bit set
+// if that lost anything. Rounding that to a type of at most 22 bits of
+// significand, to nearest even, rounds the float to it correctly, where
+// rounding to float32 to nearest even first could round twice the wrong
+// way. A NaN and an infinity stay as they are; a float beyond float32 is
+// its greatest value, which rounds on to an infinity.
+static mlir::Value RoundToOddFloat32(
+    mlir::OpBuilder &builder, mlir::Location loc, mlir::Value x) {
+  namespace arith = mlir::arith;
+  mlir::Type i32{builder.getI32Type()};
+  mlir::Value nearest{
+      arith::TruncFOp::create(builder, loc, builder.getF32Type(), x)};
+  mlir::Value back{
+      arith::ExtFOp::create(builder, loc, x.getType(), nearest)};
+  // Ordered, so a NaN is exact.
+  mlir::Value inexact{arith::CmpFOp::create(
+      builder, loc, arith::CmpFPredicate::ONE, back, x)};
+  mlir::Value zero{arith::ConstantOp::create(
+      builder, loc, builder.getFloatAttr(x.getType(), 0.0))};
+  mlir::Value positive{arith::CmpFOp::create(
+      builder, loc, arith::CmpFPredicate::OGT, x, zero)};
+  mlir::Value above{arith::CmpFOp::create(
+      builder, loc, arith::CmpFPredicate::OGT, back, x)};
+  // Rounded away from zero: above a positive float or below a negative.
+  mlir::Value away{arith::CmpIOp::create(
+      builder, loc, arith::CmpIPredicate::eq, above, positive)};
+  mlir::Value bits{arith::BitcastOp::create(builder, loc, i32, nearest)};
+  mlir::Value one{arith::ConstantOp::create(
+      builder, loc, builder.getIntegerAttr(i32, 1))};
+  mlir::Value lower{arith::SubIOp::create(builder, loc, bits, one)};
+  mlir::Value towardZero{arith::SelectOp::create(builder, loc, away, lower, bits)};
+  mlir::Value odd{arith::OrIOp::create(builder, loc, towardZero, one)};
+  mlir::Value result{arith::SelectOp::create(builder, loc, inexact, odd, bits)};
+  return arith::BitcastOp::create(builder, loc, builder.getF32Type(), result);
+}
+
+static mlir::Value Int64Constant(
+    mlir::OpBuilder &builder, mlir::Location loc, std::int64_t value) {
+  return mlir::arith::ConstantOp::create(
+      builder, loc, builder.getIntegerAttr(builder.getI64Type(), value));
+}
+
+// An int rounded to float32 to odd, as RoundToOddFloat32 rounds a float:
+// its magnitude shifted right to 24 bits or fewer, with the bits shifted out
+// kept as the lowest bit, which converts to float32 exactly, then scaled
+// back by a power of two, which is exact too.
+static mlir::Value IntToOddFloat32(
+    mlir::OpBuilder &builder, mlir::Location loc, mlir::Value n) {
+  namespace arith = mlir::arith;
+  mlir::Type i64{builder.getI64Type()};
+  mlir::Type i32{builder.getI32Type()};
+  mlir::Type f32{builder.getF32Type()};
+  mlir::Value zero{Int64Constant(builder, loc, 0)};
+  mlir::Value negative{arith::CmpIOp::create(
+      builder, loc, arith::CmpIPredicate::slt, n, zero)};
+  // The magnitude, unsigned: min_int's is 2 to the 63.
+  mlir::Value magnitude{arith::SelectOp::create(builder, loc, negative,
+      arith::SubIOp::create(builder, loc, zero, n), n)};
+  // Its exponent, from a float, which rounding may make one too large,
+  // which leaves 23 bits, still enough.
+  mlir::Value wide{arith::UIToFPOp::create(
+      builder, loc, builder.getF64Type(), magnitude)};
+  mlir::Value exponent{arith::SubIOp::create(builder, loc,
+      arith::ShRUIOp::create(builder, loc,
+          arith::BitcastOp::create(builder, loc, i64, wide), Int64Constant(builder, loc, 52)),
+      Int64Constant(builder, loc, 1023))};
+  mlir::Value shift{arith::MaxSIOp::create(builder, loc,
+      arith::SubIOp::create(builder, loc, exponent, Int64Constant(builder, loc, 23)), zero)};
+  mlir::Value lost{arith::AndIOp::create(builder, loc, magnitude,
+      arith::SubIOp::create(builder, loc,
+          arith::ShLIOp::create(builder, loc, Int64Constant(builder, loc, 1), shift),
+          Int64Constant(builder, loc, 1)))};
+  mlir::Value sticky{arith::ExtUIOp::create(builder, loc, i64,
+      arith::CmpIOp::create(
+          builder, loc, arith::CmpIPredicate::ne, lost, zero))};
+  mlir::Value kept{arith::OrIOp::create(builder, loc,
+      arith::ShRUIOp::create(builder, loc, magnitude, shift), sticky)};
+  mlir::Value exact{arith::UIToFPOp::create(builder, loc, f32, kept)};
+  // 2 to the shift, at most 2 to the 41, as a float32's bits.
+  mlir::Value scale{arith::BitcastOp::create(builder, loc, f32,
+      arith::TruncIOp::create(builder, loc, i32,
+          arith::ShLIOp::create(builder, loc,
+              arith::AddIOp::create(builder, loc, shift, Int64Constant(builder, loc, 127)),
+              Int64Constant(builder, loc, 23))))};
+  mlir::Value scaled{arith::MulFOp::create(builder, loc, exact, scale)};
+  return arith::SelectOp::create(builder, loc, negative,
+      arith::NegFOp::create(builder, loc, scaled), scaled);
 }
 
 // The conversions between float and the sized floats (docs/INPROGRESS.md,
 // Sized floating point types), as a module's from_float, to_float and
-// cast_from_int: rounding to nearest even to a narrower type, exact to a
-// wider one, and an int rounded to the type.
+// cast_from_int, and a 16-bit one's from_float32 and to_float32: rounding
+// to nearest even to a narrower type, exact to a wider one, and an int
+// rounded to the type. float16 and bfloat16 are the same width, and
+// convert through float32, which holds each exactly. A float or an int goes
+// to bfloat16 through float32 rounded to odd, as the backends would round
+// twice (int to float32 to bfloat16) or call __truncdfbf2, which libgcc
+// before GCC 13 lacks.
 std::optional<mlir::Value> MerkGenerator::FloatConversion(llvm::StringRef name,
     llvm::ArrayRef<mlir::Value> in, BodyVar output, const ProcedureBody &body,
     mlir::Location loc) {
@@ -361,14 +455,31 @@ std::optional<mlir::Value> MerkGenerator::FloatConversion(llvm::StringRef name,
   }
   mlir::Value x{in[0]};
   if (name == "cast_from_int" && mlir::isa<mlir::IntegerType>(x.getType())) {
+    if (to.isBF16()) {
+      return arith::TruncFOp::create(
+          builder_, loc, to, IntToOddFloat32(builder_, loc, x))
+          .getResult();
+    }
     return arith::SIToFPOp::create(builder_, loc, to, x).getResult();
   }
   auto from{mlir::dyn_cast<mlir::FloatType>(x.getType())};
-  if (!from || (name != "from_float" && name != "to_float")) {
+  if (!from ||
+      !llvm::is_contained(
+          {"from_float", "to_float", "from_float32", "to_float32"}, name)) {
     return std::nullopt;
   }
   if (from == to) {
     return x;
+  }
+  if (from.getWidth() == to.getWidth()) {
+    mlir::Value wide{arith::ExtFOp::create(
+        builder_, loc, builder_.getF32Type(), x)};
+    return arith::TruncFOp::create(builder_, loc, to, wide).getResult();
+  }
+  if (from.isF64() && to.isBF16()) {
+    return arith::TruncFOp::create(
+        builder_, loc, to, RoundToOddFloat32(builder_, loc, x))
+        .getResult();
   }
   if (from.getWidth() > to.getWidth()) {
     return arith::TruncFOp::create(builder_, loc, to, x).getResult();
@@ -699,7 +810,7 @@ bool MerkGenerator::Builtin(const Body &goal, const Procedure &callee,
   if (module == "bool") {
     return LibraryCallNotYet(goal, symbol);
   }
-  bool isFloat{module == "float" || module == "float32"};
+  bool isFloat{mlirgen::IsFloatModule(module)};
   bool isUnsigned{module.starts_with("uint")};
   bool isInteger{
       llvm::is_contained({"int", "uint", "int8", "int16", "int32", "int64",

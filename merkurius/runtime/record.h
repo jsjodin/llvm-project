@@ -39,6 +39,8 @@ inline bool IsFlatField(const Type &type) {
   case Int32:
   case Int64:
   case Uint8:
+  case Float16:
+  case BFloat16:
   case Uint16:
   case Uint32:
   case Float32:
@@ -98,6 +100,8 @@ inline Layout FieldLayout(const Type &type) {
   case Uint8:
     return {1, 1};
   case Int16:
+  case Float16:
+  case BFloat16:
   case Uint16:
     return {2, 2};
   case Int32:
@@ -148,6 +152,8 @@ Word FieldWord(
   case Uint8:
     return bytes[0];
   case Int16:
+  case Float16:
+  case BFloat16:
   case Uint16: {
     uint16_t value;
     __builtin_memcpy(&value, bytes, 2);
@@ -206,6 +212,8 @@ inline void StoreField(const Type &type, Word value, unsigned char *bytes) {
     bytes[0] = static_cast<unsigned char>(value);
     return;
   case Int16:
+  case Float16:
+  case BFloat16:
   case Uint16: {
     auto narrow{static_cast<uint16_t>(value)};
     __builtin_memcpy(bytes, &narrow, 2);

@@ -135,6 +135,12 @@ static std::string CType(const semantics::Type &type) {
   if (name == "float32") {
     return "MR_Float32";
   }
+  if (name == "float16") {
+    return "MR_Float16";
+  }
+  if (name == "bfloat16") {
+    return "MR_BFloat16";
+  }
   if (name == "character") {
     return "MR_Char";
   }
@@ -172,6 +178,8 @@ typedef intptr_t MR_Integer;
 typedef uintptr_t MR_Unsigned;
 typedef double MR_Float;
 typedef float MR_Float32;
+typedef _Float16 MR_Float16;
+typedef __bf16 MR_BFloat16;
 typedef int32_t MR_Char;
 typedef char *MR_String;
 typedef const char *MR_ConstString;
@@ -262,6 +270,12 @@ std::optional<Represented> MerkGenerator::Represent(
     }
     if (name == "float32") {
       return Represented{builder_.getF32Type()};
+    }
+    if (name == "float16") {
+      return Represented{builder_.getF16Type()};
+    }
+    if (name == "bfloat16") {
+      return Represented{builder_.getBF16Type()};
     }
     if (name == "character") {
       return Represented{builder_.getIntegerType(32)};

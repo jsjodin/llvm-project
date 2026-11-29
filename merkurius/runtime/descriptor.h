@@ -83,6 +83,10 @@ enum Kind : uint8_t {
   // floating point types): its bits in a word's low 32. Last, so that the
   // kinds before it keep their numbers.
   Float32,
+  // IEEE half precision and bfloat16, likewise: their bits in a word's low
+  // 16 (float16.h).
+  Float16,
+  BFloat16,
 };
 
 // A TypeCtor's flags: a term type's whose values are flat records, or flat

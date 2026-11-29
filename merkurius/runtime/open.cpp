@@ -7,6 +7,7 @@
 //===----------------------------------------------------------------------===//
 
 #include "open.h"
+#include "float16.h"
 #include "heap.h"
 #include "process.h"
 #include "trail.h"
@@ -177,6 +178,8 @@ OpenEncoding OpenEncodingOf(const TypeCtor &type) {
   case Uint64:
   case Float:
   case Float32:
+  case Float16:
+  case BFloat16:
   case String:
     return OpenEncoding::Boxed;
   case Cells:
@@ -481,6 +484,12 @@ bool BoxesEqual(const TypeCtor *ctor, Word a, Word b) {
     std::memcpy(&q, &y, sizeof q);
     return p == q;
   }
+  case Float16:
+  case BFloat16: {
+    Format16 format{ctor->kind == Float16 ? kFloat16 : kBFloat16};
+    return Decode16(static_cast<std::uint16_t>(x), format) ==
+        Decode16(static_cast<std::uint16_t>(y), format);
+  }
   case String:
     return std::strcmp(reinterpret_cast<const char *>(x),
                reinterpret_cast<const char *>(y)) == 0;
@@ -515,6 +524,8 @@ bool GroundEqual(const Type &type, Word a, Word b) {
     switch (type.ctor->kind) {
     case Float:
     case Float32:
+    case Float16:
+    case BFloat16:
     case String:
       return BoxesEqual(
           type.ctor, reinterpret_cast<Word>(&a), reinterpret_cast<Word>(&b));

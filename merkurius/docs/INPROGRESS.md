@@ -9486,7 +9486,8 @@ explained yet.
 
 ## Sized floating point types
 
-*Proposed 2026-11-28; steps 1 and 2 built 2026-11-28, step 3 next.*
+*Proposed 2026-11-28; steps 1 to 3 built 2026-11-28; the templates over
+the 16-bit types next.*
 `float64`, `float32`,
 `float16` and `bfloat16`, beside `float`, which is the only floating
 point type now (`f64`); `float128` and 8-bit floats deferred (below).
@@ -9740,6 +9741,46 @@ or a NaN has none, as it has no literal.
      checked 2026-11-28), so merkc keeps naming none. `-fc1` rejects a CPU its target does not know.
      Foreign C gets the CPU (`-march=` on x86) and the features.
      test/Driver/host-cpu.test.
+   - *The types built 2026-11-28,* as float32 is, in the same places:
+     `f16` and `bf16`, LLVM's `half` and `bfloat`, descriptor kinds
+     Float16 (23) and BFloat16 (24), packed 2 bytes to an element in
+     arrays and flat records, a cell's field a whole word, boxed in open
+     terms, 16 bits in messages. Their arithmetic is left to the
+     backend: x86-64 without AVX512-FP16 computes each operation in
+     single precision and rounds it back, which gives the same result,
+     and the GPUs have `f16` instructions. Conversions:
+     - `from_float32` and `to_float32` too; between float16 and
+       bfloat16 through float32, which holds both exactly.
+     - A float or an int goes to bfloat16 through float32 rounded to
+       odd (MLIRGenBuiltins.cpp, RoundToOddFloat32 and IntToOddFloat32).
+       The backends round an int twice (int to float32 to bfloat16,
+       wrong above 2^24) and call `__truncdfbf2` for a float, which
+       libgcc before GCC 13 lacks, so a program would not link. Foreign
+       C that converts a double to `__bf16` still calls it;
+       math_bfloat16's fma rounds to odd itself.
+     - The runtime is compiled by the host's C++ compiler, GCC 12 here,
+       whose C++ has neither `_Float16` nor `__bf16`, so it takes them
+       as their bits (runtime/float16.h), and the library's C passes
+       them so; foreign C, compiled by clang, has both types,
+       `MR_Float16` and `MR_BFloat16`.
+     - io.write gives the fewest of 3 to 5 digits for float16 and 2 to
+       4 for bfloat16, as 6 to 9 for float32 (FLT16_DIG to the digits
+       that always read back), with the suffix `f16` or `bf16`. So
+       bfloat16's 300.0 is `3e+02bf16` and 3.375 is `3.38bf16`, which
+       read back exactly but look odd; to decide.
+     - OpenMP reductions and atomic updates of them are NYI errors, as
+       they were.
+     - Tests: test/Conformance/extensions/float-types/run-sized-
+       floats.mt, a template over float32, float16 and bfloat16 with
+       mmc's stand-ins (utils/conformance/emulation/float16.m and the
+       others, which round each result once to the type) as its
+       oracle; run-float16-processes and run-bfloat16-processes, on the
+       host and the GPU, with C translations; CodeGen/float16-lowering.m;
+       unittests/Runtime/Float16Test.cpp, every bit pattern and midpoint.
+     - Left for the next commit: the templates over float and float32
+       extended to the 16-bit types where their values fit 16 bits, the
+       Erlang and Prolog translations' rounding for them, and
+       `--float16` for the random program generators.
 
 **Deferred, decided with the user 2026-11-28: `float128`.** Rare: quad
 precision appears in a few scientific codes (ill-conditioned problems,

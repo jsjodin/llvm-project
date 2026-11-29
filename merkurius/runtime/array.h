@@ -91,6 +91,8 @@ inline Word ArrayWidthOfKind(uint8_t kind) {
   case Uint8:
     return kArrayBytes1;
   case Int16:
+  case Float16:
+  case BFloat16:
   case Uint16:
     return kArrayBytes2;
   case Int32:
