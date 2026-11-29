@@ -23,6 +23,7 @@
 
 #include "array.h"
 #include "descriptor.h"
+#include "float16.h"
 #include "heap.h"
 #include "open.h"
 #include "process.h"
@@ -41,6 +42,8 @@
 
 extern "C" void merk_format_float(double number, char *buffer);
 extern "C" void merk_format_float32(float number, char *buffer);
+extern "C" void merk_format_float16(std::uint16_t bits, char *buffer);
+extern "C" void merk_format_bfloat16(std::uint16_t bits, char *buffer);
 extern "C" char *merk_string_new(std::int64_t bytes);
 
 namespace {
@@ -594,6 +597,8 @@ void WriteOpen(
   case Uint64:
   case Float:
   case Float32:
+  case Float16:
+  case BFloat16:
   case String:
     return WriteTyped(
         out, *reinterpret_cast<const Word *>(value), type, context);
@@ -668,6 +673,19 @@ void WriteTyped(
     out.Put(buffer);
     if (std::isfinite(number)) {
       out.Put("f32");
+    }
+    return;
+  }
+  case Float16:
+  case BFloat16: {
+    // As a float32, with its own suffix.
+    auto bits{static_cast<std::uint16_t>(value)};
+    bool half{type.ctor->kind == Float16};
+    char buffer[64];
+    (half ? merk_format_float16 : merk_format_bfloat16)(bits, buffer);
+    out.Put(buffer);
+    if (std::isfinite(Decode16(bits, half ? kFloat16 : kBFloat16))) {
+      out.Put(half ? "f16" : "bf16");
     }
     return;
   }
@@ -772,6 +790,50 @@ extern "C" void merk_format_float32(float number, char *buffer) {
 extern "C" void merk_write_float32(float number) {
   char buffer[64];
   merk_format_float32(number, buffer);
+  std::fputs(buffer, stdout);
+}
+
+// A 16-bit float as merk_format_float32 gives a float32: the shortest of
+// `fewest` to `most` digits that reads back as the same value, which are
+// FLT16_DIG to the digits that always read back, 3 to 5 for float16, and 2
+// to 4 for bfloat16, as 6 to 9 are float32's.
+static void Format16Text(std::uint16_t bits, Format16 format, int fewest,
+    int most, char *buffer) {
+  double number{Decode16(bits, format)};
+  if (std::isnan(number)) {
+    std::strcpy(buffer, "nan");
+  } else if (std::isinf(number)) {
+    std::strcpy(buffer, number < 0 ? "-infinity" : "infinity");
+  } else {
+    for (int precision{fewest}; precision <= most; ++precision) {
+      std::snprintf(buffer, 64, "%.*g", precision, number);
+      if (Round16(std::strtod(buffer, nullptr), format) == bits) {
+        break;
+      }
+    }
+    if (std::strpbrk(buffer, ".e") == nullptr) {
+      std::strcat(buffer, ".0");
+    }
+  }
+}
+
+extern "C" void merk_format_float16(std::uint16_t bits, char *buffer) {
+  Format16Text(bits, kFloat16, 3, 5, buffer);
+}
+
+extern "C" void merk_format_bfloat16(std::uint16_t bits, char *buffer) {
+  Format16Text(bits, kBFloat16, 2, 4, buffer);
+}
+
+extern "C" void merk_write_float16(std::uint16_t bits) {
+  char buffer[64];
+  merk_format_float16(bits, buffer);
+  std::fputs(buffer, stdout);
+}
+
+extern "C" void merk_write_bfloat16(std::uint16_t bits) {
+  char buffer[64];
+  merk_format_bfloat16(bits, buffer);
   std::fputs(buffer, stdout);
 }
 

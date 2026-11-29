@@ -1,0 +1,269 @@
+% The library module float16, a Merkurius extension (docs/INPROGRESS.md,
+% Sized floating point types): IEEE half precision, C's _Float16. Its arithmetic,
+% comparisons and conversions to and from float and float16 are built into
+% code generation, as float's are, and each target computes them with its
+% 16-bit instructions or in single precision, rounding each result; the
+% rest are C's, on float, rounded back, which is exact for these
+% (float16 holds every float16 value, and a single precision result of +, -, *
+% and / rounds to the same float16 as the exact one). Not in the library
+% reference manual or in mmc.
+
+:- module float16.
+:- interface.
+
+:- func (float16::in) + (float16::in) = (float16::uo) is det.
+:- func (float16::in) - (float16::in) = (float16::uo) is det.
+:- func (float16::in) * (float16::in) = (float16::uo) is det.
+:- func (float16::in) / (float16::in) = (float16::uo) is det.
+:- func unchecked_quotient(float16::in, float16::in) = (float16::uo) is det.
+:- func + (float16::in) = (float16::uo) is det.
+:- func - (float16::in) = (float16::uo) is det.
+:- pred (float16::in) < (float16::in) is semidet.
+:- pred (float16::in) =< (float16::in) is semidet.
+:- pred (float16::in) >= (float16::in) is semidet.
+:- pred (float16::in) > (float16::in) is semidet.
+
+    % The float rounded to the nearest float16, ties to even; out of its
+    % range, an infinity.
+    %
+:- func from_float(float) = float16.
+
+    % The float16 as a float, exactly.
+    %
+:- func to_float(float16) = float.
+
+    % The float32 rounded to the nearest float16, ties to even; out of
+    % its range, an infinity.
+    %
+:- func from_float32(float32) = float16.
+
+    % The float16 as a float32, exactly.
+    %
+:- func to_float32(float16) = float32.
+
+    % The int rounded to the nearest float16, ties to even.
+    %
+:- func cast_from_int(int) = float16.
+
+:- func ceiling_to_int(float16) = int.
+:- func floor_to_int(float16) = int.
+:- func round_to_int(float16) = int.
+:- func truncate_to_int(float16) = int.
+:- func abs(float16) = float16.
+:- func max(float16, float16) = float16.
+:- func min(float16, float16) = float16.
+:- func pow(float16, int) = float16.
+:- pred is_infinite(float16::in) is semidet.
+:- pred is_inf(float16::in) is semidet.
+:- pred is_nan(float16::in) is semidet.
+:- pred is_nan_or_infinite(float16::in) is semidet.
+:- pred is_nan_or_inf(float16::in) is semidet.
+:- pred is_finite(float16::in) is semidet.
+:- pred is_zero(float16::in) is semidet.
+:- func max = float16.
+:- func min = float16.
+:- func infinity = float16.
+:- func epsilon = float16.
+:- func radix = int.
+:- func mantissa_digits = int.
+:- func min_exponent = int.
+:- func max_exponent = int.
+
+:- implementation.
+
+:- pragma foreign_decl("C", local, "
+#include <math.h>
+
+/* An error of the library's, with its text as mmc reports it uncaught,
+   which the runtime throws as its value (runtime/exception.cpp). A GPU's
+   runtime reports it, under its own name, as nothing catches it there. */
+#ifdef __AMDGPU__
+void merk_device_uncaught_exception(const char *exception)
+    __attribute__((noreturn));
+#define merk_library_error merk_device_uncaught_exception
+#else
+void merk_library_error(const char *exception) __attribute__((noreturn));
+#endif
+").
+
+% A float16 out of the range of int converts to min_int, as float's do;
+% X rounds to floor(X + 0.5), in single precision, which is exact.
+:- pragma foreign_proc("C",
+    ceiling_to_int(F::in) = (N::out),
+    [will_not_call_merkurius, promise_pure, thread_safe],
+"
+    float x = ceilf(F);
+    N = x >= -0x1p63f && x < 0x1p63f ? (MR_Integer) x : INTPTR_MIN;
+").
+
+:- pragma foreign_proc("C",
+    floor_to_int(F::in) = (N::out),
+    [will_not_call_merkurius, promise_pure, thread_safe],
+"
+    float x = floorf(F);
+    N = x >= -0x1p63f && x < 0x1p63f ? (MR_Integer) x : INTPTR_MIN;
+").
+
+:- pragma foreign_proc("C",
+    round_to_int(F::in) = (N::out),
+    [will_not_call_merkurius, promise_pure, thread_safe],
+"
+    float x = floorf(F + 0.5f);
+    N = x >= -0x1p63f && x < 0x1p63f ? (MR_Integer) x : INTPTR_MIN;
+").
+
+:- pragma foreign_proc("C",
+    truncate_to_int(F::in) = (N::out),
+    [will_not_call_merkurius, promise_pure, thread_safe],
+"
+    float x = F;
+    N = x >= -0x1p63f && x < 0x1p63f ? (MR_Integer) x : INTPTR_MIN;
+").
+
+% max and min are those of the comparisons, as float's are.
+:- pragma foreign_proc("C",
+    abs(X::in) = (A::out),
+    [will_not_call_merkurius, promise_pure, thread_safe],
+"
+    A = fabsf(X);
+").
+
+:- pragma foreign_proc("C",
+    max(X::in, Y::in) = (M::out),
+    [will_not_call_merkurius, promise_pure, thread_safe],
+"
+    M = X >= Y ? X : Y;
+").
+
+:- pragma foreign_proc("C",
+    min(X::in, Y::in) = (M::out),
+    [will_not_call_merkurius, promise_pure, thread_safe],
+"
+    M = X <= Y ? X : Y;
+").
+
+% pow multiplies by squaring, each product rounded to float16, as float.pow
+% does in double.
+:- pragma foreign_proc("C",
+    pow(X::in, N::in) = (P::out),
+    [will_not_call_merkurius, promise_pure, thread_safe],
+"
+    if (X == 0.0f && N < 0) {
+        merk_library_error(\"domain_error(\\\"float16.pow: zero base\\\")\");
+    }
+    MR_Integer n = N < 0 ? -N : N;
+    MR_Float16 x = X, p = 1.0f;
+    while (n > 0) {
+        if (n & 1) {
+            p *= x;
+        }
+        x *= x;
+        n >>= 1;
+    }
+    P = N < 0 ? 1.0f / p : p;
+").
+
+:- pragma foreign_proc("C",
+    is_infinite(X::in),
+    [will_not_call_merkurius, promise_pure, thread_safe],
+"
+    SUCCESS_INDICATOR = isinf(X);
+").
+
+:- pragma foreign_proc("C",
+    is_inf(X::in),
+    [will_not_call_merkurius, promise_pure, thread_safe],
+"
+    SUCCESS_INDICATOR = isinf(X);
+").
+
+:- pragma foreign_proc("C",
+    is_nan(X::in),
+    [will_not_call_merkurius, promise_pure, thread_safe],
+"
+    SUCCESS_INDICATOR = isnan(X);
+").
+
+:- pragma foreign_proc("C",
+    is_nan_or_infinite(X::in),
+    [will_not_call_merkurius, promise_pure, thread_safe],
+"
+    SUCCESS_INDICATOR = !isfinite(X);
+").
+
+:- pragma foreign_proc("C",
+    is_nan_or_inf(X::in),
+    [will_not_call_merkurius, promise_pure, thread_safe],
+"
+    SUCCESS_INDICATOR = !isfinite(X);
+").
+
+:- pragma foreign_proc("C",
+    is_finite(X::in),
+    [will_not_call_merkurius, promise_pure, thread_safe],
+"
+    SUCCESS_INDICATOR = isfinite(X);
+").
+
+:- pragma foreign_proc("C",
+    is_zero(X::in),
+    [will_not_call_merkurius, promise_pure, thread_safe],
+"
+    SUCCESS_INDICATOR = X == 0.0f;
+").
+
+:- pragma foreign_proc("C",
+    max = (F::out),
+    [will_not_call_merkurius, promise_pure, thread_safe],
+"
+    F = 0x1.ffcp15;
+").
+
+:- pragma foreign_proc("C",
+    min = (F::out),
+    [will_not_call_merkurius, promise_pure, thread_safe],
+"
+    F = 0x1p-14;
+").
+
+:- pragma foreign_proc("C",
+    infinity = (F::out),
+    [will_not_call_merkurius, promise_pure, thread_safe],
+"
+    F = INFINITY;
+").
+
+:- pragma foreign_proc("C",
+    epsilon = (F::out),
+    [will_not_call_merkurius, promise_pure, thread_safe],
+"
+    F = 0x1p-10;
+").
+
+:- pragma foreign_proc("C",
+    radix = (N::out),
+    [will_not_call_merkurius, promise_pure, thread_safe],
+"
+    N = 2;
+").
+
+:- pragma foreign_proc("C",
+    mantissa_digits = (N::out),
+    [will_not_call_merkurius, promise_pure, thread_safe],
+"
+    N = 11;
+").
+
+:- pragma foreign_proc("C",
+    min_exponent = (N::out),
+    [will_not_call_merkurius, promise_pure, thread_safe],
+"
+    N = -13;
+").
+
+:- pragma foreign_proc("C",
+    max_exponent = (N::out),
+    [will_not_call_merkurius, promise_pure, thread_safe],
+"
+    N = 16;
+").

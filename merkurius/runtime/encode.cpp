@@ -156,6 +156,8 @@ void Writer::EncodeTyped(Word value, const Type &type) {
     return Item(static_cast<Word>(SignExtend(value, 32)));
   case Uint8:
     return Item(value & 0xff);
+  case Float16:
+  case BFloat16:
   case Uint16:
     return Item(value & 0xffff);
   case Uint32:
@@ -435,6 +437,8 @@ bool Reader::DecodeTyped(const Type &type, Word &value) {
     return Signed(value, 32);
   case Uint8:
     return Unsigned(value, 8);
+  case Float16:
+  case BFloat16:
   case Uint16:
     return Unsigned(value, 16);
   case Uint32:

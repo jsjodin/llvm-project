@@ -1301,6 +1301,8 @@ void Collector::ForwardOpen(Word *slot, Type type) {
     case Uint64:
     case Float:
     case Float32:
+    case Float16:
+    case BFloat16:
       CopyBox(slot);
       return;
     case String:

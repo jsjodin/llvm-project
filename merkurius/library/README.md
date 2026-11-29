@@ -89,9 +89,12 @@ functions but `hash`, and `math.m` all of its
 functions but `solve_quadratic`, with C's math library. `float32.m` and
 `math_float32.m` are the same for `float32`, IEEE single precision, also
 an extension, with C's single-precision functions; `math_float32` has
-`math`'s names, which overload `math`'s by the argument's type. The
+`math`'s names, which overload `math`'s by the argument's type.
+`float16.m`, `bfloat16.m`, `math_float16.m` and `math_bfloat16.m` are the
+same for `float16` and `bfloat16`, computing in C's float and rounding
+back, which is exact for these. The
 arithmetic and comparisons of `int`, `uint`, the sized integers, `float`
-and `float32` are built into code generation, so those modules need no
+and the sized floats are built into code generation, so those modules need no
 implementation for them. The build compiles the modules that have an implementation into
 `libmerkstd.a` (the list is in `CMakeLists.txt`), which the driver links
 into every program. `exception.m` implements `throw`, `try`, `try_io`,

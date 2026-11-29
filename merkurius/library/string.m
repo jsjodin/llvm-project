@@ -113,6 +113,9 @@
     % types): a float32 as float_to_string gives a float, with the fewest
     % digits that read back as the same float32.
 :- func float32_to_string(float32::in) = (string::uo) is det.
+    % float16's and bfloat16's, likewise.
+:- func float16_to_string(float16::in) = (string::uo) is det.
+:- func bfloat16_to_string(bfloat16::in) = (string::uo) is det.
 :- func from_float(float::in) = (string::uo) is det.
 :- func string(T) = string.
 :- type poly_type
@@ -172,6 +175,9 @@ extern MR_Integer merk_string_to_float(MR_ConstString text, double *value);
 extern MR_String merk_string_from_int(MR_Integer value);
 extern MR_String merk_string_from_float(MR_Float value);
 extern MR_String merk_string_from_float32(MR_Float32 value);
+/* A 16-bit float goes to the runtime as its bits (runtime/float16.h). */
+extern MR_String merk_string_from_float16(uint16_t bits);
+extern MR_String merk_string_from_bfloat16(uint16_t bits);
 extern MR_String merk_string_of(MR_Word type_info, MR_Word value);
 extern MR_String merk_format_integer(MR_ConstString flags, MR_Integer width,
     MR_Integer precision, MR_Char conversion, int64_t value,
@@ -1040,6 +1046,24 @@ from_float(F) = float_to_string(F).
     [will_not_call_merkurius, promise_pure, thread_safe],
 "
     S = merk_string_from_float32(F);
+").
+
+:- pragma foreign_proc("C",
+    float16_to_string(F::in) = (S::uo),
+    [will_not_call_merkurius, promise_pure, thread_safe],
+"
+    uint16_t bits;
+    memcpy(&bits, &F, sizeof bits);
+    S = merk_string_from_float16(bits);
+").
+
+:- pragma foreign_proc("C",
+    bfloat16_to_string(F::in) = (S::uo),
+    [will_not_call_merkurius, promise_pure, thread_safe],
+"
+    uint16_t bits;
+    memcpy(&bits, &F, sizeof bits);
+    S = merk_string_from_bfloat16(bits);
 ").
 
 %---------------------------------------------------------------------------%

@@ -1134,9 +1134,12 @@ std::optional<StaticValue> Lowerer::StaticOf(mlir::Value value) {
         ":" + std::to_string(integer.getValue().getSExtValue());
   } else if (auto real{mlir::dyn_cast<mlir::FloatAttr>(result.value)}) {
     result.kind = StaticValue::Kind::Float;
-    // By its width too, as a float32's bits are a float's too.
-    result.key = "f" + std::to_string(real.getType().getIntOrFloatBitWidth()) +
-        ":" + std::to_string(real.getValue().bitcastToAPInt().getZExtValue());
+    // By its type too, as a float32's bits are a float's too, and a
+    // float16's a bfloat16's.
+    std::string type;
+    llvm::raw_string_ostream{type} << real.getType();
+    result.key = type + ":" +
+        std::to_string(real.getValue().bitcastToAPInt().getZExtValue());
   } else {
     llvm::StringRef string{mlir::cast<mlir::StringAttr>(result.value).getValue()};
     result.kind = StaticValue::Kind::String;
@@ -2039,6 +2042,12 @@ static std::string ArrayRootName(mlir::Type type) {
   if (mlir::isa<mlir::Float32Type>(type)) {
     return "float32";
   }
+  if (mlir::isa<mlir::Float16Type>(type)) {
+    return "float16";
+  }
+  if (mlir::isa<mlir::BFloat16Type>(type)) {
+    return "bfloat16";
+  }
   return mlir::isa<mlir::FloatType>(type) ? "float" : "int";
 }
 
@@ -2629,7 +2638,7 @@ static std::optional<unsigned> DescriptorKind(llvm::StringRef kind) {
   static constexpr llvm::StringLiteral kinds[]{"int", "uint", "int8", "int16",
       "int32", "int64", "uint8", "uint16", "uint32", "uint64", "float", "char",
       "string", "array", "dummy", "void", "enum", "notag", "cells", "tuple",
-      "closure", "open", "float32"};
+      "closure", "open", "float32", "float16", "bfloat16"};
   for (auto [i, name] : llvm::enumerate(kinds)) {
     if (kind == name) {
       return i;

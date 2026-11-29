@@ -148,6 +148,8 @@ inline bool CopiedAsItIs(const TypeCtor *ctor) {
   case Uint16:
   case Uint32:
   case Float32:
+  case Float16:
+  case BFloat16:
   case Uint64:
   case Float:
   case Char:
@@ -373,6 +375,8 @@ Word CopyOpen(Word value, const Type &type, WordMap &copies, Memory &memory) {
     case Uint64:
     case Float:
     case Float32:
+    case Float16:
+    case BFloat16:
       *slot = CopyBox(*reinterpret_cast<const Word *>(value), memory);
       return result;
     case String:
@@ -474,6 +478,8 @@ Word CopyTyped(Word value, const Type &type, Memory &memory) {
   case Uint16:
   case Uint32:
   case Float32:
+  case Float16:
+  case BFloat16:
   case Uint64:
   case Float:
   case Char:
