@@ -4,8 +4,8 @@
 % the two zeros are equal and the infinities are beyond every finite value;
 % code points for char; the first argument most significant for tuples;
 % and for a discriminated union the constructors' order in the definition,
-% then the arguments, the first most significant. It is a template, run for
-% float and float32.
+% then the arguments, the first most significant. It is a template, run for each
+% floating point type.
 %
 % RUN: %instantiate %s float %t.float.d
 % RUN: merkc -O0 %t.float.d/run_ordering_float.m -o %t.float.0
@@ -41,6 +41,40 @@
 % OUTPUT-FLOAT32-NEXT:<>
 % OUTPUT-FLOAT32-NEXT:[red, green(2), green(5), blue(1, "x"), amber]
 % OUTPUT-FLOAT32-NOT:{{.}}
+% RUN: %instantiate %s float16 %t.float16.d
+% RUN: merkc -O0 %t.float16.d/run_ordering_float16.m -o %t.float16.0
+% RUN: %t.float16.0 2>&1 | FileCheck %s --check-prefix=OUTPUT-FLOAT16 --match-full-lines --strict-whitespace
+% RUN: env MERK_GC_EVERY_ALLOC=1 %t.float16.0 2>&1 | FileCheck %s --check-prefix=OUTPUT-FLOAT16 --match-full-lines --strict-whitespace
+% RUN: merkc -O2 %t.float16.d/run_ordering_float16.m -o %t.float16.2
+% RUN: %t.float16.2 2>&1 | FileCheck %s --check-prefix=OUTPUT-FLOAT16 --match-full-lines --strict-whitespace
+% RUN: env MERK_GC_EVERY_ALLOC=1 %t.float16.2 2>&1 | FileCheck %s --check-prefix=OUTPUT-FLOAT16 --match-full-lines --strict-whitespace
+% OUTPUT-FLOAT16:<=>
+% OUTPUT-FLOAT16-NEXT:<>>
+% OUTPUT-FLOAT16-NEXT:<===
+% OUTPUT-FLOAT16-NEXT:<<>
+% OUTPUT-FLOAT16-NEXT:<<=
+% OUTPUT-FLOAT16-NEXT:><
+% OUTPUT-FLOAT16-NEXT:<><><<
+% OUTPUT-FLOAT16-NEXT:<>
+% OUTPUT-FLOAT16-NEXT:[red, green(2), green(5), blue(1, "x"), amber]
+% OUTPUT-FLOAT16-NOT:{{.}}
+% RUN: %instantiate %s bfloat16 %t.bfloat16.d
+% RUN: merkc -O0 %t.bfloat16.d/run_ordering_bfloat16.m -o %t.bfloat16.0
+% RUN: %t.bfloat16.0 2>&1 | FileCheck %s --check-prefix=OUTPUT-BFLOAT16 --match-full-lines --strict-whitespace
+% RUN: env MERK_GC_EVERY_ALLOC=1 %t.bfloat16.0 2>&1 | FileCheck %s --check-prefix=OUTPUT-BFLOAT16 --match-full-lines --strict-whitespace
+% RUN: merkc -O2 %t.bfloat16.d/run_ordering_bfloat16.m -o %t.bfloat16.2
+% RUN: %t.bfloat16.2 2>&1 | FileCheck %s --check-prefix=OUTPUT-BFLOAT16 --match-full-lines --strict-whitespace
+% RUN: env MERK_GC_EVERY_ALLOC=1 %t.bfloat16.2 2>&1 | FileCheck %s --check-prefix=OUTPUT-BFLOAT16 --match-full-lines --strict-whitespace
+% OUTPUT-BFLOAT16:<=>
+% OUTPUT-BFLOAT16-NEXT:<>>
+% OUTPUT-BFLOAT16-NEXT:<=><
+% OUTPUT-BFLOAT16-NEXT:<<>
+% OUTPUT-BFLOAT16-NEXT:<<=
+% OUTPUT-BFLOAT16-NEXT:><
+% OUTPUT-BFLOAT16-NEXT:<><><<
+% OUTPUT-BFLOAT16-NEXT:<>
+% OUTPUT-BFLOAT16-NEXT:[red, green(2), green(5), blue(1, "x"), amber]
+% OUTPUT-BFLOAT16-NOT:{{.}}
 
 :- module run_ordering.
 :- interface.

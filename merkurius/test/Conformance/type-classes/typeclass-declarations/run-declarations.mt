@@ -2,8 +2,8 @@
 % DESIGN: Sized floating point types
 % The manual's point type class, with a pred method and its mode and a
 % func method in the default mode; a class of two parameters; and a class
-% without methods, which still needs an instance. It is a template, run for
-% float and float32.
+% without methods, which still needs an instance. It is a template, run for each
+% floating point type.
 %
 % RUN: %instantiate %s float %t.float.d
 % RUN: merkc -O0 %t.float.d/run_declarations_float.m -o %t.float.0
@@ -27,6 +27,28 @@
 % OUTPUT-FLOAT32-NEXT:"42"
 % OUTPUT-FLOAT32-NEXT:[7, 7]
 % OUTPUT-FLOAT32-NOT:{{.}}
+% RUN: %instantiate %s float16 %t.float16.d
+% RUN: merkc -O0 %t.float16.d/run_declarations_float16.m -o %t.float16.0
+% RUN: %t.float16.0 2>&1 | FileCheck %s --check-prefix=OUTPUT-FLOAT16 --match-full-lines --strict-whitespace
+% RUN: env MERK_GC_EVERY_ALLOC=1 %t.float16.0 2>&1 | FileCheck %s --check-prefix=OUTPUT-FLOAT16 --match-full-lines --strict-whitespace
+% RUN: merkc -O2 %t.float16.d/run_declarations_float16.m -o %t.float16.2
+% RUN: %t.float16.2 2>&1 | FileCheck %s --check-prefix=OUTPUT-FLOAT16 --match-full-lines --strict-whitespace
+% RUN: env MERK_GC_EVERY_ALLOC=1 %t.float16.2 2>&1 | FileCheck %s --check-prefix=OUTPUT-FLOAT16 --match-full-lines --strict-whitespace
+% OUTPUT-FLOAT16:{1.5f16, 1.0f16}
+% OUTPUT-FLOAT16-NEXT:"42"
+% OUTPUT-FLOAT16-NEXT:[7, 7]
+% OUTPUT-FLOAT16-NOT:{{.}}
+% RUN: %instantiate %s bfloat16 %t.bfloat16.d
+% RUN: merkc -O0 %t.bfloat16.d/run_declarations_bfloat16.m -o %t.bfloat16.0
+% RUN: %t.bfloat16.0 2>&1 | FileCheck %s --check-prefix=OUTPUT-BFLOAT16 --match-full-lines --strict-whitespace
+% RUN: env MERK_GC_EVERY_ALLOC=1 %t.bfloat16.0 2>&1 | FileCheck %s --check-prefix=OUTPUT-BFLOAT16 --match-full-lines --strict-whitespace
+% RUN: merkc -O2 %t.bfloat16.d/run_declarations_bfloat16.m -o %t.bfloat16.2
+% RUN: %t.bfloat16.2 2>&1 | FileCheck %s --check-prefix=OUTPUT-BFLOAT16 --match-full-lines --strict-whitespace
+% RUN: env MERK_GC_EVERY_ALLOC=1 %t.bfloat16.2 2>&1 | FileCheck %s --check-prefix=OUTPUT-BFLOAT16 --match-full-lines --strict-whitespace
+% OUTPUT-BFLOAT16:{1.5bf16, 1.0bf16}
+% OUTPUT-BFLOAT16-NEXT:"42"
+% OUTPUT-BFLOAT16-NEXT:[7, 7]
+% OUTPUT-BFLOAT16-NOT:{{.}}
 
 :- module run_declarations.
 :- interface.

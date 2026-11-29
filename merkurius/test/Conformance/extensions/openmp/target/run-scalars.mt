@@ -5,7 +5,7 @@
 % one argument, which is its argument. The values the goal uses from outside
 % go in, mapped by copy, and the variables it binds come out. To mmc the
 % directive is a comment, so the program is plain Mercury. It is a template,
-% run for float and float32.
+% run for each floating point type.
 % MERKC-FLAGS: -fopenmp
 %
 % REQUIRES: libomp
@@ -49,6 +49,46 @@
 % OUTPUT-FLOAT32-NEXT:red
 % OUTPUT-FLOAT32-NEXT:2.5
 % OUTPUT-FLOAT32-NOT:{{.}}
+% RUN: %instantiate %s float16 %t.float16.d
+% RUN: merkc -O0 -fopenmp %t.float16.d/run_scalars_float16.m %libomp-flags -o %t.float16.0
+% RUN: %libomp-env OMP_NUM_THREADS=4 %t.float16.0 2>&1 | FileCheck %s --check-prefix=OUTPUT-FLOAT16 --match-full-lines --strict-whitespace
+% RUN: %libomp-env OMP_NUM_THREADS=4 MERK_GC_EVERY_ALLOC=1 %t.float16.0 2>&1 | FileCheck %s --check-prefix=OUTPUT-FLOAT16 --match-full-lines --strict-whitespace
+% RUN: merkc -O2 -fopenmp %t.float16.d/run_scalars_float16.m %libomp-flags -o %t.float16.2
+% RUN: %libomp-env OMP_NUM_THREADS=4 %t.float16.2 2>&1 | FileCheck %s --check-prefix=OUTPUT-FLOAT16 --match-full-lines --strict-whitespace
+% RUN: %libomp-env OMP_NUM_THREADS=4 MERK_GC_EVERY_ALLOC=1 %t.float16.2 2>&1 | FileCheck %s --check-prefix=OUTPUT-FLOAT16 --match-full-lines --strict-whitespace
+% RUN: merkc -O0 %t.float16.d/run_scalars_float16.m -o %t.float16.0s
+% RUN: %t.float16.0s 2>&1 | FileCheck %s --check-prefix=OUTPUT-FLOAT16 --match-full-lines --strict-whitespace
+% RUN: merkc -O2 %t.float16.d/run_scalars_float16.m -o %t.float16.2s
+% RUN: %t.float16.2s 2>&1 | FileCheck %s --check-prefix=OUTPUT-FLOAT16 --match-full-lines --strict-whitespace
+% OUTPUT-FLOAT16:41
+% OUTPUT-FLOAT16-NEXT:42
+% OUTPUT-FLOAT16-NEXT:44
+% OUTPUT-FLOAT16-NEXT:5000000000000
+% OUTPUT-FLOAT16-NEXT:0.75
+% OUTPUT-FLOAT16-NEXT:b
+% OUTPUT-FLOAT16-NEXT:red
+% OUTPUT-FLOAT16-NEXT:2.5
+% OUTPUT-FLOAT16-NOT:{{.}}
+% RUN: %instantiate %s bfloat16 %t.bfloat16.d
+% RUN: merkc -O0 -fopenmp %t.bfloat16.d/run_scalars_bfloat16.m %libomp-flags -o %t.bfloat16.0
+% RUN: %libomp-env OMP_NUM_THREADS=4 %t.bfloat16.0 2>&1 | FileCheck %s --check-prefix=OUTPUT-BFLOAT16 --match-full-lines --strict-whitespace
+% RUN: %libomp-env OMP_NUM_THREADS=4 MERK_GC_EVERY_ALLOC=1 %t.bfloat16.0 2>&1 | FileCheck %s --check-prefix=OUTPUT-BFLOAT16 --match-full-lines --strict-whitespace
+% RUN: merkc -O2 -fopenmp %t.bfloat16.d/run_scalars_bfloat16.m %libomp-flags -o %t.bfloat16.2
+% RUN: %libomp-env OMP_NUM_THREADS=4 %t.bfloat16.2 2>&1 | FileCheck %s --check-prefix=OUTPUT-BFLOAT16 --match-full-lines --strict-whitespace
+% RUN: %libomp-env OMP_NUM_THREADS=4 MERK_GC_EVERY_ALLOC=1 %t.bfloat16.2 2>&1 | FileCheck %s --check-prefix=OUTPUT-BFLOAT16 --match-full-lines --strict-whitespace
+% RUN: merkc -O0 %t.bfloat16.d/run_scalars_bfloat16.m -o %t.bfloat16.0s
+% RUN: %t.bfloat16.0s 2>&1 | FileCheck %s --check-prefix=OUTPUT-BFLOAT16 --match-full-lines --strict-whitespace
+% RUN: merkc -O2 %t.bfloat16.d/run_scalars_bfloat16.m -o %t.bfloat16.2s
+% RUN: %t.bfloat16.2s 2>&1 | FileCheck %s --check-prefix=OUTPUT-BFLOAT16 --match-full-lines --strict-whitespace
+% OUTPUT-BFLOAT16:41
+% OUTPUT-BFLOAT16-NEXT:42
+% OUTPUT-BFLOAT16-NEXT:44
+% OUTPUT-BFLOAT16-NEXT:5000000000000
+% OUTPUT-BFLOAT16-NEXT:0.75
+% OUTPUT-BFLOAT16-NEXT:b
+% OUTPUT-BFLOAT16-NEXT:red
+% OUTPUT-BFLOAT16-NEXT:2.5
+% OUTPUT-BFLOAT16-NOT:{{.}}
 :- module run_scalars.
 :- interface.
 :- import_module io.

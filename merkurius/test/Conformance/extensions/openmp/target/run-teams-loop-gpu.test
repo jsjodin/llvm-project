@@ -1,7 +1,8 @@
-The program of run-teams-loop.mt, run on the machine's GPU for float and
-for float32: each reduction's variable is mapped tofrom, an array the loop
-only reads to, and one it updates tofrom. float32's array of 4096 is
-packed 4 bytes to an element, and its sum is 4 bytes.
+The program of run-teams-loop.mt, run on the machine's GPU for each
+floating point type: each reduction's variable is mapped tofrom, an array
+the loop only reads to, and one it updates tofrom. float32's array of 4096
+is packed 4 bytes to an element, and its sum is 4 bytes; a 16-bit type's
+array is of 64, 2 bytes to an element, and its sum 2 bytes.
 REQUIRES: amdgpu-gpu
 
 RUN: %instantiate %S/run-teams-loop.mt float %t.float.d
@@ -49,3 +50,49 @@ FLOAT32-NEXT: info: to(N)[8]
 FLOAT32-NEXT: info: tofrom(STATE_VARIABLE_A_0)[16392]
 FLOAT32-NEXT: info: to(Sum)[4]
 FLOAT32-NOT: Entering OpenMP kernel
+
+RUN: %instantiate %S/run-teams-loop.mt float16 %t.float16.d
+RUN: merkc -O2 -fdo-loops -fopenmp --offload-arch=%offload-arch %libomp-flags %t.float16.d/run_teams_loop_float16.m -o %t.float16
+RUN: %libomp-env OMP_TARGET_OFFLOAD=MANDATORY LIBOMPTARGET_INFO=1 %t.float16 2> %t.float16.info \
+RUN:   | FileCheck %S/run-teams-loop.mt --check-prefix=OUTPUT-FLOAT16 --match-full-lines --strict-whitespace
+RUN: FileCheck %s --check-prefix=FLOAT16 < %t.float16.info
+FLOAT16: info: Entering OpenMP kernel at {{.*}}run_teams_loop_float16.m:{{[0-9]+}}:5 with 5 arguments:
+FLOAT16-NEXT: info: to(region_slot)[8]
+FLOAT16-NEXT: info: to(N)[8]
+FLOAT16-NEXT: info: tofrom(Sum)[8]
+FLOAT16-NEXT: info: tofrom(Lo)[8]
+FLOAT16-NEXT: info: tofrom(Hi)[8]
+FLOAT16: info: Entering OpenMP kernel at {{.*}}run_teams_loop_float16.m:{{[0-9]+}}:5 with 4 arguments:
+FLOAT16-NEXT: info: to(region_slot)[8]
+FLOAT16-NEXT: info: to(N)[8]
+FLOAT16-NEXT: info: to(STATE_VARIABLE_A_0)[136]
+FLOAT16-NEXT: info: tofrom(Sum)[2]
+FLOAT16: info: Entering OpenMP kernel at {{.*}}run_teams_loop_float16.m:{{[0-9]+}}:5 with 4 arguments:
+FLOAT16-NEXT: info: to(region_slot)[8]
+FLOAT16-NEXT: info: to(N)[8]
+FLOAT16-NEXT: info: tofrom(STATE_VARIABLE_A_0)[136]
+FLOAT16-NEXT: info: to(Sum)[2]
+FLOAT16-NOT: Entering OpenMP kernel
+
+RUN: %instantiate %S/run-teams-loop.mt bfloat16 %t.bfloat16.d
+RUN: merkc -O2 -fdo-loops -fopenmp --offload-arch=%offload-arch %libomp-flags %t.bfloat16.d/run_teams_loop_bfloat16.m -o %t.bfloat16
+RUN: %libomp-env OMP_TARGET_OFFLOAD=MANDATORY LIBOMPTARGET_INFO=1 %t.bfloat16 2> %t.bfloat16.info \
+RUN:   | FileCheck %S/run-teams-loop.mt --check-prefix=OUTPUT-BFLOAT16 --match-full-lines --strict-whitespace
+RUN: FileCheck %s --check-prefix=BFLOAT16 < %t.bfloat16.info
+BFLOAT16: info: Entering OpenMP kernel at {{.*}}run_teams_loop_bfloat16.m:{{[0-9]+}}:5 with 5 arguments:
+BFLOAT16-NEXT: info: to(region_slot)[8]
+BFLOAT16-NEXT: info: to(N)[8]
+BFLOAT16-NEXT: info: tofrom(Sum)[8]
+BFLOAT16-NEXT: info: tofrom(Lo)[8]
+BFLOAT16-NEXT: info: tofrom(Hi)[8]
+BFLOAT16: info: Entering OpenMP kernel at {{.*}}run_teams_loop_bfloat16.m:{{[0-9]+}}:5 with 4 arguments:
+BFLOAT16-NEXT: info: to(region_slot)[8]
+BFLOAT16-NEXT: info: to(N)[8]
+BFLOAT16-NEXT: info: to(STATE_VARIABLE_A_0)[136]
+BFLOAT16-NEXT: info: tofrom(Sum)[2]
+BFLOAT16: info: Entering OpenMP kernel at {{.*}}run_teams_loop_bfloat16.m:{{[0-9]+}}:5 with 4 arguments:
+BFLOAT16-NEXT: info: to(region_slot)[8]
+BFLOAT16-NEXT: info: to(N)[8]
+BFLOAT16-NEXT: info: tofrom(STATE_VARIABLE_A_0)[136]
+BFLOAT16-NEXT: info: to(Sum)[2]
+BFLOAT16-NOT: Entering OpenMP kernel

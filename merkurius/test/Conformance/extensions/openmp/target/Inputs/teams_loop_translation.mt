@@ -40,8 +40,9 @@ divide_loop(I, Hi, Sum, !A) :-
 main(!IO) :-
     stats_loop(1, 100000, 0, Sum, max_int, Lo, min_int, Hi),
     io.write({Sum, Lo, Hi}, !IO), io.nl(!IO),
-    array.init(4096, 0.5@S@, A0),
-    sum_loop(0, 4095, A0, 0.0@S@, S),
-    divide_loop(0, 4095, S, A0, A),
-    io.write_@T@(A ^ elem(0) * 4096.0@S@, !IO), io.nl(!IO),
-    io.write_@T@(A ^ elem(4095) * 4096.0@S@, !IO), io.nl(!IO).
+    N = ( if @T@.mantissa_digits > 11 then 4096 else 64 ),
+    array.init(N, 0.5@S@, A0),
+    sum_loop(0, N - 1, A0, 0.0@S@, S),
+    divide_loop(0, N - 1, S, A0, A),
+    io.write_@T@(A ^ elem(0) * @FROM_INT@(N), !IO), io.nl(!IO),
+    io.write_@T@(A ^ elem(N - 1) * @FROM_INT@(N), !IO), io.nl(!IO).

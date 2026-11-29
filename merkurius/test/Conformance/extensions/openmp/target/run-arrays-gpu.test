@@ -1,11 +1,12 @@
-The program of run-arrays.mt, run on the machine's GPU for float and for
-float32: the arrays the region updates are mapped tofrom, over their
+The program of run-arrays.mt, run on the machine's GPU for each floating
+point type: the arrays the region updates are mapped tofrom, over their
 headers' and elements' words. A region whose procedure updates an array,
 which its operations do not show, maps each array of the type tofrom and
 finds which one it gives (design document, "What is lowered so far"), so
 the array it only reads is copied back too, unchanged. float32's arrays
 are packed 4 bytes to an element, so they map fewer bytes: 3 elements and
-the header are 24 bytes, not 32, and 4 elements 24, not 40.
+the header are 24 bytes, not 32, and 4 elements 24, not 40. The 16-bit
+types' are packed 2 bytes to an element, 16 bytes for each.
 REQUIRES: amdgpu-gpu
 
 RUN: %instantiate %S/run-arrays.mt float %t.float.d
@@ -37,3 +38,33 @@ FLOAT32-NEXT: info: to(region_slot)[8]
 FLOAT32-NEXT: info: tofrom(STATE_VARIABLE_B_0)[16]
 FLOAT32-NEXT: info: tofrom(STATE_VARIABLE_C_0)[24]
 FLOAT32-NOT: Entering OpenMP kernel
+
+RUN: %instantiate %S/run-arrays.mt float16 %t.float16.d
+RUN: merkc -O2 -fopenmp --offload-arch=%offload-arch %libomp-flags %t.float16.d/run_arrays_float16.m -o %t.float16
+RUN: %libomp-env OMP_TARGET_OFFLOAD=MANDATORY LIBOMPTARGET_INFO=1 %t.float16 2> %t.float16.info \
+RUN:   | FileCheck %S/run-arrays.mt --check-prefix=OUTPUT-FLOAT16 --match-full-lines --strict-whitespace
+RUN: FileCheck %s --check-prefix=FLOAT16 < %t.float16.info
+FLOAT16: info: Entering OpenMP kernel at {{.*}}run_arrays_float16.m:{{[0-9]+}}:5 with 6 arguments:
+FLOAT16-NEXT: info: to(region_slot)[8]
+FLOAT16-NEXT: info: tofrom(A)[16]
+FLOAT16-NEXT: info: tofrom(STATE_VARIABLE_B_0)[16]
+FLOAT16: info: Entering OpenMP kernel at {{.*}}run_arrays_float16.m:{{[0-9]+}}:5 with 7 arguments:
+FLOAT16-NEXT: info: to(region_slot)[8]
+FLOAT16-NEXT: info: tofrom(STATE_VARIABLE_B_0)[16]
+FLOAT16-NEXT: info: tofrom(STATE_VARIABLE_C_0)[24]
+FLOAT16-NOT: Entering OpenMP kernel
+
+RUN: %instantiate %S/run-arrays.mt bfloat16 %t.bfloat16.d
+RUN: merkc -O2 -fopenmp --offload-arch=%offload-arch %libomp-flags %t.bfloat16.d/run_arrays_bfloat16.m -o %t.bfloat16
+RUN: %libomp-env OMP_TARGET_OFFLOAD=MANDATORY LIBOMPTARGET_INFO=1 %t.bfloat16 2> %t.bfloat16.info \
+RUN:   | FileCheck %S/run-arrays.mt --check-prefix=OUTPUT-BFLOAT16 --match-full-lines --strict-whitespace
+RUN: FileCheck %s --check-prefix=BFLOAT16 < %t.bfloat16.info
+BFLOAT16: info: Entering OpenMP kernel at {{.*}}run_arrays_bfloat16.m:{{[0-9]+}}:5 with 6 arguments:
+BFLOAT16-NEXT: info: to(region_slot)[8]
+BFLOAT16-NEXT: info: tofrom(A)[16]
+BFLOAT16-NEXT: info: tofrom(STATE_VARIABLE_B_0)[16]
+BFLOAT16: info: Entering OpenMP kernel at {{.*}}run_arrays_bfloat16.m:{{[0-9]+}}:5 with 7 arguments:
+BFLOAT16-NEXT: info: to(region_slot)[8]
+BFLOAT16-NEXT: info: tofrom(STATE_VARIABLE_B_0)[16]
+BFLOAT16-NEXT: info: tofrom(STATE_VARIABLE_C_0)[24]
+BFLOAT16-NOT: Entering OpenMP kernel

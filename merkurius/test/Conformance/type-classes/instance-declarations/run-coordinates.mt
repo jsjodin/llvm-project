@@ -2,7 +2,7 @@
 % DESIGN: Sized floating point types
 % The manual's two instances of point: a call of translate/3 runs the
 % method of the instance for its first argument's type. It is a template,
-% run for float and float32.
+% run for each floating point type.
 %
 % RUN: %instantiate %s float %t.float.d
 % RUN: merkc -O0 %t.float.d/run_coordinates_float.m -o %t.float.0
@@ -24,6 +24,26 @@
 % OUTPUT-FLOAT32:coordinate(2.0f32, 3.0f32)
 % OUTPUT-FLOAT32-NEXT:coloured_coordinate(2.0f32, 3.0f32, rgb(1, 2, 3))
 % OUTPUT-FLOAT32-NOT:{{.}}
+% RUN: %instantiate %s float16 %t.float16.d
+% RUN: merkc -O0 %t.float16.d/run_coordinates_float16.m -o %t.float16.0
+% RUN: %t.float16.0 2>&1 | FileCheck %s --check-prefix=OUTPUT-FLOAT16 --match-full-lines --strict-whitespace
+% RUN: env MERK_GC_EVERY_ALLOC=1 %t.float16.0 2>&1 | FileCheck %s --check-prefix=OUTPUT-FLOAT16 --match-full-lines --strict-whitespace
+% RUN: merkc -O2 %t.float16.d/run_coordinates_float16.m -o %t.float16.2
+% RUN: %t.float16.2 2>&1 | FileCheck %s --check-prefix=OUTPUT-FLOAT16 --match-full-lines --strict-whitespace
+% RUN: env MERK_GC_EVERY_ALLOC=1 %t.float16.2 2>&1 | FileCheck %s --check-prefix=OUTPUT-FLOAT16 --match-full-lines --strict-whitespace
+% OUTPUT-FLOAT16:coordinate(2.0f16, 3.0f16)
+% OUTPUT-FLOAT16-NEXT:coloured_coordinate(2.0f16, 3.0f16, rgb(1, 2, 3))
+% OUTPUT-FLOAT16-NOT:{{.}}
+% RUN: %instantiate %s bfloat16 %t.bfloat16.d
+% RUN: merkc -O0 %t.bfloat16.d/run_coordinates_bfloat16.m -o %t.bfloat16.0
+% RUN: %t.bfloat16.0 2>&1 | FileCheck %s --check-prefix=OUTPUT-BFLOAT16 --match-full-lines --strict-whitespace
+% RUN: env MERK_GC_EVERY_ALLOC=1 %t.bfloat16.0 2>&1 | FileCheck %s --check-prefix=OUTPUT-BFLOAT16 --match-full-lines --strict-whitespace
+% RUN: merkc -O2 %t.bfloat16.d/run_coordinates_bfloat16.m -o %t.bfloat16.2
+% RUN: %t.bfloat16.2 2>&1 | FileCheck %s --check-prefix=OUTPUT-BFLOAT16 --match-full-lines --strict-whitespace
+% RUN: env MERK_GC_EVERY_ALLOC=1 %t.bfloat16.2 2>&1 | FileCheck %s --check-prefix=OUTPUT-BFLOAT16 --match-full-lines --strict-whitespace
+% OUTPUT-BFLOAT16:coordinate(2.0bf16, 3.0bf16)
+% OUTPUT-BFLOAT16-NEXT:coloured_coordinate(2.0bf16, 3.0bf16, rgb(1, 2, 3))
+% OUTPUT-BFLOAT16-NOT:{{.}}
 
 :- module run_coordinates.
 :- interface.

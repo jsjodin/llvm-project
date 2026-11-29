@@ -1,7 +1,7 @@
-The program of run-cells.mt, run on the machine's GPU for float and for
-float32: each cell of scalars is mapped to the region by its words, which
-hold a float32 as they hold a float, so the cells map the same bytes; the
-float32 that comes out is 4 bytes.
+The program of run-cells.mt, run on the machine's GPU for each floating
+point type: each cell of scalars is mapped to the region by its words,
+which hold a sized float as they hold a float, so the cells map the same
+bytes; the float32 that comes out is 4 bytes, and a 16-bit one 2.
 REQUIRES: amdgpu-gpu
 
 RUN: %instantiate %S/run-cells.mt float %t.float.d
@@ -33,3 +33,33 @@ FLOAT32-NEXT: info: from(D)[4]
 FLOAT32-NEXT: info: from(W)[8]
 FLOAT32-NEXT: info: from(N)[8]
 FLOAT32-NOT: Entering OpenMP kernel
+
+RUN: %instantiate %S/run-cells.mt float16 %t.float16.d
+RUN: merkc -O2 -fopenmp --offload-arch=%offload-arch %libomp-flags %t.float16.d/run_cells_float16.m -o %t.float16
+RUN: %libomp-env OMP_TARGET_OFFLOAD=MANDATORY LIBOMPTARGET_INFO=1 %t.float16 2> %t.float16.info \
+RUN:   | FileCheck %S/run-cells.mt --check-prefix=OUTPUT-FLOAT16 --match-full-lines --strict-whitespace
+RUN: FileCheck %s --check-prefix=FLOAT16 < %t.float16.info
+FLOAT16: info: Entering OpenMP kernel at {{.*}}run_cells_float16.m:{{[0-9]+}}:5 with 7 arguments:
+FLOAT16-NEXT: info: to(region_slot)[8]
+FLOAT16-NEXT: info: to(U)[24]
+FLOAT16-NEXT: info: to(V)[24]
+FLOAT16-NEXT: info: to(S)[16]
+FLOAT16-NEXT: info: from(D)[2]
+FLOAT16-NEXT: info: from(W)[8]
+FLOAT16-NEXT: info: from(N)[8]
+FLOAT16-NOT: Entering OpenMP kernel
+
+RUN: %instantiate %S/run-cells.mt bfloat16 %t.bfloat16.d
+RUN: merkc -O2 -fopenmp --offload-arch=%offload-arch %libomp-flags %t.bfloat16.d/run_cells_bfloat16.m -o %t.bfloat16
+RUN: %libomp-env OMP_TARGET_OFFLOAD=MANDATORY LIBOMPTARGET_INFO=1 %t.bfloat16 2> %t.bfloat16.info \
+RUN:   | FileCheck %S/run-cells.mt --check-prefix=OUTPUT-BFLOAT16 --match-full-lines --strict-whitespace
+RUN: FileCheck %s --check-prefix=BFLOAT16 < %t.bfloat16.info
+BFLOAT16: info: Entering OpenMP kernel at {{.*}}run_cells_bfloat16.m:{{[0-9]+}}:5 with 7 arguments:
+BFLOAT16-NEXT: info: to(region_slot)[8]
+BFLOAT16-NEXT: info: to(U)[24]
+BFLOAT16-NEXT: info: to(V)[24]
+BFLOAT16-NEXT: info: to(S)[16]
+BFLOAT16-NEXT: info: from(D)[2]
+BFLOAT16-NEXT: info: from(W)[8]
+BFLOAT16-NEXT: info: from(N)[8]
+BFLOAT16-NOT: Entering OpenMP kernel

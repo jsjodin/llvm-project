@@ -3,8 +3,8 @@
 
 A template, TEST.mt, is a test written once for every floating point type
 (docs/INPROGRESS.md, Sized floating point types): its `% FLOAT-TYPES:'
-line names the types, float and float32 if it has none, and its text uses
-these placeholders, which each type's instance replaces:
+line names the types, every one if it has none, and its text uses these
+placeholders, which each type's instance replaces:
 
   @T@          the type's name: float, float32, float16, bfloat16
   @S@          the literal suffix, after a literal's digits: 1.5@S@ is
@@ -23,14 +23,15 @@ these placeholders, which each type's instance replaces:
                on
   @CT@         the type's C type in foreign code: MR_Float, MR_Float32,
                MR_Float16, MR_BFloat16 (float for mmc's float32, whose
-               runtime has no MR_Float32; the 16-bit types have no mmc
-               form yet)
+               runtime has no MR_Float32, and double for mmc's 16-bit
+               types, which its C compiler may not have)
   @C_IN@       written @C_IN@(F), what reads a foreign_proc's argument F
                of the type as @CT@: nothing, but in mmc's float32
                instance F is the stand-in's float32, a notag of a float,
                which mmc passes as the float's word
   @C_OUT@      written @C_OUT@(x), what a foreign_proc assigns to its
-               output of the type from x of type @CT@, likewise
+               output of the type from x of type @CT@, likewise; for
+               mmc's 16-bit types, x rounded to the type
 
 An Erlang TRANSLATION of a template is one too, with the same
 placeholders, and its module keeps its name.
@@ -98,9 +99,17 @@ TYPES = {
 }
 
 # What differs in an instance for mmc, with the stand-ins.
-# mmc's runtime has no MR_Float32, so its C type is C's float.
-FOR_MMC = {"float32": {"CT": "float", "C_IN": "(float) MR_word_to_float",
-                       "C_OUT": "MR_float_to_word"}}
+# mmc's runtime has no MR_Float32, so its C type is C's float. Its C
+# compiler may have no 16-bit floats, so a 16-bit type's is double, and
+# its output is rounded to the type by the stand-in's function.
+FOR_MMC = {
+    "float32": {"CT": "float", "C_IN": "(float) MR_word_to_float",
+                "C_OUT": "MR_float_to_word"},
+    "float16": {"CT": "double", "C_IN": "MR_word_to_float",
+                "C_OUT": "emulated_float16_word"},
+    "bfloat16": {"CT": "double", "C_IN": "MR_word_to_float",
+                 "C_OUT": "emulated_bfloat16_word"},
+}
 
 # The stand-ins each type's mmc instance needs.
 # A 16-bit one's from_float32 and to_float32 need float32's.
@@ -113,7 +122,7 @@ EMULATED = {
 # Each sized float's literal suffix.
 SUFFIXES = {"float32": "f32", "float16": "f16", "bfloat16": "bf16"}
 
-DEFAULT_TYPES = ["float", "float32"]
+DEFAULT_TYPES = ["float", "float32", "float16", "bfloat16"]
 
 
 def float_types(text):

@@ -10,8 +10,10 @@
 % array and passes it to a summer, another GPU process, which reports its
 % totals. Run with no argument the kinds run at the host, which the oracle
 % checks; run-gpu-record-arrays-gpu.test runs them on the GPU and checks
-% the same output. It is a template, run for float and float32, whose cells
-% are smaller with a float32's 4 bytes.
+% the same output. It is a template, run for float, float32 and bfloat16,
+% whose cells are smaller with a float32's 4 bytes and a bfloat16's 2;
+% float16's greatest value, 65504, is too small for the heats.
+% FLOAT-TYPES: float float32 bfloat16
 % MERKC-FLAGS: -fprocess-declarations
 % TRANSLATION: Inputs/gpu_record_arrays_translation.erl
 %
@@ -45,6 +47,21 @@
 % OUTPUT-FLOAT32-NEXT:message(totals(4, -10, 12))
 % OUTPUT-FLOAT32-NEXT:message(totals(1000, -500500, 249750000))
 % OUTPUT-FLOAT32-NOT:{{.}}
+% RUN: %instantiate %s bfloat16 %t.bfloat16.d
+% RUN: merkc -O0 -fprocess-declarations %t.bfloat16.d/run_gpu_record_arrays_bfloat16.m -o %t.bfloat16.0
+% RUN: %t.bfloat16.0 2>&1 | FileCheck %s --check-prefix=OUTPUT-BFLOAT16 --match-full-lines --strict-whitespace
+% RUN: env MERK_GC_EVERY_ALLOC=1 %t.bfloat16.0 2>&1 | FileCheck %s --check-prefix=OUTPUT-BFLOAT16 --match-full-lines --strict-whitespace
+% RUN: merkc -O2 -fprocess-declarations %t.bfloat16.d/run_gpu_record_arrays_bfloat16.m -o %t.bfloat16.2
+% RUN: %t.bfloat16.2 2>&1 | FileCheck %s --check-prefix=OUTPUT-BFLOAT16 --match-full-lines --strict-whitespace
+% RUN: env MERK_GC_EVERY_ALLOC=1 %t.bfloat16.2 2>&1 | FileCheck %s --check-prefix=OUTPUT-BFLOAT16 --match-full-lines --strict-whitespace
+% OUTPUT-BFLOAT16:message(array([cell(point(109i32, -110i32), 108u8, red, 3.0bf16), cell(point(71i32, -73i32), 71u8, blue, 1.5bf16), cell(point(33i32, -36i32), 34u8, green, 0.0bf16)]))
+% OUTPUT-BFLOAT16-NEXT:message(array([cell(point(11i32, -12i32), 12u8, green, 0.0bf16)]))
+% OUTPUT-BFLOAT16-NEXT:message(array([]))
+% OUTPUT-BFLOAT16-NEXT:message(array([cell(point(0i32, -2i32), 22u8, red, 0.0bf16), cell(point(1i32, -2i32), 59u8, green, 3.0bf16), cell(point(4i32, -9i32), 247u8, green, 38.0bf16), cell(point(4i32, -9i32), 247u8, green, 39.0bf16)]))
+% OUTPUT-BFLOAT16-NEXT:message(array([cell(point(0i32, 0i32), 0u8, red, 0.0bf16), cell(point(0i32, 0i32), 0u8, red, 1.0bf16)]))
+% OUTPUT-BFLOAT16-NEXT:message(totals(4, -10, 12))
+% OUTPUT-BFLOAT16-NEXT:message(totals(1000, -500500, 249751036))
+% OUTPUT-BFLOAT16-NOT:{{.}}
 :- module run_gpu_record_arrays.
 :- interface.
 :- import_module io.

@@ -2,7 +2,7 @@
 % DESIGN: Sized floating point types
 % The manual's declarations with explicit quantifiers: some on a pred and a
 % func, a mix of existential and universal variables, and all before
-% some. It is a template, run for float and float32.
+% some. It is a template, run for each floating point type.
 %
 % RUN: %instantiate %s float %t.float.d
 % RUN: merkc -O0 %t.float.d/run_quantifiers_float.m -o %t.float.0
@@ -28,6 +28,30 @@
 % OUTPUT-FLOAT32-NEXT:"middle"
 % OUTPUT-FLOAT32-NEXT:1.5f32
 % OUTPUT-FLOAT32-NOT:{{.}}
+% RUN: %instantiate %s float16 %t.float16.d
+% RUN: merkc -O0 %t.float16.d/run_quantifiers_float16.m -o %t.float16.0
+% RUN: %t.float16.0 2>&1 | FileCheck %s --check-prefix=OUTPUT-FLOAT16 --match-full-lines --strict-whitespace
+% RUN: env MERK_GC_EVERY_ALLOC=1 %t.float16.0 2>&1 | FileCheck %s --check-prefix=OUTPUT-FLOAT16 --match-full-lines --strict-whitespace
+% RUN: merkc -O2 %t.float16.d/run_quantifiers_float16.m -o %t.float16.2
+% RUN: %t.float16.2 2>&1 | FileCheck %s --check-prefix=OUTPUT-FLOAT16 --match-full-lines --strict-whitespace
+% RUN: env MERK_GC_EVERY_ALLOC=1 %t.float16.2 2>&1 | FileCheck %s --check-prefix=OUTPUT-FLOAT16 --match-full-lines --strict-whitespace
+% OUTPUT-FLOAT16:42
+% OUTPUT-FLOAT16-NEXT:{7 - "n", [7], ["n"]}
+% OUTPUT-FLOAT16-NEXT:"middle"
+% OUTPUT-FLOAT16-NEXT:1.5f16
+% OUTPUT-FLOAT16-NOT:{{.}}
+% RUN: %instantiate %s bfloat16 %t.bfloat16.d
+% RUN: merkc -O0 %t.bfloat16.d/run_quantifiers_bfloat16.m -o %t.bfloat16.0
+% RUN: %t.bfloat16.0 2>&1 | FileCheck %s --check-prefix=OUTPUT-BFLOAT16 --match-full-lines --strict-whitespace
+% RUN: env MERK_GC_EVERY_ALLOC=1 %t.bfloat16.0 2>&1 | FileCheck %s --check-prefix=OUTPUT-BFLOAT16 --match-full-lines --strict-whitespace
+% RUN: merkc -O2 %t.bfloat16.d/run_quantifiers_bfloat16.m -o %t.bfloat16.2
+% RUN: %t.bfloat16.2 2>&1 | FileCheck %s --check-prefix=OUTPUT-BFLOAT16 --match-full-lines --strict-whitespace
+% RUN: env MERK_GC_EVERY_ALLOC=1 %t.bfloat16.2 2>&1 | FileCheck %s --check-prefix=OUTPUT-BFLOAT16 --match-full-lines --strict-whitespace
+% OUTPUT-BFLOAT16:42
+% OUTPUT-BFLOAT16-NEXT:{7 - "n", [7], ["n"]}
+% OUTPUT-BFLOAT16-NEXT:"middle"
+% OUTPUT-BFLOAT16-NEXT:1.5bf16
+% OUTPUT-BFLOAT16-NOT:{{.}}
 
 :- module run_quantifiers.
 :- interface.

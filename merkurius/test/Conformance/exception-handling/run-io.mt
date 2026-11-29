@@ -3,7 +3,7 @@
 % The io try parameter threads the I/O state through GOAL. The manual's
 % example, p_carefully, with a p that returns, one that throws a string, one
 % that throws 42, and one that throws another value, which p_carefully
-% rethrows. It is a template, run for float and float32.
+% rethrows. It is a template, run for each floating point type.
 %
 % RUN: %instantiate %s float %t.float.d
 % RUN: merkc -O0 %t.float.d/run_io_float.m -o %t.float.0
@@ -39,6 +39,40 @@
 % OUTPUT-FLOAT32-NEXT:p threw something: 3.5f32
 % OUTPUT-FLOAT32-NEXT:main caught 3.5
 % OUTPUT-FLOAT32-NOT:{{.}}
+% RUN: %instantiate %s float16 %t.float16.d
+% RUN: merkc -O0 %t.float16.d/run_io_float16.m -o %t.float16.0
+% RUN: %t.float16.0 2>&1 | FileCheck %s --check-prefix=OUTPUT-FLOAT16 --match-full-lines --strict-whitespace
+% RUN: env MERK_GC_EVERY_ALLOC=1 %t.float16.0 2>&1 | FileCheck %s --check-prefix=OUTPUT-FLOAT16 --match-full-lines --strict-whitespace
+% RUN: merkc -O2 %t.float16.d/run_io_float16.m -o %t.float16.2
+% RUN: %t.float16.2 2>&1 | FileCheck %s --check-prefix=OUTPUT-FLOAT16 --match-full-lines --strict-whitespace
+% RUN: env MERK_GC_EVERY_ALLOC=1 %t.float16.2 2>&1 | FileCheck %s --check-prefix=OUTPUT-FLOAT16 --match-full-lines --strict-whitespace
+% OUTPUT-FLOAT16:Calling p
+% OUTPUT-FLOAT16-NEXT:p returned: 0
+% OUTPUT-FLOAT16-NEXT:Calling p
+% OUTPUT-FLOAT16-NEXT:p threw a string: one
+% OUTPUT-FLOAT16-NEXT:Calling p
+% OUTPUT-FLOAT16-NEXT:p threw 42
+% OUTPUT-FLOAT16-NEXT:Calling p
+% OUTPUT-FLOAT16-NEXT:p threw something: 3.5f16
+% OUTPUT-FLOAT16-NEXT:main caught 3.5
+% OUTPUT-FLOAT16-NOT:{{.}}
+% RUN: %instantiate %s bfloat16 %t.bfloat16.d
+% RUN: merkc -O0 %t.bfloat16.d/run_io_bfloat16.m -o %t.bfloat16.0
+% RUN: %t.bfloat16.0 2>&1 | FileCheck %s --check-prefix=OUTPUT-BFLOAT16 --match-full-lines --strict-whitespace
+% RUN: env MERK_GC_EVERY_ALLOC=1 %t.bfloat16.0 2>&1 | FileCheck %s --check-prefix=OUTPUT-BFLOAT16 --match-full-lines --strict-whitespace
+% RUN: merkc -O2 %t.bfloat16.d/run_io_bfloat16.m -o %t.bfloat16.2
+% RUN: %t.bfloat16.2 2>&1 | FileCheck %s --check-prefix=OUTPUT-BFLOAT16 --match-full-lines --strict-whitespace
+% RUN: env MERK_GC_EVERY_ALLOC=1 %t.bfloat16.2 2>&1 | FileCheck %s --check-prefix=OUTPUT-BFLOAT16 --match-full-lines --strict-whitespace
+% OUTPUT-BFLOAT16:Calling p
+% OUTPUT-BFLOAT16-NEXT:p returned: 0
+% OUTPUT-BFLOAT16-NEXT:Calling p
+% OUTPUT-BFLOAT16-NEXT:p threw a string: one
+% OUTPUT-BFLOAT16-NEXT:Calling p
+% OUTPUT-BFLOAT16-NEXT:p threw 42
+% OUTPUT-BFLOAT16-NEXT:Calling p
+% OUTPUT-BFLOAT16-NEXT:p threw something: 3.5bf16
+% OUTPUT-BFLOAT16-NEXT:main caught 3.5
+% OUTPUT-BFLOAT16-NOT:{{.}}
 
 :- module run_io.
 :- interface.

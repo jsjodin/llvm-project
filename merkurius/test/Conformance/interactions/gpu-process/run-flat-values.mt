@@ -32,6 +32,30 @@
 % OUTPUT-FLOAT32-NEXT:3: 3373 | 4498
 % OUTPUT-FLOAT32-NEXT:4: 4498 | 5623
 % OUTPUT-FLOAT32-NOT:{{.}}
+% RUN: %instantiate %s float16 %t.float16.d
+% RUN: merkc -O0 -fprocess-declarations %t.float16.d/gpu_process_flat_values_float16.m -o %t.float16.0
+% RUN: %t.float16.0 2>&1 | FileCheck %s --check-prefix=OUTPUT-FLOAT16 --match-full-lines --strict-whitespace
+% RUN: env MERK_GC_EVERY_ALLOC=1 %t.float16.0 2>&1 | FileCheck %s --check-prefix=OUTPUT-FLOAT16 --match-full-lines --strict-whitespace
+% RUN: merkc -O2 -fprocess-declarations %t.float16.d/gpu_process_flat_values_float16.m -o %t.float16.2
+% RUN: %t.float16.2 2>&1 | FileCheck %s --check-prefix=OUTPUT-FLOAT16 --match-full-lines --strict-whitespace
+% RUN: env MERK_GC_EVERY_ALLOC=1 %t.float16.2 2>&1 | FileCheck %s --check-prefix=OUTPUT-FLOAT16 --match-full-lines --strict-whitespace
+% OUTPUT-FLOAT16:1: 1126 | 2251
+% OUTPUT-FLOAT16-NEXT:2: 2251 | 3373
+% OUTPUT-FLOAT16-NEXT:3: 3373 | 4498
+% OUTPUT-FLOAT16-NEXT:4: 4498 | 5623
+% OUTPUT-FLOAT16-NOT:{{.}}
+% RUN: %instantiate %s bfloat16 %t.bfloat16.d
+% RUN: merkc -O0 -fprocess-declarations %t.bfloat16.d/gpu_process_flat_values_bfloat16.m -o %t.bfloat16.0
+% RUN: %t.bfloat16.0 2>&1 | FileCheck %s --check-prefix=OUTPUT-BFLOAT16 --match-full-lines --strict-whitespace
+% RUN: env MERK_GC_EVERY_ALLOC=1 %t.bfloat16.0 2>&1 | FileCheck %s --check-prefix=OUTPUT-BFLOAT16 --match-full-lines --strict-whitespace
+% RUN: merkc -O2 -fprocess-declarations %t.bfloat16.d/gpu_process_flat_values_bfloat16.m -o %t.bfloat16.2
+% RUN: %t.bfloat16.2 2>&1 | FileCheck %s --check-prefix=OUTPUT-BFLOAT16 --match-full-lines --strict-whitespace
+% RUN: env MERK_GC_EVERY_ALLOC=1 %t.bfloat16.2 2>&1 | FileCheck %s --check-prefix=OUTPUT-BFLOAT16 --match-full-lines --strict-whitespace
+% OUTPUT-BFLOAT16:1: 1126 | 2251
+% OUTPUT-BFLOAT16-NEXT:2: 2251 | 3373
+% OUTPUT-BFLOAT16-NEXT:3: 3373 | 4498
+% OUTPUT-BFLOAT16-NEXT:4: 4498 | 5623
+% OUTPUT-BFLOAT16-NOT:{{.}}
 :- module gpu_process_flat_values.
 :- interface.
 :- import_module io.

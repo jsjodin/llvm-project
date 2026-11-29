@@ -6,7 +6,7 @@
 % arguments is a closure of its predicate, and spawn(host, Kind(Args),
 % Box, !IO) spawns it at the host; a closure of the kind in a variable
 % goes to the library's spawn/5, which runs it at the host. A kind may be
-% polymorphic. It is a template, run for float and float32.
+% polymorphic. It is a template, run for each floating point type.
 % MERKC-FLAGS: -fprocess-declarations
 % TRANSLATION: Inputs/process_declarations_translation.erl
 %
@@ -32,6 +32,28 @@
 % OUTPUT-FLOAT32-NEXT:["start", "more"]
 % OUTPUT-FLOAT32-NEXT:[1.5f32, 2.5f32]
 % OUTPUT-FLOAT32-NOT:{{.}}
+% RUN: %instantiate %s float16 %t.float16.d
+% RUN: merkc -O0 -fprocess-declarations %t.float16.d/run_process_declarations_float16.m -o %t.float16.0
+% RUN: %t.float16.0 2>&1 | FileCheck %s --check-prefix=OUTPUT-FLOAT16 --match-full-lines --strict-whitespace
+% RUN: env MERK_GC_EVERY_ALLOC=1 %t.float16.0 2>&1 | FileCheck %s --check-prefix=OUTPUT-FLOAT16 --match-full-lines --strict-whitespace
+% RUN: merkc -O2 -fprocess-declarations %t.float16.d/run_process_declarations_float16.m -o %t.float16.2
+% RUN: %t.float16.2 2>&1 | FileCheck %s --check-prefix=OUTPUT-FLOAT16 --match-full-lines --strict-whitespace
+% RUN: env MERK_GC_EVERY_ALLOC=1 %t.float16.2 2>&1 | FileCheck %s --check-prefix=OUTPUT-FLOAT16 --match-full-lines --strict-whitespace
+% OUTPUT-FLOAT16:[1, 2]
+% OUTPUT-FLOAT16-NEXT:["start", "more"]
+% OUTPUT-FLOAT16-NEXT:[1.5f16, 2.5f16]
+% OUTPUT-FLOAT16-NOT:{{.}}
+% RUN: %instantiate %s bfloat16 %t.bfloat16.d
+% RUN: merkc -O0 -fprocess-declarations %t.bfloat16.d/run_process_declarations_bfloat16.m -o %t.bfloat16.0
+% RUN: %t.bfloat16.0 2>&1 | FileCheck %s --check-prefix=OUTPUT-BFLOAT16 --match-full-lines --strict-whitespace
+% RUN: env MERK_GC_EVERY_ALLOC=1 %t.bfloat16.0 2>&1 | FileCheck %s --check-prefix=OUTPUT-BFLOAT16 --match-full-lines --strict-whitespace
+% RUN: merkc -O2 -fprocess-declarations %t.bfloat16.d/run_process_declarations_bfloat16.m -o %t.bfloat16.2
+% RUN: %t.bfloat16.2 2>&1 | FileCheck %s --check-prefix=OUTPUT-BFLOAT16 --match-full-lines --strict-whitespace
+% RUN: env MERK_GC_EVERY_ALLOC=1 %t.bfloat16.2 2>&1 | FileCheck %s --check-prefix=OUTPUT-BFLOAT16 --match-full-lines --strict-whitespace
+% OUTPUT-BFLOAT16:[1, 2]
+% OUTPUT-BFLOAT16-NEXT:["start", "more"]
+% OUTPUT-BFLOAT16-NEXT:[1.5bf16, 2.5bf16]
+% OUTPUT-BFLOAT16-NOT:{{.}}
 :- module run_process_declarations.
 :- interface.
 :- import_module io, list, process.

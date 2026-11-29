@@ -7,8 +7,8 @@
 % types; pipelined requests are answered in order, as messages between two
 % processes arrive in order; and a reply can go to a third mailbox. The
 % oracle is a translation into distributed Erlang, which the design follows.
-% It is a template, run for float and float32: 0.1 shows that a float32
-% crosses the wire as it is, in single precision.
+% It is a template, run for each floating point type: 0.1 shows that a
+% sized float crosses the wire as it is, in its own precision.
 % MERKC-FLAGS: -fprocess-declarations
 % TRANSLATION: Inputs/remote_requests_translation.erl
 % NODES: server client
@@ -57,6 +57,50 @@
 % OUTPUT-FLOAT32-NEXT:client: 1000 pipelined replies in order: yes
 % OUTPUT-FLOAT32-NEXT:client: message(text("to a third mailbox"))
 % OUTPUT-FLOAT32-NOT:{{.}}
+% RUN: %instantiate %s float16 %t.float16.d
+% RUN: merkc -O0 -fprocess-declarations %t.float16.d/run_remote_requests_float16.m -o %t.float16.0
+% RUN: %nodes %t.float16.0 server client | FileCheck %s --check-prefix=OUTPUT-FLOAT16 --match-full-lines --strict-whitespace
+% RUN: env MERK_GC_EVERY_ALLOC=1 %nodes %t.float16.0 server client | FileCheck %s --check-prefix=OUTPUT-FLOAT16 --match-full-lines --strict-whitespace
+% RUN: merkc -O2 -fprocess-declarations %t.float16.d/run_remote_requests_float16.m -o %t.float16.2
+% RUN: %nodes %t.float16.2 server client | FileCheck %s --check-prefix=OUTPUT-FLOAT16 --match-full-lines --strict-whitespace
+% RUN: env MERK_GC_EVERY_ALLOC=1 %nodes %t.float16.2 server client | FileCheck %s --check-prefix=OUTPUT-FLOAT16 --match-full-lines --strict-whitespace
+% OUTPUT-FLOAT16:server: served 1009 requests
+% OUTPUT-FLOAT16-NEXT:client: connected
+% OUTPUT-FLOAT16-NEXT:client: the server is another node: yes
+% OUTPUT-FLOAT16-NEXT:client: echo is on the server: yes
+% OUTPUT-FLOAT16-NEXT:client: echoed: message(int(42))
+% OUTPUT-FLOAT16-NEXT:client: echoed: message(int(-9223372036854775808))
+% OUTPUT-FLOAT16-NEXT:client: echoed: message(text(""))
+% OUTPUT-FLOAT16-NEXT:client: echoed: message(text("a string with \"quotes\" and a\nnewline"))
+% OUTPUT-FLOAT16-NEXT:client: echoed: message(floats([0.5f16, -1.25f16, 100.0f16, 0.099975586f16]))
+% OUTPUT-FLOAT16-NEXT:client: echoed: message(pair(int(1), pair(text("two"), none)))
+% OUTPUT-FLOAT16-NEXT:client: echoed: message(values([none, int(3), values([]), values([text("x")])]))
+% OUTPUT-FLOAT16-NEXT:client: echoed: message(values([int(1), int(4), int(9), int(16), int(25), int(36), int(49), int(64), int(81), int(100), int(121), int(144)]))
+% OUTPUT-FLOAT16-NEXT:client: 1000 pipelined replies in order: yes
+% OUTPUT-FLOAT16-NEXT:client: message(text("to a third mailbox"))
+% OUTPUT-FLOAT16-NOT:{{.}}
+% RUN: %instantiate %s bfloat16 %t.bfloat16.d
+% RUN: merkc -O0 -fprocess-declarations %t.bfloat16.d/run_remote_requests_bfloat16.m -o %t.bfloat16.0
+% RUN: %nodes %t.bfloat16.0 server client | FileCheck %s --check-prefix=OUTPUT-BFLOAT16 --match-full-lines --strict-whitespace
+% RUN: env MERK_GC_EVERY_ALLOC=1 %nodes %t.bfloat16.0 server client | FileCheck %s --check-prefix=OUTPUT-BFLOAT16 --match-full-lines --strict-whitespace
+% RUN: merkc -O2 -fprocess-declarations %t.bfloat16.d/run_remote_requests_bfloat16.m -o %t.bfloat16.2
+% RUN: %nodes %t.bfloat16.2 server client | FileCheck %s --check-prefix=OUTPUT-BFLOAT16 --match-full-lines --strict-whitespace
+% RUN: env MERK_GC_EVERY_ALLOC=1 %nodes %t.bfloat16.2 server client | FileCheck %s --check-prefix=OUTPUT-BFLOAT16 --match-full-lines --strict-whitespace
+% OUTPUT-BFLOAT16:server: served 1009 requests
+% OUTPUT-BFLOAT16-NEXT:client: connected
+% OUTPUT-BFLOAT16-NEXT:client: the server is another node: yes
+% OUTPUT-BFLOAT16-NEXT:client: echo is on the server: yes
+% OUTPUT-BFLOAT16-NEXT:client: echoed: message(int(42))
+% OUTPUT-BFLOAT16-NEXT:client: echoed: message(int(-9223372036854775808))
+% OUTPUT-BFLOAT16-NEXT:client: echoed: message(text(""))
+% OUTPUT-BFLOAT16-NEXT:client: echoed: message(text("a string with \"quotes\" and a\nnewline"))
+% OUTPUT-BFLOAT16-NEXT:client: echoed: message(floats([0.5bf16, -1.25bf16, 100.0bf16, 0.100097656bf16]))
+% OUTPUT-BFLOAT16-NEXT:client: echoed: message(pair(int(1), pair(text("two"), none)))
+% OUTPUT-BFLOAT16-NEXT:client: echoed: message(values([none, int(3), values([]), values([text("x")])]))
+% OUTPUT-BFLOAT16-NEXT:client: echoed: message(values([int(1), int(4), int(9), int(16), int(25), int(36), int(49), int(64), int(81), int(100), int(121), int(144)]))
+% OUTPUT-BFLOAT16-NEXT:client: 1000 pipelined replies in order: yes
+% OUTPUT-BFLOAT16-NEXT:client: message(text("to a third mailbox"))
+% OUTPUT-BFLOAT16-NOT:{{.}}
 :- module run_remote_requests.
 :- interface.
 :- import_module io.

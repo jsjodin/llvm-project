@@ -1088,12 +1088,17 @@ void MerkGenerator::OmpLoop(const Body &goal, const ProcedureBody &body) {
             at, "%s is named in two reduction clauses"_err_en_US, value->name);
         return;
       }
-      // The primitive int, float and float32.
+      // The primitive int and floats.
       const semantics::Type &threaded{*ThreadedType(body, *call, *value)};
-      bool single{IsNamedType(threaded, "", "float32")};
-      bool real{single || IsNamedType(threaded, "", "float")};
-      if (!real &&
-          !IsNamedType(*ThreadedType(body, *call, *value), "", "int")) {
+      llvm::StringRef typeName;
+      for (llvm::StringRef name :
+          {"int", "float", "float32", "float16", "bfloat16"}) {
+        if (IsNamedType(threaded, "", name)) {
+          typeName = name;
+        }
+      }
+      bool real{IsFloatModule(typeName)};
+      if (typeName.empty()) {
         NotYet(at,
             "reductions of type " +
                 semantics::TypeToString(
@@ -1109,8 +1114,7 @@ void MerkGenerator::OmpLoop(const Body &goal, const ProcedureBody &body) {
       }
       // A qualified operator is the type's own, int.max of an int.
       if (!opName.qualifiers.empty() &&
-          opName.qualifiers.front() !=
-              (single ? "float32" : real ? "float" : "int")) {
+          opName.qualifiers.front() != typeName) {
         Error(at,
             real
                 ? "the reduction operator %s is not defined on floats"_err_en_US
@@ -1585,7 +1589,8 @@ mlir::omp::DeclareReductionOp MerkGenerator::DeclareReduction(
     prefix = "ieor";
     break;
   }
-  std::string name{(prefix + (real ? "_f" : "_i") +
+  // bfloat16's is _bf16, apart from float16's _f16.
+  std::string name{(prefix + (!real ? "_i" : type.isBF16() ? "_bf" : "_f") +
       llvm::Twine{type.getIntOrFloatBitWidth()})
           .str()};
   if (auto found{module_.lookupSymbol<mlir::omp::DeclareReductionOp>(name)}) {
