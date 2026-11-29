@@ -10691,11 +10691,11 @@ than keeping a stage that does nothing.
 ## Fixed vectors and tiles
 
 Opened 2026-11-29, from the decode layer's products (design document,
-Measurements, "Decoding a large language model"). Two value types for small shapes that the
-hardware computes on directly: `fixed(T, N)`, a vector one lane holds, and
-`tile(T, Rows, Cols)`, a matrix a team holds. Each has a contraction:
-`dot` for `fixed`, the GPUs' dot instructions; `mma` for tiles, their
-matrix instructions.
+Measurements, "Decoding a large language model"). Two value types for
+small shapes that the hardware computes on directly: `fixed(T, N)`, a
+vector one lane holds, and `tile(T, Rows, Cols)`, a matrix a team holds.
+Each has a contraction: `dot` for `fixed`, the GPUs' dot instructions;
+`mma` for tiles, their matrix instructions.
 
 **What led here.**
 - The products' quantized weights are four signed bytes in an `int32`. A
@@ -10783,6 +10783,42 @@ https://docs.nvidia.com/cuda/tile-ir/sections/introduction.html):
   Tile IR is for NVIDIA only; AMD has nothing like it, the nearest being
   Triton's AMD backend and MLIR's `vector`-to-`amdgpu` lowering.
 
+**Across GPUs and nodes** (added 2026-11-29). Tile IR stops at one GPU:
+a tile lives in one tile block, and the IR has no other GPUs or nodes,
+which NVIDIA's programs reach through libraries between kernels (NCCL,
+NVSHMEM). The idea behind tiles, a value with an owner, a shape and an
+explicit operation that moves it, holds at every level of Merkurius:
+
+| Level | Owner | Value | Movement |
+|---|---|---|---|
+| lane | a thread | `fixed(T, N)` | registers |
+| team | an iteration of a tile loop | `tile(T, R, C)` | `load` and `store` through array views |
+| GPU | a GPU process | a block of an array | a message to a process on the node (Direct sends between the GPUs of a node, built) |
+| node | a process on another host | the same block | a message over the network (the GPU-to-GPU goal) |
+
+- *Distribution is tiling a level up:* an array partitioned into blocks,
+  each owned by a process on some GPU of some node, and a tile loop works
+  inside the block its process owns.
+- *Tensor-parallel decoding* is the program for it: each weight matrix
+  split by rows across GPUs, each GPU process holding its shard, the
+  activation broadcast to them, each computing its rows, and the partial
+  results gathered or summed. In Merkurius these are processes and
+  messages, the shards flat arrays, which are messages already; a CUDA
+  program puts NCCL calls between its kernels. It is a concrete program
+  on the route to messages between GPUs of different hosts (The order of
+  the next pieces, decided 2026-11-07).
+- *Communication overlapped with computation by tile* is where Merkurius
+  could do better than the libraries: sending a tile's results as soon as
+  they are stored rather than after the kernel, which Triton-distributed
+  and NVSHMEM's fused kernels do by hand. A GPU process runs in its kernel
+  and sends from there, so a tile iteration could store its output block
+  and send it to a mailbox on another GPU while other iterations compute.
+- *Tiles are never messages* (layer 3): between GPUs the unit is a stored
+  region of an array, so it needs a send of a view, a slice of an array,
+  without copying it out first. This is near the packed messages and
+  large sends already open (GPU processes that run loops, flat records;
+  Failure, step 12's moving of large sends).
+
 **Rejected.**
 - *A library function on `int32` words,* as the `int8x4` experiment was,
   or an `int32.dot4`: the words are not the program's meaning, the
@@ -10811,6 +10847,16 @@ https://docs.nvidia.com/cuda/tile-ir/sections/introduction.html):
 - How `fixed`'s length markers work with lane-wise operations: the
   markers the library declares, and whether `widen` changes the element
   type only.
+- Across GPUs: how a view of an array is sent without a copy, and whether
+  a send may start from inside a tile loop's iteration, before the loop
+  ends.
+- Who partitions an array across GPUs and nodes: the program, as now, or
+  the compiler from a declared distribution, as Legion's partitions,
+  Chapel's distributions and JAX's sharding do. A larger question than
+  tiles; the program first.
+- Collectives between processes, gather, all-reduce and reduce-scatter,
+  are written by hand today; fast ones on direct sends would be the next
+  library piece for tensor parallelism.
 
 **Steps.**
 1. `fixed(T, N)` with lane-wise operations, reductions and `dot`, on the
@@ -10823,3 +10869,9 @@ https://docs.nvidia.com/cuda/tile-ir/sections/introduction.html):
    splitting into gfx90a's MFMA, measured with a batched product against
    rocBLAS or hipBLASLt. This is for prompt processing and batched
    decoding, not batch-1 decode, which is bound by memory.
+4. Across GPUs: tensor-parallel decoding of the decode layer over the
+   GPUs of a node, its shards held by GPU processes and its partial
+   results gathered by messages, measured against llama.cpp's and vLLM's
+   tensor parallelism on the same GPUs (the gfx90a system); then sends
+   by tile from inside the products' loop; then across nodes, when the
+   user has several machines (The halo exchange).
