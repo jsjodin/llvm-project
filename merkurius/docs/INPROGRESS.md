@@ -10687,3 +10687,139 @@ optimization that needs an allocation still whole. First measure: count
 the allocations in each block of the benchmarks, to see what merging could
 save, before building it. If none of these is wanted soon, 1 is cleaner
 than keeping a stage that does nothing.
+
+## Fixed vectors and tiles
+
+Opened 2026-11-29, from the decode layer's products (design document,
+Measurements, "Decoding a large language model"). Two value types for small shapes that the
+hardware computes on directly: `fixed(T, N)`, a vector one lane holds, and
+`tile(T, Rows, Cols)`, a matrix a team holds. Each has a contraction:
+`dot` for `fixed`, the GPUs' dot instructions; `mma` for tiles, their
+matrix instructions.
+
+**What led here.**
+- The products' quantized weights are four signed bytes in an `int32`. A
+  dot of two words written with shifts gives LLVM's `v_dot4_i32_i8`, but
+  each word is rebuilt from its bytes first: 80 of the inner block's 177
+  instructions. Plain C with casts does the same.
+- An experiment, a library module `int8x4` whose `dot` called the builtin
+  in foreign C (`__builtin_amdgcn_sdot4`, under `__has_builtin`), removed
+  them: 96 instructions, the layer 1.5% faster (576 to 566 µs at context
+  512, 640 to 630 µs at 4096, on the gfx1030). It was discarded the same
+  day for the cleaner layers below, which should give the same.
+- The same dot written with clang's vector types, `<4 x i8>` loaded,
+  widened, multiplied and summed, gives a clean `v_dot4c_i32_i8` in a
+  loop, with no rebuilding (2026-11-29, gfx1030, `-O2`). So the
+  instruction falls out of ordinary vector code: only scalar shifts hide
+  it. A vector type needs no per-target C.
+- `int32` words that the program treats as four bytes are not the
+  program's meaning: a lane cannot be named, and any `int32` can be
+  passed by mistake.
+
+**Layer 1: `fixed(T, N)`, a vector one lane holds.** The type decided
+2026-11-12 for flat records (GPU processes that run loops, (s3)): its
+length a type-level marker, `n4`, `n8`, `n16`, which the library declares,
+so that the type checker keeps lengths apart and mmc still runs the
+programs.
+- Lane-wise operations, `+`, `*`, `max`, conversions such as `widen`, and
+  reductions, `sum`, `max`; `dot(A, B)` and `dot_add(A, B, Acc)` as
+  `sum(widen(A) * widen(B))`, plus `Acc`.
+- Code generation: `vector<NxT>` with `arith` and `vector.reduction`.
+  LLVM finds `v_dot4` (gfx90a, gfx1030), and on x86 may find VNNI
+  (`vpdpbssd` with AVX-VNNI-INT8).
+- `dot` on `fixed(int8, n4)` should give the instructions and time the
+  `int8x4` experiment gave, which the decode layer measures.
+
+**Layer 2: arrays of `fixed` stored inline.** Flat records' step 3, which
+waited for a program that needs it: the decode layer's weights as
+`array(fixed(int8, n4))`, or `n32` for a whole Q8_0 block, an element one
+dword load, or `dwordx4` for 16 bytes.
+
+**Layer 3: `tile(T, Rows, Cols)`, a matrix a team holds.**
+- *Not a nested `fixed`.* A `fixed` belongs to one lane, so its elements
+  and lane-wise operations are per-thread code. A matrix instruction's
+  operands are spread over a wave's lanes, in layouts each instruction
+  fixes: on gfx90a a 16×16 MFMA accumulator is 4 elements in each of 64
+  lanes, and A and B have other layouts; RDNA3's WMMA others again. As a
+  nested `fixed`, a per-lane value would become a wave's by how it is
+  used, and indexing an element a cross-lane shuffle, unseen.
+- *Abstract, with whole-tile operations only:* `load` and `store` through
+  a view of an array (start, shape and strides), `fill`, element-wise
+  operations and conversions, reductions, explicit `broadcast`, and
+  `mma(A, B, C)`, e.g. `tile(int8, n128, n64)` times
+  `tile(int8, n64, n128)` plus `tile(int32, n128, n128)`. No element
+  indexing, so that the compiler chooses each tile's layout by the
+  instruction that uses it, and shuffles only where two layouts meet.
+- *Semantics* a plain matrix value: on the host a row-major block, `mma`
+  three loops, which give the language's definition and the host's
+  implementation.
+- *Its shape is the program's,* not an instruction's. The compiler splits
+  a tile into the GPU's instructions: MFMA on gfx90a, WMMA on RDNA3, and
+  `v_dot4` or FMAs where there are no matrix units (gfx1030). A program
+  then carries over GPUs whose instructions' shapes differ.
+- *Its owner is the team* that runs an iteration of a tile loop: a loop
+  whose iterations each run on a whole team rather than a lane, one output
+  tile an iteration, as a tile block in Tile IR and a program in Triton.
+  A tile is a value of such an iteration, loaded, contracted along K and
+  stored; never a process's own value and never in a message.
+- *Lowering* through MLIR's `vector.contract`, which the `amdgpu` dialect
+  maps to `amdgpu.mfma` and `amdgpu.wmma`, as IREE does; on NVIDIA,
+  should it become a target, to Tile IR's `cuda_tile` dialect.
+
+**Compared with NVIDIA's CUDA Tile IR** (`cuda_tile`, an MLIR dialect,
+CUDA 13.1 and later; cuTile Python above it;
+https://docs.nvidia.com/cuda/tile-ir/sections/introduction.html):
+- *The same:* tiles are opaque, immutable values of fixed shapes, whose
+  layout over threads the compiler chooses; memory through views of
+  arrays; one tile block for each output tile. Mercury's values suit
+  this better than CUDA C++ does: a tile has no aliases.
+- *Taken from it:* the owner a block (a team here), not a warp; tiles
+  larger than an instruction, which the compiler splits; a tensor algebra
+  on tiles, not only `mma`; and the compiler's scheduling of tile loads
+  against computation, asynchronous copies and pipelining.
+- *Different by design:* a Tile IR kernel has no threads at all, while a
+  GPU process mixes per-lane loops, `fixed` vectors, messages and tile
+  loops in one kernel. `fixed` is the per-thread side Tile IR leaves out.
+  Tile IR is for NVIDIA only; AMD has nothing like it, the nearest being
+  Triton's AMD backend and MLIR's `vector`-to-`amdgpu` lowering.
+
+**Rejected.**
+- *A library function on `int32` words,* as the `int8x4` experiment was,
+  or an `int32.dot4`: the words are not the program's meaning, the
+  per-target C is avoidable, and `int32`'s interface is the reference
+  manual's.
+- *Bytes taken with a sign-extending `int8` conversion* instead of
+  shifts: LLVM canonicalizes both to the same IR, and rebuilds the words.
+- *Tiles owned by a wave, the shape of one instruction* (the first
+  sketch, 2026-11-29): it ties programs to one GPU's instructions, and
+  gfx90a, gfx1030 and RDNA3 all differ.
+- *Waiting for an LLVM fix* of AMDGPU's dot4 combine, which should use the
+  word itself when its bytes are taken in order. It is an upstream
+  candidate that would help C as much as Merkurius (a four-line C case
+  shows it), but neither layer depends on it.
+
+**Open.**
+- How a tile loop is written: a clause on `do` or a schedule, and what a
+  tile iteration may do besides tile operations (scalars of the team,
+  `fixed` values of its lanes).
+- How much of splitting tiles into instructions to take from MLIR's
+  vector lowering (`vector.contract` unrolling, `amdgpu.mfma`) and how
+  much to write: the instructions' shapes, layouts, the K loop and
+  pipelining are what Tile IR's compiler and Triton do.
+- Whether a tile may be loaded from an array of `fixed` rows, so that the
+  layers share storage.
+- How `fixed`'s length markers work with lane-wise operations: the
+  markers the library declares, and whether `widen` changes the element
+  type only.
+
+**Steps.**
+1. `fixed(T, N)` with lane-wise operations, reductions and `dot`, on the
+   host and in GPU processes. Tests by type, run at the host and on the
+   GPU. The decode layer with `dot` on `fixed(int8, n4)`, which should
+   match the `int8x4` experiment's instructions and time.
+2. Arrays of `fixed` inline (flat records' step 3), and the decode
+   layer's weights as such.
+3. Tiles: the type and its host semantics first; then the tile loop; then
+   splitting into gfx90a's MFMA, measured with a batched product against
+   rocBLAS or hipBLASLt. This is for prompt processing and batched
+   decoding, not batch-1 decode, which is bound by memory.
