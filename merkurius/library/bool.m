@@ -1,7 +1,7 @@
-% A declaration-only stub of the standard library module bool, for name
-% resolution until the library is written. The declarations are those of
-% the library reference manual (22.01), less those that need modules not
-% stubbed yet; see README.md.
+% The standard library module bool, with the declarations of the library
+% reference manual (22.01), less the enum instance, which needs the enum
+% module; all implemented in Merkurius. or_list and and_list stop at the
+% first element that decides.
 
 :- module bool.
 :- interface.
@@ -22,3 +22,54 @@
 :- func and_list(list(bool)) = bool.
 :- pred and_list(list(bool)::in, bool::out) is det.
 :- func pred_to_bool((pred)::((pred) is semidet)) = (bool::out) is det.
+
+:- implementation.
+
+not(no) = yes.
+not(yes) = no.
+
+not(no, yes).
+not(yes, no).
+
+or(yes, _) = yes.
+or(no, B) = B.
+
+or(yes, _, yes).
+or(no, B, B).
+
+xor(no, B) = B.
+xor(yes, B) = not(B).
+
+and(no, _) = no.
+and(yes, B) = B.
+
+and(no, _, no).
+and(yes, B, B).
+
+or_list(Bs) = R :-
+    or_list(Bs, R).
+
+or_list([], no).
+or_list([B | Bs], R) :-
+    (
+        B = yes,
+        R = yes
+    ;
+        B = no,
+        or_list(Bs, R)
+    ).
+
+and_list(Bs) = R :-
+    and_list(Bs, R).
+
+and_list([], yes).
+and_list([B | Bs], R) :-
+    (
+        B = no,
+        R = no
+    ;
+        B = yes,
+        and_list(Bs, R)
+    ).
+
+pred_to_bool(P) = ( if P then yes else no ).

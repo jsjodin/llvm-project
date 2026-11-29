@@ -26,7 +26,7 @@ an error, "null character in input", that drops the line up to it.
 `make_io_error` and `error_message` are those of an `io.error`, which is
 its message. `require.m` implements its errors with mmc's
 messages, but `report_lookup_error`, which is not implemented yet.
-`pair.m` and `maybe.m` implement all of theirs in Mercury. `list.m` implements all of its declarations in Mercury, every
+`pair.m`, `maybe.m` and `bool.m` implement all of theirs in Mercury, `bool.m` less the `enum` instance, as there is no `enum` module yet. `list.m` implements all of its declarations in Mercury, every
 mode, with mmc's behaviour where the manual leaves it open, as found by
 running mmc's programs (design document, Code generation, "Library").
 `solutions.m` implements all of its declarations: `unsorted_aggregate`,

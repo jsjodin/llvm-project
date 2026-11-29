@@ -9930,7 +9930,8 @@ above.
 
 ## Booleans: what is left
 
-*Noted 2026-11-28, not scheduled.* `bool` is the library's type
+*Noted 2026-11-28; the library's functions built 2026-11-29; arrays
+left.* `bool` is the library's type
 `:- type bool ---> no ; yes.` (library/bool.m), as in the manual, not a
 primitive type. Mercury's conditions are goals, not values, so a
 comparison makes no `bool`: in code generation it is an `i1` and a branch,
@@ -9940,14 +9941,14 @@ checked 2026-11-28:
 - **Values:** a type of constants only, so a value is a small integer in
   a word, `no` 0 and `yes` 1, with no cell (`!merk.term<"bool.bool">` in
   merk). `yes`, `no`, unification, comparison and `io.write` work.
-- **The library's functions are not implemented:** `not`, `or`, `and`,
-  `xor`, `or_list`, `and_list` and `pred_to_bool` are a NYI error, "code
-  generation for calls of bool.or/2", as `bool.m` is not compiled into
-  `libmerkstd` (MLIRGenBuiltins.cpp, `LibraryCallNotYet`, marked
-  temporary for chunk 1 step 6). To do: implement them in `bool.m` in
-  Mercury, add it to the library's list in `library/CMakeLists.txt`,
-  drop the temporary check, and test each function at -O0 and -O2.
-  Small, and its own commit.
+- **The library's functions, built 2026-11-29:** `not`, `or`, `and`,
+  `xor`, `or_list`, `and_list` and `pred_to_bool` in Mercury in
+  `bool.m`, compiled into `libmerkstd`; the temporary NYI check and
+  `bool` among MLIRGenTypeInfo's uncompiled modules are gone, so its
+  descriptor is the library's. CodeGen/bool-library.m tests each, as
+  functions, predicates and closures, at -O0 and -O2 with mmc's output;
+  omp-target-library.m calls two in a target region, on the GPU too. The
+  manual's `enum` instance is left out, as there is no `enum` module.
 - **Arrays:** `array(bool)`, like an array of any enum, has elements of 4
   bytes (`ArrayWidthOfKind` in runtime/array.h: `Enum` is
   `kArrayBytes4`), where `array(int8)` has 1. Four bytes is C's size of an
