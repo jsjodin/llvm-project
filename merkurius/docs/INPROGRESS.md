@@ -9468,7 +9468,9 @@ how far each sum is from HIP's. Run on the gfx1030 2026-11-28 (the design
 document's Measurements, Math on the GPU): libc is faster than ocml for
 `exp` (0.90x), `ln` (0.27x), `pow` (0.44x) and `tanh` (0.30x), slower for
 `sin` and `cos` (1.25x), the same for `sqrt`; the sums agree to 1e-14. So on
-this GPU option 1 would lose more than it gains. Still to run on a gfx90a,
+this GPU option 1 would lose more than it gains. In single precision
+(2026-11-29) libc's `logf` and `tanhf` compute in double, 7.8 and 18 times
+HIP's on the gfx1030; the other five are within 30% of ocml. Still to run on a gfx90a,
 whose double precision is at full rate; and Flang's `pow` (0.20x), not
 explained yet.
 
@@ -9489,7 +9491,8 @@ explained yet.
 *Proposed 2026-11-28; steps 1 to 3 built 2026-11-28 and 2026-11-29, with
 the templates and random programs over the 16-bit types, and atomic
 updates of their array elements (2026-11-29). Left: the float32 math
-benchmark's run and a hex float conversion (to decide).*
+benchmark's run, done 2026-11-29, and a hex float conversion (to
+decide).*
 `float64`, `float32`,
 `float16` and `bfloat16`, beside `float`, which is the only floating
 point type now (`f64`); `float128` and 8-bit floats deferred (below).
@@ -9639,7 +9642,10 @@ or a NaN has none, as it has no literal.
      utils/conformance/oracle.py now builds with cc, since `float32` is
      C's `float`.
    - benchmarks/math/math_loop32.* and `MATH_PRECISION=32` in
-     compare-math.sh: built, not yet measured.
+     compare-math.sh: measured on the gfx1030 2026-11-29 (the design
+     document's Measurements, Math on the GPU): libc's `logf` and `tanhf`
+     compute in double and are 7.8 and 18 times HIP's; the rest within
+     30%, `pow` faster. A decision for Math on the GPU's options.
    - **Templated tests, begun 2026-11-28.** So that every path a `float`
      takes is tested for `float32` too, and later for the 16-bit types,
      the tests where a float goes through arrays, records, messages,
