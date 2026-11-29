@@ -3216,6 +3216,8 @@ the process asks the host to launch. The first version has neither.
      the GPU; and a fixed size as a library type, `fixed(T, n8)`, whose
      size is an ordinary type the library declares, so that the type
      checker keeps sizes apart and mmc still runs the programs.
+     The fixed size is superseded by `tensor(T, [Shape])` (2026-11-29;
+     Tensors and tiles), whose elements are scalars.
 
      **Were open, before step 2:**
      - **How the host holds an array of flat records.** (a) Inline on the
@@ -4773,7 +4775,8 @@ stencils), and a step moves nothing but cells.
   ```
   The dead tile stands in for a missing neighbour, so the step never
   branches on one. How a fixed size is written is open (Features to build,
-  flat records); `fixed(int32, n8)`, as the user decided 2026-11-12.
+  flat records); `fixed(int32, n8)`, as the user decided 2026-11-12
+  (since 2026-11-29 `tensor(int32, [8])`; Tensors and tiles).
 
   *As built, separate arrays* (the user, 2026-11-12, deferring flat
   records' 2b and 3): one array for each field, `Capacity` long, and the
@@ -10688,14 +10691,17 @@ the allocations in each block of the benchmarks, to see what merging could
 save, before building it. If none of these is wanted soon, 1 is cleaner
 than keeping a stage that does nothing.
 
-## Fixed vectors and tiles
+## Tensors and tiles
 
 Opened 2026-11-29, from the decode layer's products (design document,
-Measurements, "Decoding a large language model"). Two value types for
-small shapes that the hardware computes on directly: `fixed(T, N)`, a
-vector one lane holds, and `tile(T, Rows, Cols)`, a matrix a team holds.
-Each has a contraction: `dot` for `fixed`, the GPUs' dot instructions;
-`mma` for tiles, their matrix instructions.
+Measurements, "Decoding a large language model"); revised the same day
+from `fixed` vectors and user-level tiles to one type, `tensor`. A
+`tensor(T, [Shape])` is a value of statically many scalars, n-dimensional,
+which the hardware computes on directly; a `tile` is the compiler's piece
+of a tensor operation, the shape of one instruction, held in a wave's
+registers in that instruction's layout. Programs write tensors; the
+compiler splits their operations into tiles and the tiles into MFMA,
+WMMA, `v_dot4` or FMAs.
 
 **What led here.**
 - The products' quantized weights are four signed bytes in an `int32`. A
@@ -10706,99 +10712,155 @@ Each has a contraction: `dot` for `fixed`, the GPUs' dot instructions;
   in foreign C (`__builtin_amdgcn_sdot4`, under `__has_builtin`), removed
   them: 96 instructions, the layer 1.5% faster (576 to 566 µs at context
   512, 640 to 630 µs at 4096, on the gfx1030). It was discarded the same
-  day for the cleaner layers below, which should give the same.
+  day for the design below, which should give the same.
 - The same dot written with clang's vector types, `<4 x i8>` loaded,
   widened, multiplied and summed, gives a clean `v_dot4c_i32_i8` in a
   loop, with no rebuilding (2026-11-29, gfx1030, `-O2`). So the
   instruction falls out of ordinary vector code: only scalar shifts hide
-  it. A vector type needs no per-target C.
+  it, and a tensor type needs no per-target C.
 - `int32` words that the program treats as four bytes are not the
   program's meaning: a lane cannot be named, and any `int32` can be
   passed by mistake.
 
-**Layer 1: `fixed(T, N)`, a vector one lane holds.** The type decided
-2026-11-12 for flat records (GPU processes that run loops, (s3)): its
-length a type-level marker, `n4`, `n8`, `n16`, which the library declares,
-so that the type checker keeps lengths apart and mmc still runs the
-programs.
-- Lane-wise operations, `+`, `*`, `max`, conversions such as `widen`, and
-  reductions, `sum`, `max`; `dot(A, B)` and `dot_add(A, B, Acc)` as
-  `sum(widen(A) * widen(B))`, plus `Acc`.
-- Code generation: `vector<NxT>` with `arith` and `vector.reduction`.
-  LLVM finds `v_dot4` (gfx90a, gfx1030), and on x86 may find VNNI
-  (`vpdpbssd` with AVX-VNNI-INT8).
-- `dot` on `fixed(int8, n4)` should give the instructions and time the
-  `int8x4` experiment gave, which the decode layer measures.
+**The type.** `tensor(T, [D1, ..., Dn])`:
+- *Statically many scalars:* `tensor(float32, [2, 3, 4, 5])` holds 120
+  `float32`s. `T` is a scalar, `int8` to `int64`, `uint8` to `uint64`,
+  `float16`, `bfloat16`, `float32`, `float64`, and `bool` for masks, as
+  MLIR's vector elements are; dimensions replace nesting, so there are no
+  tensors of tensors or of records.
+- *A value,* not a reference: no header and no allocation, in registers
+  when it fits, stored inline in records, in arrays and in messages as its
+  bytes. An update makes a new value, which the compiler keeps in the same
+  registers. `array(T)` differs on each of these: its length is a run-time
+  value in its header, and it is a reference to a heap object, updated in
+  place when unique.
+- *The shape is part of the type:* a `[2, 3, 4, 5]` and a `[6, 20]` are
+  different types, and an explicit reshape converts between them, free in
+  registers (`vector.shape_cast`).
+- *Layout* row-major, the last dimension fastest: stored, `V[i, j, k, l]`
+  is at ((i·3 + j)·4 + k)·5 + l.
+- *Operations:* indexing with one index a dimension, and with fewer, a
+  smaller tensor (`V[i]` is a `tensor(float32, [3, 4, 5])`); element-wise
+  arithmetic, comparisons and conversions (`widen`); reductions along
+  chosen dimensions (`vector.multi_reduction`); transposes and explicit
+  broadcasts; and contractions along chosen dimensions
+  (`vector.contract`), of which `dot` and matrix products are cases:
+  `dot(A, B)` of two `tensor(int8, [4])` is the sum of their widened
+  products, an `int32`.
+- *Records hold tensors,* and a record of tensors stands for a tensor of
+  records, as structure of arrays, the layout GPUs want. A Q8_0 block is
+  `q8_0(scale :: float16, values :: tensor(int8, [32]))`, flat, so
+  `array(q8_0)` stores the blocks inline, 34 bytes each, GGUF's layout.
+- *Arrays of tensors* hold them inline, as arrays of flat records do:
+  `array(tensor(int8, [4]))` is the decode layer's weight words, an
+  element one dword load.
+- *Code generation:* MLIR's `vector` dialect, with `arith`; LLVM finds
+  `v_dot4` (gfx90a, gfx1030), and on x86 may find VNNI (`vpdpbssd` with
+  AVX-VNNI-INT8).
 
-**Layer 2: arrays of `fixed` stored inline.** Flat records' step 3, which
-waited for a program that needs it: the decode layer's weights as
-`array(fixed(int8, n4))`, or `n32` for a whole Q8_0 block, an element one
-dword load, or `dwordx4` for 16 bytes.
+**Who holds a tensor: the context, not the use.**
+- *In ordinary code and in loops of a lane an iteration,* a tensor is
+  the lane's: small, in its registers, with elements indexed by a
+  variable cheaply. A `tensor(int8, [4])` is one register and a
+  `tensor(float32, [4, 4])` sixteen; `[2, 3, 4, 5]` of `float`, 64-bit,
+  would be 240, more than a lane may have, and the compiler warns of a
+  lane's tensor too large for its registers rather than spilling it
+  silently.
+- *In a loop of a team an iteration* (a tile loop), every tensor is the
+  team's, spread over its lanes, as every tensor of a Triton program and
+  every tile of a Tile IR block is. Such an iteration has no code of a
+  lane: it is tensor operations, loads and stores. An element is not
+  indexed by a variable there (Triton and Tile IR do not allow it), since
+  it would be a shuffle across lanes or a trip through local memory.
+- *Between the two* a tensor moves explicitly, stored to a view of an
+  array and loaded back, which is where its layout changes.
+- So what a tensor costs follows from the kind of loop it is in, which
+  the source says, never from how it is used. A design whose tensors
+  changed holder by their use, a lane's value becoming a wave's and an
+  element access a hidden shuffle, was rejected for that.
 
-**Layer 3: `tile(T, Rows, Cols)`, a matrix a team holds.**
-- *Not a nested `fixed`.* A `fixed` belongs to one lane, so its elements
-  and lane-wise operations are per-thread code. A matrix instruction's
-  operands are spread over a wave's lanes, in layouts each instruction
-  fixes: on gfx90a a 16×16 MFMA accumulator is 4 elements in each of 64
-  lanes, and A and B have other layouts; RDNA3's WMMA others again. As a
-  nested `fixed`, a per-lane value would become a wave's by how it is
-  used, and indexing an element a cross-lane shuffle, unseen.
-- *Abstract, with whole-tile operations only:* `load` and `store` through
-  a view of an array (start, shape and strides), `fill`, element-wise
-  operations and conversions, reductions, explicit `broadcast`, and
-  `mma(A, B, C)`, e.g. `tile(int8, n128, n64)` times
-  `tile(int8, n64, n128)` plus `tile(int32, n128, n128)`. No element
-  indexing, so that the compiler chooses each tile's layout by the
-  instruction that uses it, and shuffles only where two layouts meet.
-- *Semantics* a plain matrix value: on the host a row-major block, `mma`
-  three loops, which give the language's definition and the host's
-  implementation.
-- *Its shape is the program's,* not an instruction's. The compiler splits
-  a tile into the GPU's instructions: MFMA on gfx90a, WMMA on RDNA3, and
-  `v_dot4` or FMAs where there are no matrix units (gfx1030). A program
-  then carries over GPUs whose instructions' shapes differ.
-- *Its owner is the team* that runs an iteration of a tile loop: a loop
-  whose iterations each run on a whole team rather than a lane, one output
-  tile an iteration, as a tile block in Tile IR and a program in Triton.
-  A tile is a value of such an iteration, loaded, contracted along K and
-  stored; never a process's own value and never in a message.
-- *Lowering* through MLIR's `vector.contract`, which the `amdgpu` dialect
-  maps to `amdgpu.mfma` and `amdgpu.wmma`, as IREE does; on NVIDIA,
-  should it become a target, to Tile IR's `cuda_tile` dialect.
+**How a tensor operation becomes tiles.** A contraction of
+`tensor(int8, [128, 64])` by `tensor(int8, [64, 128])` into
+`tensor(int32, [128, 128])` in a tile loop:
+1. *Split into the instruction's shape* (MLIR's unrolling to a native
+   shape): gfx90a's int8 MFMA with a 32×32 result (`v_mfma_i32_32x32x8i8`)
+   makes the result 4×4 tiles and K's 64 eight steps of 8.
+2. *Distribute the tiles over the team:* with 4 waves, a 64×64 quadrant,
+   2×2 accumulator tiles, each, the pieces of A and B each needs loaded or
+   shared through local memory.
+3. *Lay out each tile over its wave's lanes* as the instruction requires
+   (MLIR's vector distribution; IREE's MMA layouts).
+4. *Emit* `amdgpu.mfma`, then `rocdl`. On the gfx1030, which has no matrix
+   units, the same steps end in `v_dot4` or FMAs over smaller tiles; on
+   RDNA3 in WMMA.
+
+A program's shapes then carry over GPUs whose instructions differ. `tile`
+is the compiler's, the instruction-sized piece with its layout; it may be
+offered to experts as a low-level type, as CuTe's and Mojo's layouts are,
+but programs need not see it.
+
+**Why the name `tensor`** (2026-11-29). The mathematical word for an
+n-dimensional array of numbers, and Triton's for exactly this: statically
+shaped values a program instance holds. Its shape in the type says it is
+static wherever it is written; data sized at run time are arrays, seen
+n-dimensionally through views. That MLIR's `tensor` is another thing
+(Merkurius' tensors lower to MLIR's `vector`) only compiler developers
+see, as with Triton's. Rejected:
+- `fixed`, the 2026-11-12 name (flat records): not a standard name for
+  this, and it suggests fixed-point numbers, as in Ada and COBOL.
+- `vector`, MLIR's name, from vector registers and vector processors: it
+  reads as one value a dimension, odd for n dimensions.
+- `matrix` for the team's tiles and small per-lane 2-D values: the 4×4
+  matrices people know are a thread's values with elements indexed, and
+  `tensor` covers them with no second type.
+- `grid`: GPUs' launch grids, and Merkurius' own stencil grids (Life,
+  shallow water, the halo exchange), of which a tensor may be a part.
+- `block`: Q8_0 blocks and blocks of arrays already.
+- A tensor of non-scalars, the storage role `fixed(T, n8)` had for short
+  inline sequences of records: no program has needed it; arrays of flat
+  records and records with named fields cover what has.
 
 **Compared with NVIDIA's CUDA Tile IR** (`cuda_tile`, an MLIR dialect,
 CUDA 13.1 and later; cuTile Python above it;
 https://docs.nvidia.com/cuda/tile-ir/sections/introduction.html):
-- *The same:* tiles are opaque, immutable values of fixed shapes, whose
-  layout over threads the compiler chooses; memory through views of
-  arrays; one tile block for each output tile. Mercury's values suit
-  this better than CUDA C++ does: a tile has no aliases.
-- *Taken from it:* the owner a block (a team here), not a warp; tiles
-  larger than an instruction, which the compiler splits; a tensor algebra
-  on tiles, not only `mma`; and the compiler's scheduling of tile loads
+- *The same:* opaque, immutable values of static shapes, whose layout
+  over threads the compiler chooses; memory through views of arrays; one
+  tile block for each output tile, a tile loop's iteration here.
+  Mercury's values suit this better than CUDA C++ does: a tensor has no
+  aliases.
+- *Taken from it:* the holder a block (a team here), not a warp; shapes
+  larger than an instruction, which the compiler splits; an algebra on
+  them, not only matrix products; and the compiler's scheduling of loads
   against computation, asynchronous copies and pipelining.
 - *Different by design:* a Tile IR kernel has no threads at all, while a
-  GPU process mixes per-lane loops, `fixed` vectors, messages and tile
-  loops in one kernel. `fixed` is the per-thread side Tile IR leaves out.
-  Tile IR is for NVIDIA only; AMD has nothing like it, the nearest being
-  Triton's AMD backend and MLIR's `vector`-to-`amdgpu` lowering.
+  GPU process mixes loops of a lane an iteration, lanes' tensors,
+  messages and tile loops in one kernel. Tile IR is for NVIDIA only; AMD
+  has nothing like it, the nearest being Triton's AMD backend and MLIR's
+  `vector`-to-`amdgpu` lowering.
 
-**Across GPUs and nodes** (added 2026-11-29). Tile IR stops at one GPU:
-a tile lives in one tile block, and the IR has no other GPUs or nodes,
-which NVIDIA's programs reach through libraries between kernels (NCCL,
-NVSHMEM). The idea behind tiles, a value with an owner, a shape and an
-explicit operation that moves it, holds at every level of Merkurius:
+**Compared with Modular's Mojo:** lower, at the level of threads, as CUDA
+and HIP are: thread and block indices, shared memory, barriers, warp
+operations, `SIMD[dtype, width]` for a thread's vectors and
+`LayoutTensor`, a layout algebra like CuTe's, for tiles over threads. Its
+compile-time parameters let SIMD types, layouts and tiles be library
+code: the argument for type-level numbers (Open).
 
-| Level | Owner | Value | Movement |
+**Across GPUs and nodes.** Tile IR stops at one GPU: a tile lives in one
+tile block, and the IR has no other GPUs or nodes, which NVIDIA's
+programs reach through libraries between kernels (NCCL, NVSHMEM). A value
+with a holder, a shape and an explicit operation that moves it holds at
+every level of Merkurius:
+
+| Level | Holder | Value | Movement |
 |---|---|---|---|
-| lane | a thread | `fixed(T, N)` | registers |
-| team | an iteration of a tile loop | `tile(T, R, C)` | `load` and `store` through array views |
+| lane | a thread | a lane's tensor | registers |
+| team | an iteration of a tile loop | a team's tensor, as tiles | `load` and `store` through views of arrays |
 | GPU | a GPU process | a block of an array | a message to a process on the node (Direct sends between the GPUs of a node, built) |
 | node | a process on another host | the same block | a message over the network (the GPU-to-GPU goal) |
 
 - *Distribution is tiling a level up:* an array partitioned into blocks,
-  each owned by a process on some GPU of some node, and a tile loop works
-  inside the block its process owns.
+  each held by a process on some GPU of some node, and a tile loop works
+  inside the block its process holds.
 - *Tensor-parallel decoding* is the program for it: each weight matrix
   split by rows across GPUs, each GPU process holding its shard, the
   activation broadcast to them, each computing its rows, and the partial
@@ -10808,16 +10870,16 @@ explicit operation that moves it, holds at every level of Merkurius:
   on the route to messages between GPUs of different hosts (The order of
   the next pieces, decided 2026-11-07).
 - *Communication overlapped with computation by tile* is where Merkurius
-  could do better than the libraries: sending a tile's results as soon as
-  they are stored rather than after the kernel, which Triton-distributed
-  and NVSHMEM's fused kernels do by hand. A GPU process runs in its kernel
-  and sends from there, so a tile iteration could store its output block
-  and send it to a mailbox on another GPU while other iterations compute.
-- *Tiles are never messages* (layer 3): between GPUs the unit is a stored
-  region of an array, so it needs a send of a view, a slice of an array,
-  without copying it out first. This is near the packed messages and
-  large sends already open (GPU processes that run loops, flat records;
-  Failure, step 12's moving of large sends).
+  could do better than the libraries: sending a tile loop's results as
+  soon as they are stored rather than after the kernel, which
+  Triton-distributed and NVSHMEM's fused kernels do by hand. A GPU process
+  runs in its kernel and sends from there, so an iteration could store
+  its output block and send it to a mailbox on another GPU while other
+  iterations compute.
+- *A team's tensors are never messages:* between GPUs the unit is a
+  stored region of an array, so it needs a send of a view without copying
+  it out first (Open). A lane's tensor, a value, is a message as its
+  bytes.
 
 **Rejected.**
 - *A library function on `int32` words,* as the `int8x4` experiment was,
@@ -10826,27 +10888,42 @@ explicit operation that moves it, holds at every level of Merkurius:
   manual's.
 - *Bytes taken with a sign-extending `int8` conversion* instead of
   shifts: LLVM canonicalizes both to the same IR, and rebuilds the words.
-- *Tiles owned by a wave, the shape of one instruction* (the first
-  sketch, 2026-11-29): it ties programs to one GPU's instructions, and
-  gfx90a, gfx1030 and RDNA3 all differ.
+- *A per-lane vector type and a separate user-level tile type,* `fixed`
+  and `tile(T, Rows, Cols)` held by a team (the first version of this
+  section, 2026-11-29): two types for one idea at two sizes, where the
+  holder follows from the loop anyway.
+- *Tiles held by a wave, the shape of one instruction* (the first
+  sketch): it ties programs to one GPU's instructions, and gfx90a, gfx1030
+  and RDNA3 all differ.
 - *Waiting for an LLVM fix* of AMDGPU's dot4 combine, which should use the
   word itself when its bytes are taken in order. It is an upstream
   candidate that would help C as much as Merkurius (a four-line C case
-  shows it), but neither layer depends on it.
+  shows it), but nothing here depends on it.
 
 **Open.**
-- How a tile loop is written: a clause on `do` or a schedule, and what a
-  tile iteration may do besides tile operations (scalars of the team,
-  `fixed` values of its lanes).
-- How much of splitting tiles into instructions to take from MLIR's
-  vector lowering (`vector.contract` unrolling, `amdgpu.mfma`) and how
-  much to write: the instructions' shapes, layouts, the K loop and
+- *Type-level numbers.* The 2026-11-12 design wrote lengths as markers the
+  library declares, `n4`, `n16`, so that mmc still ran the programs.
+  Shapes like `[128, 64]` want integer literals in types, and simple
+  arithmetic on them for reshapes and contractions' result shapes, which
+  is what lets Mojo's SIMD types and layouts be library code. A change to
+  Mercury's type system, and programs that use it no longer compile with
+  mmc; there are no users yet.
+- *What is built in and what is library,* the level of the language: built
+  in where the compiler must own a representation or prove something
+  about it (tensors, their holders and layouts, views and their
+  uniqueness, loop schedules, processes and mailboxes); library where it
+  is composition (`dot`, quantization formats, collectives,
+  partitioning); and what the GPU's runtime must give (peer-mapped
+  memory, counted shared arrays, sends from kernels, asynchronous copies
+  later).
+- How a tile loop is written: a clause on `do` or a schedule, and what an
+  iteration may do besides tensor operations (scalars of the team).
+- How much of splitting into tiles to take from MLIR's vector lowering
+  (`vector.contract` unrolling, vector distribution, `amdgpu.mfma`) and
+  how much to write: the instructions' shapes, layouts, the K loop and
   pipelining are what Tile IR's compiler and Triton do.
-- Whether a tile may be loaded from an array of `fixed` rows, so that the
-  layers share storage.
-- How `fixed`'s length markers work with lane-wise operations: the
-  markers the library declares, and whether `widen` changes the element
-  type only.
+- Whether a team's tensor may be loaded from an array of lanes' tensors,
+  so that both share storage.
 - Across GPUs: how a view of an array is sent without a copy, and whether
   a send may start from inside a tile loop's iteration, before the loop
   ends. Thoughts so far (2026-11-29):
@@ -10864,9 +10941,9 @@ explicit operation that moves it, holds at every level of Merkurius:
   - *Cheap to use:* on a GPU a view is the same for every lane of a wave,
     so its fields are scalar registers, and an address is a scalar base
     and offset plus each lane's index, as cheap as AMD's addressing gets
-    and what 32-bit indices want. A shape from the type, as a tile's
-    markers give, leaves only the offset and the stride to run time, as
-    Tile IR's tensor and partition views do.
+    and what 32-bit indices want. A shape from the type, as a tensor's
+    gives, leaves only the offset and the stride to run time, as Tile
+    IR's tensor and partition views do.
   - *Cheap to send:* a handle to the array and the integers, tens of
     bytes. Within a GPU, or between the GPUs of a node with peer-mapped
     memory, the receiver reads the region in place, with no copy. Across
@@ -10881,27 +10958,29 @@ explicit operation that moves it, holds at every level of Merkurius:
     the array again. An array no longer written may be shared by any
     number of read-only views.
   - *Lifetime:* a view keeps its array alive. Shared arrays are counted
-    already (GPU processes without `omp target`, shared arrays), so a view
-    sent elsewhere holds a count, and the array goes with its last view.
+    already (GPU processes without `omp target`, shared arrays), so a
+    view sent elsewhere holds a count, and the array goes with its last
+    view.
 - Who partitions an array across GPUs and nodes: the program, as now, or
   the compiler from a declared distribution, as Legion's partitions,
   Chapel's distributions and JAX's sharding do. A larger question than
-  tiles; the program first.
+  tensors; the program first.
 - Collectives between processes, gather, all-reduce and reduce-scatter,
   are written by hand today; fast ones on direct sends would be the next
   library piece for tensor parallelism.
 
 **Steps.**
-1. `fixed(T, N)` with lane-wise operations, reductions and `dot`, on the
-   host and in GPU processes. Tests by type, run at the host and on the
-   GPU. The decode layer with `dot` on `fixed(int8, n4)`, which should
-   match the `int8x4` experiment's instructions and time.
-2. Arrays of `fixed` inline (flat records' step 3), and the decode
-   layer's weights as such.
-3. Tiles: the type and its host semantics first; then the tile loop; then
-   splitting into gfx90a's MFMA, measured with a batched product against
-   rocBLAS or hipBLASLt. This is for prompt processing and batched
-   decoding, not batch-1 decode, which is bound by memory.
+1. Lanes' tensors: the type with element-wise operations, reductions,
+   contractions and `dot`, on the host and in GPU processes. Tests by
+   type, run at the host and on the GPU. The decode layer with `dot` on
+   `tensor(int8, [4])`, which should match the `int8x4` experiment's
+   instructions and time.
+2. Tensors inline in records and arrays (flat records' step 3), and the
+   decode layer's weights as `array(q8_0)`.
+3. Teams' tensors: the tile loop, with the host's semantics first; then
+   splitting contractions into gfx90a's MFMA, measured with a batched
+   product against rocBLAS or hipBLASLt. This is for prompt processing
+   and batched decoding, not batch-1 decode, which is bound by memory.
 4. Across GPUs: tensor-parallel decoding of the decode layer over the
    GPUs of a node, its shards held by GPU processes and its partial
    results gathered by messages, measured against llama.cpp's and vLLM's
