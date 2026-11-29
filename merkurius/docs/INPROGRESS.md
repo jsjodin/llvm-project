@@ -10849,7 +10849,40 @@ explicit operation that moves it, holds at every level of Merkurius:
   type only.
 - Across GPUs: how a view of an array is sent without a copy, and whether
   a send may start from inside a tile loop's iteration, before the loop
-  ends.
+  ends. Thoughts so far (2026-11-29):
+  - *Planned before:* multi-dimensional arrays and views as strided
+    descriptors following MLIR's `memref`, and shared arrays with views
+    (GPU processes without `omp target`, the list of what is left). A
+    view here is such a descriptor.
+  - *What a view holds:* the array and a few integers. A 1-D slice is an
+    offset and a length, two words more than a pointer, since the array
+    carries its own length. A 2-D block is an offset, its rows and
+    columns, and the row stride, the whole array's row length, which is
+    all of the whole array's dimensions a view needs: its total size only
+    checks, when the view is made, that the view fits, and accesses
+    through the view are checked against the view's own shape.
+  - *Cheap to use:* on a GPU a view is the same for every lane of a wave,
+    so its fields are scalar registers, and an address is a scalar base
+    and offset plus each lane's index, as cheap as AMD's addressing gets
+    and what 32-bit indices want. A shape from the type, as a tile's
+    markers give, leaves only the offset and the stride to run time, as
+    Tile IR's tensor and partition views do.
+  - *Cheap to send:* a handle to the array and the integers, tens of
+    bytes. Within a GPU, or between the GPUs of a node with peer-mapped
+    memory, the receiver reads the region in place, with no copy. Across
+    nodes the region is copied: one RDMA from the region when it is
+    contiguous, with no packing; a strided transfer or a gather when it
+    is not.
+  - *The cost is in the semantics, not the words.* Arrays are updated in
+    place, so a sender that keeps writing a region it sent breaks the
+    receiver's value. With uniqueness, a unique array splits into
+    disjoint unique views, as Rust's `split_at_mut`; sending a unique
+    view gives up its region, which comes back with a reply and joins
+    the array again. An array no longer written may be shared by any
+    number of read-only views.
+  - *Lifetime:* a view keeps its array alive. Shared arrays are counted
+    already (GPU processes without `omp target`, shared arrays), so a view
+    sent elsewhere holds a count, and the array goes with its last view.
 - Who partitions an array across GPUs and nodes: the program, as now, or
   the compiler from a declared distribution, as Legion's partitions,
   Chapel's distributions and JAX's sharding do. A larger question than
