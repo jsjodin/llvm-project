@@ -21,10 +21,12 @@
 #include "process.h"
 #include "walk.h"
 
+#include <atomic>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <unistd.h>
 
 extern "C" int omp_get_level(void) __attribute__((weak));
 
@@ -503,6 +505,15 @@ const char *merkurius::runtime::UncaughtExceptionHeader() {
 }
 
 extern "C" [[noreturn]] void merk_uncaught_exception(const char *exception) {
+  // The threads of a parallel region may all fail at once, as each
+  // computes a parallel do's bounds: the first reports and ends the
+  // program, and the others wait for it to end.
+  static std::atomic<bool> ending{false};
+  if (merkurius::runtime::FailureEndsProgram() && ending.exchange(true)) {
+    for (;;) {
+      pause();
+    }
+  }
   std::fflush(stdout);
   std::fprintf(stderr, "%s\n%s\n",
       merkurius::runtime::UncaughtExceptionHeader(), exception);

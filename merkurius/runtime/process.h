@@ -264,6 +264,8 @@ std::int64_t HeldMessages();
 // thread that runs no process, in `main`, or in a target or parallel region,
 // which cannot be abandoned on their own.
 void EndAfterFailure(const char *reason);
+// Whether a failure here ends the program, as EndAfterFailure finds it.
+bool FailureEndsProgram();
 
 // The first line of an uncaught exception's report: mmc's programs' with
 // -fmercury-messages, which defines merk_mercury_messages, and else
