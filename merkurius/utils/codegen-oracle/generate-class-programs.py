@@ -16,8 +16,9 @@ predicates give values of types they choose, with a constraint or without, for
 callers to pass on, build lists of, compare and print.
 
 With --float32 the types also include float32 and a notag on one
-(docs/INPROGRESS.md, Sized floating point types), which compare-runs.py
-has mmc run with the stand-ins of utils/conformance/emulation.
+(docs/INPROGRESS.md, Sized floating point types), and with --float16
+float16 and bfloat16 and a notag on each, which compare-runs.py has mmc
+run with the stand-ins of utils/conformance/emulation.
 
 Nothing here can be chosen by mmc and merkc differently: values are printed
 with io.write, and the programs avoid what merkc does not compile yet (the
@@ -76,6 +77,33 @@ FLOAT32_BASES = [
     ("n32", ["n32(1.5f32)"], "n32_int(V)", "n32_add(V, Delta)"),
 ]
 
+# With --float16: the same for float16 and bfloat16.
+FLOAT16_TYPES = """\
+:- import_module bfloat16, float16.
+:- type n16 ---> n16(float16).
+:- type nb16 ---> nb16(bfloat16).
+"""
+
+FLOAT16_HELPERS = """
+:- func n16_int(n16) = int.
+n16_int(n16(F)) = truncate_to_int(F).
+:- func n16_add(n16, int) = n16.
+n16_add(n16(F), D) = n16(F + float16.cast_from_int(D)).
+:- func nb16_int(nb16) = int.
+nb16_int(nb16(F)) = truncate_to_int(F).
+:- func nb16_add(nb16, int) = nb16.
+nb16_add(nb16(F), D) = nb16(F + bfloat16.cast_from_int(D)).
+"""
+
+FLOAT16_BASES = [
+    ("float16", ["0.5f16", "2.25f16"], "truncate_to_int(V)",
+        "V + float16.cast_from_int(Delta)"),
+    ("n16", ["n16(1.5f16)"], "n16_int(V)", "n16_add(V, Delta)"),
+    ("bfloat16", ["0.5bf16", "2.25bf16"], "truncate_to_int(V)",
+        "V + bfloat16.cast_from_int(Delta)"),
+    ("nb16", ["nb16(1.5bf16)"], "nb16_int(V)", "nb16_add(V, Delta)"),
+]
+
 HELPERS = """
 :- func e_int(e) = int.
 e_int(ea) = 1.
@@ -99,15 +127,18 @@ t_add(t4(E, L), D) = t4(E, [D | L]).
 
 
 class Generator:
-    def __init__(self, rng, name, float32=False):
+    def __init__(self, rng, name, float32=False, float16=False):
         self.rng = rng
-        # Without --float32 the bases, and so a seed's program, are as they
-        # were before it.
-        self.bases = BASES + (FLOAT32_BASES if float32 else [])
+        # Without --float32 and --float16 the bases, and so a seed's
+        # program, are as they were before them.
+        self.bases = (BASES + (FLOAT32_BASES if float32 else []) +
+                      (FLOAT16_BASES if float16 else []))
         self.name = name
         self.out = [PRELUDE.format(name=name) +
-                    (FLOAT32_TYPES if float32 else ""),
-                    HELPERS + (FLOAT32_HELPERS if float32 else "")]
+                    (FLOAT32_TYPES if float32 else "") +
+                    (FLOAT16_TYPES if float16 else ""),
+                    HELPERS + (FLOAT32_HELPERS if float32 else "") +
+                    (FLOAT16_HELPERS if float16 else "")]
 
     def emit(self, text):
         self.out.append(text)
@@ -295,13 +326,15 @@ def main():
     parser.add_argument("--count", type=int, default=10)
     parser.add_argument("--float32", action="store_true",
                         help="also use float32 and a notag on one")
+    parser.add_argument("--float16", action="store_true",
+                        help="also use float16, bfloat16 and a notag on each")
     parser.add_argument("dir")
     args = parser.parse_args()
     os.makedirs(args.dir, exist_ok=True)
     for i in range(args.count):
         name = f"classes_{args.seed}_{i}"
         rng = random.Random(f"{args.seed}/{i}")
-        text = Generator(rng, name, args.float32).generate()
+        text = Generator(rng, name, args.float32, args.float16).generate()
         with open(os.path.join(args.dir, name + ".m"), "w") as out:
             out.write(text)
 

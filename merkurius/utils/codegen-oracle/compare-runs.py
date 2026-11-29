@@ -9,10 +9,11 @@ cannot compile is reported as "mmc stops", which is the generator's fault;
 one that merkc cannot compile, with merkc's first error, which is merkc's
 or a construct it has not implemented. Exits with 1 if any differ.
 
-A program that imports float32, which mmc has not got, is compiled by mmc
-with the stand-ins of utils/conformance/emulation, which compute in C's
-float, through instantiate.py's rewriting of its literals, and what mmc's
-program prints is rewritten as merkc's programs print a float32
+A program that imports a sized float, float32, float16 or bfloat16, which
+mmc has not got, is compiled by mmc with the stand-ins of
+utils/conformance/emulation, which compute in C's float or round to 16
+bits, through instantiate.py's rewriting of its literals, and what mmc's
+program prints is rewritten as merkc's programs print the type
 (docs/INPROGRESS.md, Sized floating point types).
 
 Usage: compare-runs.py --merkc MERKC --mmc MMC [--levels 0 2]
@@ -62,10 +63,12 @@ def compare(path, args):
         # mmc wants the file named after the module, in its own directory.
         with open(path, encoding="utf-8") as f:
             text = f.read()
-        float32 = re.search(r"^:- import_module .*\bfloat32\b", text, re.M)
-        if float32:
-            text = instantiate.for_mmc(text, "float32")
-            for stand_in in instantiate.EMULATED["float32"]:
+        imports = " ".join(re.findall(r"^:- import_module (.*)$", text, re.M))
+        sized = [t for t in instantiate.EMULATED
+                 if re.search(r"\b%s\b" % t, imports)]
+        for type_name in sized:
+            text = instantiate.for_mmc(text, type_name)
+            for stand_in in instantiate.EMULATED[type_name]:
                 shutil.copy(os.path.join(instantiate.EMULATION, stand_in), tmp)
         with open(os.path.join(tmp, module + ".m"), "w", encoding="utf-8") as f:
             f.write(text)
@@ -77,8 +80,8 @@ def compare(path, args):
             lines = (out + err).splitlines()
             return next((l for l in lines if "error" in l), "") or "\n".join(lines[-3:])
         code, expected, _ = run([os.path.join(tmp, module)], tmp)
-        if float32:
-            expected = instantiate.normalise(expected, "float32")
+        if sized:
+            expected = instantiate.normalise(expected, sized[0])
         problems = []
         for level in args.levels:
             binary = os.path.join(tmp, "merkc-O%s" % level)

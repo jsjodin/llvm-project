@@ -17,7 +17,9 @@ earlier ones:
   float32 functions, printed with io.write_float32, whose every operation
   rounds to single precision (docs/INPROGRESS.md, Sized floating point
   types), which compare-runs.py has mmc compute with the stand-ins of
-  utils/conformance/emulation, in C's float;
+  utils/conformance/emulation, in C's float; with --float16 float16 and
+  bfloat16 functions likewise, whose values stay below 1000, far inside
+  float16's range;
 - for the types of generate-layout-programs.py, a function that builds a
   value from an int and one that folds a value into an int, by clauses.
 
@@ -28,7 +30,8 @@ on fixed arguments and, in a loop, on arguments computed at run time, and
 prints the results. The modules are det and print only, so that their
 output is the comparison.
 
-Usage: generate-run-programs.py [--seed N] [--count N] [--float32] DIR
+Usage: generate-run-programs.py [--seed N] [--count N] [--float32]
+                                [--float16] DIR
 """
 
 import argparse
@@ -55,10 +58,11 @@ def nonzero(rng):
 
 
 class Generator:
-    def __init__(self, rng, float32=False):
+    def __init__(self, rng, float32=False, float16=False):
         self.rng = rng
         self.float32 = float32
-        self.floats32 = []     # names of float32 functions of an int
+        self.float16 = float16
+        self.sized = []        # (name, type) of sized float functions of an int
         self.functions = []    # names of int functions of two ints
         self.pairs = []        # names of det predicates (int, int, out, out)
         self.tests = []        # names of semidet predicates (int, int)
@@ -66,7 +70,7 @@ class Generator:
         self.loops = []        # names of recursive functions (int, int) = int
         self.floats = []       # names of float functions of an int
         self.code = []
-        self.layouts = layouts.Generator(rng, float32=float32)
+        self.layouts = layouts.Generator(rng, float32=float32, float16=float16)
         self.terms = []        # types with make_ and sum_ functions
         self.folds = {}        # key -> code of a fold helper
 
@@ -230,8 +234,8 @@ class Generator:
         self.loops.append(name)
 
     def fexpr(self, depth=0, suffix=""):
-        """An expression of F, of type float, or with suffix "f32" of type
-        float32."""
+        """An expression of F, of type float, or with a sized float's
+        suffix, "f32", of that type."""
         rng = self.rng
         # A float32 literal, in parentheses if it is negative, so that it
         # stays one term; a float's as it was before --float32.
@@ -240,6 +244,7 @@ class Generator:
         if depth >= MAX_DEPTH or rng.random() < 0.3:
             return rng.choice(["F", "F", lit(rng.randint(-8, 8) + rng.choice([0.0, 0.5, 0.25]))])
         sub = lambda: self.fexpr(depth + 1, suffix)
+        sized = {s: t for t, s in layouts.SIZED_FLOATS.items()}
         choice = rng.choice(["add", "sub", "mul", "div", "ite", "int"])
         if choice == "add":
             return "(%s + %s)" % (sub(), sub())
@@ -251,8 +256,8 @@ class Generator:
             return "(%s / %s)" % (sub(), lit(rng.choice([-4.0, 3.0, 7.0, 0.5])))
         if choice == "int":
             if suffix:
-                return "float32.cast_from_int(float32.truncate_to_int(%s) rem %d)" % (
-                    sub(), PRIME)
+                return "{t}.cast_from_int({t}.truncate_to_int({e}) rem {p})".format(
+                    t=sized[suffix], e=sub(), p=PRIME)
             return "float(float.truncate_to_int(%s) rem %d)" % (sub(), PRIME)
         return "( if %s %s %s then %s else %s )" % (
             sub(), rng.choice(["<", ">", "=<", ">="]), sub(), sub(), sub())
@@ -264,13 +269,24 @@ class Generator:
             "    R = %s.\n" % (name, name, self.fexpr()))
         self.floats.append(name)
 
-    def float32_function(self):
+    def sized_function(self, type_name):
         name = "h%d" % len(self.code)
         self.code.append(
-            ":- func %s(int) = float32.\n%s(A) = R :-\n"
-            "    F = float32.cast_from_int(A),\n"
-            "    R = %s.\n" % (name, name, self.fexpr(suffix="f32")))
-        self.floats32.append(name)
+            ":- func {n}(int) = {t}.\n{n}(A) = R :-\n"
+            "    F = {t}.cast_from_int(A),\n"
+            "    R = {e}.\n".format(
+                n=name, t=type_name,
+                e=self.fexpr(suffix=layouts.SIZED_FLOATS[type_name])))
+        self.sized.append((name, type_name))
+
+    def float32_function(self):
+        self.sized_function("float32")
+
+    def float16_function(self):
+        self.sized_function("float16")
+
+    def bfloat16_function(self):
+        self.sized_function("bfloat16")
 
     # Terms.
 
@@ -280,8 +296,8 @@ class Generator:
             return variable
         if kind == "float":
             return "(float.truncate_to_int(%s) rem %d)" % (variable, PRIME)
-        if kind == "float32":
-            return "(float32.truncate_to_int(%s) rem %d)" % (variable, PRIME)
+        if kind in layouts.SIZED_FLOATS:
+            return "(%s.truncate_to_int(%s) rem %d)" % (kind, variable, PRIME)
         if kind == "char":
             return "( if %s = '%s' then 7 else 1 )" % (
                 variable, self.rng.choice("abcdefghijklmnopqrstuvwxyz"))
@@ -340,6 +356,8 @@ class Generator:
         # were before it.
         if self.float32:
             kinds += [self.float32_function] * 2
+        if self.float16:
+            kinds += [self.float16_function, self.bfloat16_function]
         for _ in range(rng.randint(6, 12)):
             rng.choice(kinds)()
         for i in range(rng.randint(1, 3)):
@@ -351,8 +369,8 @@ class Generator:
         drives = []
 
         def show(call, kind="int"):
-            write = {"float": "io.write_float",
-                     "float32": "io.write_float32"}.get(kind, "io.write_int")
+            write = ("io.write_" + kind if kind == "float" or
+                     kind in layouts.SIZED_FLOATS else "io.write_int")
             return ["io.write_string(\"%s = \", !IO)" % call.replace('"', '\\"'),
                     "%s(%s, !IO)" % (write, call), "io.nl(!IO)"]
 
@@ -391,9 +409,9 @@ class Generator:
         for g in self.floats:
             goals += show("%s(%s)" % (g, fixed()), "float")
             drives.append(["io.write_float(%s(I), !IO)" % g])
-        for g in self.floats32:
-            goals += show("%s(%s)" % (g, fixed()), "float32")
-            drives.append(["io.write_float32(%s(I), !IO)" % g])
+        for g, type_name in self.sized:
+            goals += show("%s(%s)" % (g, fixed()), type_name)
+            drives.append(["io.write_%s(%s(I), !IO)" % (type_name, g)])
         for t in self.terms:
             drives.append(["show_%s(make_%s(I), !IO)" % (t.name, t.name),
                            "io.write_char(' ', !IO)",
@@ -425,7 +443,7 @@ class Generator:
             ":- pred main(io::di, io::uo) is det.\n",
             ":- implementation.\n",
             ":- import_module char, float, %sint, int16, int8, list, uint32, "
-            "uint8.\n\n" % ("float32, " if self.float32 else ""),
+            "uint8.\n\n" % self.layouts.float_modules(),
             ":- func imin(int, int) = int.\nimin(A, B) = min(A, B).\n\n",
             ":- func imax(int, int) = int.\nimax(A, B) = max(A, B).\n\n",
         ]
@@ -446,6 +464,8 @@ def main():
     parser.add_argument("--count", type=int, default=20)
     parser.add_argument("--float32", action="store_true",
                         help="also make float32 functions and fields")
+    parser.add_argument("--float16", action="store_true",
+                        help="also make float16 and bfloat16 functions and fields")
     parser.add_argument("dir")
     args = parser.parse_args()
     os.makedirs(args.dir, exist_ok=True)
@@ -453,7 +473,7 @@ def main():
         rng = random.Random(args.seed * 100019 + i)
         name = "runs_%d_%d" % (args.seed, i)
         with open(os.path.join(args.dir, name + ".m"), "w") as f:
-            f.write(Generator(rng, args.float32).module(name))
+            f.write(Generator(rng, args.float32, args.float16).module(name))
 
 
 if __name__ == "__main__":
