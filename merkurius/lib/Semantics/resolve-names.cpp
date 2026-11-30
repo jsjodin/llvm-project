@@ -166,6 +166,19 @@ private:
   // The 'spawn$Kind' declarations of process declarations, here and in the
   // interfaces, by which a call of spawn_Kind_on is known as remote spawn.
   llvm::DenseSet<const parser::PredDecl *> spawnDecls_;
+  // The 'spawn_at$Kind' declarations of process declarations, here and in
+  // the interfaces, with their kinds.
+  llvm::DenseMap<const parser::PredDecl *, const parser::ProcessDecl *>
+      spawnAtKinds_;
+  // The variables of the clause being resolved that a goal before, in the
+  // same conjunction or one around it, unifies with process.gpu(N): a place
+  // known to be a GPU. A disjunct, a negation, a condition and a lambda
+  // body bind them only inside themselves.
+  llvm::SmallVector<VarId> gpuPlaces_;
+  // Reports a spawn, which desugaring made a call of 'spawn_at$Kind', of a
+  // kind that runs only on the host at a place known to be a GPU, which
+  // would be a software error at run time (parser::ProcessDecl).
+  void CheckSpawnPlace(const Call &);
   // Whether a call of the undefined name is spawn_Kind_on for a process
   // kind that `scope` sees, which is remote spawn.
   bool IsRemoteSpawn(const parser::SymName &, NameUse, unsigned arity,
@@ -485,6 +498,9 @@ void Resolver::Declare(ModuleSymbols &symbols, const parser::Item &item,
             // Its predicates are items of their own (ExpandProcesses).
             if (decl->spawnDecl) {
               spawnDecls_.insert(decl->spawnDecl);
+            }
+            if (decl->spawnAtDecl) {
+              spawnAtKinds_[decl->spawnAtDecl] = decl;
             }
           },
           [&](const parser::InstDefn *defn) {
@@ -1273,6 +1289,7 @@ void Resolver::ResolveClause(const ClauseForm &clause, const Visibility &scope) 
   for (const TypeQualification &qualification : clause.typeQualifications) {
     ResolveBelow(qualification.type, scope);
   }
+  gpuPlaces_.clear();
   ResolveGoal(clause.body, scope);
 }
 
@@ -1326,20 +1343,41 @@ void Resolver::ResolveGoal(const Goal &goal, const Visibility &scope) {
   std::visit(
       common::visitors{
           [&](const Conj *conj) { ResolveGoals(conj->goals, scope); },
-          [&](const Disj *disj) { ResolveGoals(disj->goals, scope); },
+          [&](const Disj *disj) {
+            for (const Goal &disjunct : disj->goals) {
+              std::size_t known{gpuPlaces_.size()};
+              ResolveGoal(disjunct, scope);
+              gpuPlaces_.truncate(known);
+            }
+          },
           [&](const IfThenElse *ite) {
+            // The condition's bindings hold in the then branch.
+            std::size_t known{gpuPlaces_.size()};
             ResolveGoal(ite->condition, scope);
             ResolveGoal(ite->then, scope);
+            gpuPlaces_.truncate(known);
             ResolveGoal(ite->otherwise, scope);
+            gpuPlaces_.truncate(known);
           },
-          [&](const Not *negation) { ResolveGoal(negation->goal, scope); },
+          [&](const Not *negation) {
+            std::size_t known{gpuPlaces_.size()};
+            ResolveGoal(negation->goal, scope);
+            gpuPlaces_.truncate(known);
+          },
           [&](const Unify *unify) {
             if (unify->isVar) {
               return;
             }
             if (unify->functor.kind == FunctorKind::Name) {
-              Resolve(*unify->functor.name, NameUse::DataTerm,
-                  unify->arguments.size(), scope);
+              const parser::SymName &name{*unify->functor.name};
+              Resolve(name, NameUse::DataTerm, unify->arguments.size(), scope);
+              if (name.candidates.size() == 1 &&
+                  name.candidates.front()->kind == SymbolKind::Constructor &&
+                  name.candidates.front()->module == "process" &&
+                  name.candidates.front()->name == "gpu" &&
+                  unify->arguments.size() == 1) {
+                gpuPlaces_.push_back(unify->left);
+              }
             } else if (unify->functor.kind == FunctorKind::Cons ||
                 unify->functor.kind == FunctorKind::Nil) {
               // List syntax names the list module's constructors, which
@@ -1366,13 +1404,16 @@ void Resolver::ResolveGoal(const Goal &goal, const Visibility &scope) {
                   ResolveBelow(*mode, scope);
                 }
               }
+              std::size_t known{gpuPlaces_.size()};
               ResolveGoal(lambda->body, scope);
+              gpuPlaces_.truncate(known);
             }
           },
           [&](const Call *call) {
             // An event is not a predicate.
             if (!call->event) {
               Resolve(*call->name, NameUse::Call, call->arguments.size(), scope);
+              CheckSpawnPlace(*call);
             }
           },
           [&](const HOCall *) {},
@@ -1405,6 +1446,31 @@ void Resolver::ResolveGoal(const Goal &goal, const Visibility &scope) {
           },
       },
       goal);
+}
+
+void Resolver::CheckSpawnPlace(const Call &call) {
+  if (call.name->candidates.size() != 1 || call.arguments.empty() ||
+      !llvm::is_contained(gpuPlaces_, call.arguments.front())) {
+    return;
+  }
+  const auto *decl{std::get_if<const parser::PredDecl *>(
+      &call.name->candidates.front()->declaration)};
+  if (!decl) {
+    return;
+  }
+  auto found{spawnAtKinds_.find(*decl)};
+  if (found == spawnAtKinds_.end() || found->second->onGpu) {
+    return;
+  }
+  const parser::ProcessDecl &kind{*found->second};
+  std::string name{kind.name.str()};
+  if (llvm::StringRef module{call.name->candidates.front()->module};
+      !module.empty()) {
+    name = module.str() + "." + name;
+  }
+  messages_.Say(Source(*call.name),
+      "the process kind %s/%zu runs only on the host, but is spawned at a GPU; declare it with 'on gpu', or spawn it at host"_err_en_US,
+      name, kind.arguments.size());
 }
 
 void Resolver::Run(const parser::ParseTree &tree,
