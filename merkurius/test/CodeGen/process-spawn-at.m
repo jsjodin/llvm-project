@@ -4,8 +4,9 @@
 % closure. At a GPU, a kind declared on gpu starts in its module's kernel,
 % with its arguments' words, an int, a float and a character as one each and
 % a mailbox as five, which process-spawn-at-gpu.test runs. A kind that runs
-% on the host, or a GPU that does not exist, is a software error at the
-% spawn, which names process.spawn. A closure in a variable, not a kind
+% on the host, at a place not known to be a GPU at compile time, or a GPU
+% that does not exist, is a software error at the spawn, which names
+% process.spawn. A closure in a variable, not a kind
 % written out, runs at the host, and at a GPU is a software error. The program links LLVM's offload library, through which the
 % runtime finds the GPUs. At -O0 its image links too, as its branches are
 % uniform (Lowering.cpp, MarkProcessCodeSingleLane).
@@ -60,11 +61,21 @@ doubler(Reply, Self, !IO) :-
 same(X, Y) :-
     X = Y.
 
+    % A kind that runs on the host, spawned at a place the compiler does not
+    % know: at a GPU it is a software error at run time. A place known to be
+    % a GPU where it is spawned is an error at compile time
+    % (Semantics/processes/spawn-place.m).
+:- pred spawn_doubler(place::in, mailbox(int)::in, io::di, io::uo) is det.
+:- pragma no_inline(spawn_doubler/4).
+
+spawn_doubler(Place, Me, !IO) :-
+    spawn(Place, doubler(Me), _, !IO).
+
 main(!IO) :-
     io.command_line_arguments(Args, !IO),
     new_mailbox(Me, !IO),
     ( if Args = ["host-kind"] then
-        spawn(gpu(0), doubler(Me), _, !IO)
+        spawn_doubler(gpu(0), Me, !IO)
     else if Args = ["no-gpu"] then
         spawn(gpu(1000000), summer(1, 0.5, 'A', Me), _, !IO)
     else if Args = ["closure-host"] then
