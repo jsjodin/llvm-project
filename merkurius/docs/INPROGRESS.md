@@ -11131,3 +11131,197 @@ HPX's distributed containers; Kokkos' remote spaces over NVSHMEM.
    as its test, when the decode experiments resume.
 4. The merk-level optimizations above, each measured on what the library
    emits.
+
+## Who owns a mapped array: data regions and several devices
+
+Open design, 2026-12-04. A data region's promise ("the host does not use a
+mapped array's elements in the goal", design document, Target regions, "Data
+regions") can be broken without any error, and the result is wrong only on a
+GPU. Several devices add three more ways to lose writes. All four have one
+cause: with target regions, data moves between a device and the host, and so
+between devices, only through the host's copy, at moments the program does not
+name. GPU processes do not have the problem: each process owns its arrays, and
+data moves only by messages, which are copies made where the program sends
+them. The strips program is the multi-GPU pattern that is safe by
+construction. That contrast is worth a paragraph in the papers.
+
+### The four cases
+
+**1. The host uses a mapped array in the goal.** Reproduced on the gfx1030
+(2026-12-04; step 1 makes it a test):
+
+```mercury
+steps(N, !A) :-
+    %$omp target data map(tofrom: A)
+    (
+        add_one(N, !A),            % on the GPU: every element + 1
+        array.set(0, 100, !A),     % on the host: the host's copy only
+        add_one(N, !A)             % on the GPU: its copy still has 1 at 0
+    ).
+```
+
+From `[0, 0, 0, 0]`, the sequential build prints `[101, 2, 2, 2]`, and the GPU
+build prints `[2, 2, 2, 2]`: the copy back at the region's end overwrites the
+host's write. A host read is stale the same way: `array.lookup(!.A, 1, X)`
+after the first `add_one` gives 0. Three things make it worth a static check:
+
+- The mode checker accepts it. Inside the goal `!A` is an ordinary unique
+  array, so `array.set` is legal, and moving the write into a predicate of
+  another module changes nothing.
+- The run-time check does not fire. `array.set` updates in place, so the state
+  variable leaves as the array that came in; the check catches only a replaced
+  array, as `array.copy` or `resize` give.
+- Tests without a device cannot find it, since there the elements are the
+  host's.
+
+It is the bug OpenMP leaves to the C programmer, who must write `target update`
+around the host's write.
+
+**2. A target region on another device.** OpenMP keeps what is present on each
+device apart. A data region keeps the array on its device; a target region with
+another `device(D)` finds it absent there, and maps it again from the host's
+copy:
+
+```mercury
+    %$omp target data map(tofrom: A)     % the default device, say 0
+    (
+        add_one(N, !A),                  % on device 0
+        %$omp target device(1) teams distribute parallel do index(I) upper(N - 1)
+        ( for(I, 0, N - 1), fromto(!.A, A1, A2, !:A) do ... )
+    )
+```
+
+Device 1 starts from the host's copy, which lacks `add_one`'s result, and
+copies its result to the host when it ends; the end of the data region then
+copies device 0's copy over that. On one GPU, or on the host, the program is
+correct.
+
+**3. Written sections that overlap.** In the design document's pattern, a
+parallel loop over devices maps a section of B `tofrom` on each, and each
+region copies its section back as it ends. If two written sections overlap, as
+a halo mapped `tofrom` by mistake, the last copy back wins, and which one that
+is varies between runs. Today this is the parallel loop's promise ("sections
+that are written must be disjoint").
+
+**4. Reading halos that another device writes.** Sections mapped `to` may
+overlap, as halos do, while nothing writes them in the same step: read A,
+write B, swap. If one array is read through `to` sections and written through
+`tofrom` sections in one parallel loop over devices, one region's start copies
+its halo from the host while another's end copies its rows back, so the halo is
+old, new, or half of each. This too is a broken promise ("or one reads what
+another writes").
+
+### The rule
+
+**A data region gives its device the array for the goal's extent.** Inside the
+goal the array may be used only by target regions on that device. Each case is
+then checked where it can be checked cheaply:
+
+- **Case 1 is checked statically.** Host array accesses must carry no check,
+  as performance comes first, so the host's use has to be excluded at compile
+  time.
+- **Case 2 is checked when a region starts.** The owner is a device number,
+  usually known only at run time: a data region without a `device` clause uses
+  OpenMP's default device, which the program may set. Comparing two constant
+  devices at compile time is an optimization.
+- **Cases 3 and 4 are checked per parallel loop.** The promise is about
+  iterations, not about timing, so the check does not depend on which regions
+  happen to run at once.
+
+### Case 1: what the host part of a procedure touches
+
+An analysis gives each procedure, for each array argument, whether its host
+part reads or writes the elements: directly, through a call that does, or by
+passing the array to a closure whose callee is not known. A target region's
+goal is not the host part, so `add_one` touches nothing on the host, and
+`steps`'s goal touches `A` through `array.set`. It runs after mode and
+determinism checking, over the module's call graph, as the GPU-code check does
+(`lib/Semantics/check-gpu-code.cpp`), bottom up over strongly connected
+components. In a data region's goal, a host use of a mapped array is an error
+that names the array and the chain of calls, as "`A` is mapped to the device
+by the target data region at line 17, but `array.set` writes its elements on
+the host (in `steps`, line 20)". The fix it suggests: do the write in a target
+region, or end the data region, write, and start another.
+
+- **Builtins.** Every `merk` array operation that reads or writes elements is
+  a use: `lookup`, `set`, `elem`, the `unsafe_` ones, `fill`, `copy`, `foldl`
+  and the rest. `size` and `bounds` read only the header, which the host keeps,
+  so they are not.
+- **Other modules.** The module loader reads an imported module's interface
+  from its source, so a procedure of another module has no summary. Until
+  interface files carry one (design document, Modules and interface files), a
+  mapped array passed to another module's procedure is an error, unless the
+  procedure is declared not to touch it. The declaration is a pragma beside
+  the predicate's, `:- pragma device_only(add_one/3, [2])`, a promise checked
+  when its own module is compiled, so the promise moves to where the code is.
+- **Higher-order calls.** A mapped array passed to a closure call is an error,
+  as the callee is not known. After specialization a known closure is an
+  ordinary call.
+
+### Case 2: a table of owned arrays
+
+The runtime keeps a small table of the arrays that data regions own: the
+array's pointer, the owning device, and the region's source position. A data
+region adds its arrays when it starts and removes them when it ends; nested
+regions on the same device leave the outer entry. Each target region's map
+looks up the arrays it maps, and throws a software error if one is owned by
+another device, as "the array A is owned by device 0 for the target data
+region at line 12; this target region is on device 1". A data region on another
+device throws the same. The cost is one lookup for each mapped array at each
+launch, far below a launch's own, and nothing on host accesses. Without a
+device or OpenMP the table is kept too, with every device number taken as
+given, so that a program that names two devices fails on the host as well, as
+the replaced-array check does.
+
+### Cases 3 and 4: sections per parallel loop
+
+A `%$omp parallel do` loop opens a scope, which its iterations' target regions
+find through a thread-local pointer, so through calls too. Each region records
+its sections in the scope as it starts: written for `from` and `tofrom`, read
+for `to`. A section that overlaps a written section of the same array recorded
+by another iteration throws a software error naming both regions and the
+overlap, whether or not they run at the same time. The scope is cleared when
+the loop ends. The halo pattern passes, as its read and written sections are of
+different arrays. Bounds that are affine in the loop's index could be checked
+at compile time later, which removes the run-time check when they are.
+
+### Rejected
+
+- **A `device_unique` inst** that the data region gives the goal, which target
+  regions accept and host array operations, whose modes ask for `array_ui` or
+  `array_di`, reject. A helper such as `add_one`, declared `array_di`, must
+  accept the goal's array too. If `device_unique` may stand where `unique` is
+  expected, `array.set` accepts it as well and nothing is checked; if it may
+  not, every procedure called in a data region needs a second mode, or inst
+  polymorphism, for code that is otherwise plain Mercury. And with several
+  devices the inst would have to name the device, a run-time number, which
+  needs dependent types.
+- **A mapped flag in the array's header**, which host accesses check and
+  answer with a `target update`. It costs a load and a branch on every host
+  access, `unsafe_` ones included, and makes the host's code depend on device
+  state.
+- **A check only against regions running at the same time** for cases 3 and 4.
+  Whether two regions overlap in time varies between runs, so it would find
+  the race only sometimes.
+
+### What stays a promise
+
+That iterations of one loop, within a target region across its teams, or
+across the regions of a parallel loop, write disjoint elements of an array
+they share, and none reads what another writes. This is OpenMP's own promise,
+the row "Independent iterations" that the backup slide marks as not checked.
+
+### Steps
+
+1. The host-touch analysis and the error in data regions, with the
+   reproduction as a test: the error at compile time, and the corrected
+   programs (the write in a target region; two regions around a host write)
+   run sequentially and on the gfx1030.
+2. The pragma for other modules' procedures, checked in their own module.
+3. The table of owned arrays, with its error, testable on one GPU with a
+   target region on the initial device, `device(omp_get_initial_device())`,
+   as the second device.
+4. The parallel loop's scope for sections. Cases 2 to 4 on two devices need
+   the shared gfx90a system, on two dies, pinned.
+5. Later: summaries in interface files, which replace most of the pragmas,
+   and the static check of affine sections.
