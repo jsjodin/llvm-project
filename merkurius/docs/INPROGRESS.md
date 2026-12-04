@@ -11238,8 +11238,24 @@ then checked where it can be checked cheaply:
 ### Case 1: what the host part of a procedure touches
 
 An analysis gives each procedure, for each array argument, whether its host
-part reads or writes the elements: directly, through a call that does, or by
-passing the array to a closure whose callee is not known. A target region's
+part reads or writes the elements. The host reads them in more ways than
+calls:
+
+- an array operation, or a call that does one;
+- a closure call whose callee is not known, given the array;
+- the array escaping: put in a term, or captured by a closure, so that a later
+  deconstruction can reach it;
+- `send` and `spawn`, whose deep copy reads every element, so a stale array is
+  sent;
+- a polymorphic call where the array is a value of a type variable, whose
+  generic `unify`, `compare`, printing or copying read the elements, and a
+  unification of two bound arrays;
+- a `foreign_proc` call given the array, a trace goal that names it, and
+  `throw` of it.
+
+The analysis follows the array's versions, not only the variable the map
+names: each state variable's version, a plain assignment, and the outputs of a
+call that took the mapped array as `di`, which are taken to be still mapped. A target region's
 goal is not the host part, so `add_one` touches nothing on the host, and
 `steps`'s goal touches `A` through `array.set`. It runs after mode and
 determinism checking, over the module's call graph, as the GPU-code check does
@@ -11258,12 +11274,22 @@ region, or end the data region, write, and start another.
   from its source, so a procedure of another module has no summary. Until
   interface files carry one (design document, Modules and interface files), a
   mapped array passed to another module's procedure is an error, unless the
-  procedure is declared not to touch it. The declaration is a pragma beside
-  the predicate's, `:- pragma device_only(add_one/3, [2])`, a promise checked
+  procedure is declared not to touch it on the host. The declaration is a
+  comment directive beside the predicate's declaration, as `%$omp` directives
+  are, so that it costs mmc nothing; `no_host_access` says what it promises
+  (`device_only` would read as "callable only on the device"). It is checked
   when its own module is compiled, so the promise moves to where the code is.
+  The sentinel is open: `%$omp` is OpenMP's, and this is not an OpenMP
+  directive. A `:- pragma` was rejected, as mmc rejects pragmas it does not
+  know, and a module would stop compiling with mmc for a promise alone.
 - **Higher-order calls.** A mapped array passed to a closure call is an error,
   as the callee is not known. After specialization a known closure is an
   ordinary call.
+- **Sound insts only.** The check follows variables, so it relies on merkc's
+  sound array insts, where an array has one name. Under `-fmmc-uniqueness`,
+  `B = A` followed by `array.set` on `B` passes the mode checker, and the
+  alias hides the use. With that flag the check is not a guarantee, and says
+  so.
 
 ### Case 2: a table of owned arrays
 
@@ -11278,7 +11304,10 @@ device throws the same. The cost is one lookup for each mapped array at each
 launch, far below a launch's own, and nothing on host accesses. Without a
 device or OpenMP the table is kept too, with every device number taken as
 given, so that a program that names two devices fails on the host as well, as
-the replaced-array check does.
+the replaced-array check does. Once data regions take sections, an entry is a
+section, not a pointer: in the pattern of a parallel loop over devices, one
+array is owned by several devices for disjoint parts, and a key of the pointer
+alone would report a false conflict.
 
 ### Cases 3 and 4: sections per parallel loop
 
@@ -11291,6 +11320,29 @@ overlap, whether or not they run at the same time. The scope is cleared when
 the loop ends. The halo pattern passes, as its read and written sections are of
 different arrays. Bounds that are affine in the loop's index could be checked
 at compile time later, which removes the run-time check when they are.
+
+### Exceptions out of a data region (found 2026-12-04)
+
+Exceptions are a jump to the innermost `try`, so a throw out of a data region's
+goal skips the region's end. Measured on the gfx1030: a loop of eight rounds,
+each mapping a fresh array, half of them throwing out of the goal and caught
+outside, enters 8 data regions and exits 4, and leaves 4 of libomptarget's map
+entries (16 made, 12 removed). The answers were right, as each array had a
+new address; an array at the address of a leaked one would be found present,
+get no copy to the device, and be computed from stale elements, and the
+device memory leaks either way. The region's end must run on the exception
+path too, as `finally` would, and then the exception goes on. With case 2's
+table, a skipped end would also leave an entry that makes later regions fail
+for nothing. A bug of what is built, so it is fixed before step 1.
+
+### One GPU, overlapping sections
+
+Cases 3 and 4 are not only about several devices: a host parallel loop whose
+iterations launch target regions on one GPU with overlapping sections of one
+array overlaps too. libomptarget may turn that into an error of its own, as it
+refuses to extend a mapping that is present. It cannot arise yet, since
+neither target nor data regions take sections (`map` on `target` is "not yet
+implemented"); a test on the gfx1030 goes with sections.
 
 ### Rejected
 
@@ -11320,8 +11372,10 @@ the row "Independent iterations" that the backup slide marks as not checked.
 
 ### Steps
 
-Steps 1 and 2 are the ones decided; 3 to 5 wait (above).
+Steps 0 to 2 are the ones decided; 3 to 5 wait (above).
 
+0. The region's end on the exception path, with the eight-round loop as a test
+   that counts map entries on the gfx1030.
 1. The host-touch analysis and the error in data regions, with the
    reproduction as a test: the error at compile time, and the corrected
    programs (the write in a target region; two regions around a host write)
