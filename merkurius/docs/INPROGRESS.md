@@ -11145,6 +11145,13 @@ data moves only by messages, which are copies made where the program sends
 them. The strips program is the multi-GPU pattern that is safe by
 construction. That contrast is worth a paragraph in the papers.
 
+**Decided 2026-12-04: case 1 first, cases 2 to 4 deferred.** Work across
+several GPUs should use processes, where the cases cannot arise, so the
+checks for several devices wait until a program needs OpenMP across devices.
+Case 1 happens on one GPU with plain OpenMP, the ground of the loops, so it is
+checked now. Until then, cases 2 to 4 stay promises, and the design document
+says that several devices are processes' work.
+
 ### The four cases
 
 **1. The host uses a mapped array in the goal.** Reproduced on the gfx1030
@@ -11312,6 +11319,8 @@ they share, and none reads what another writes. This is OpenMP's own promise,
 the row "Independent iterations" that the backup slide marks as not checked.
 
 ### Steps
+
+Steps 1 and 2 are the ones decided; 3 to 5 wait (above).
 
 1. The host-touch analysis and the error in data regions, with the
    reproduction as a test: the error at compile time, and the corrected
