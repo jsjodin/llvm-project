@@ -1863,6 +1863,7 @@ for_each_device(D, ...) :-
     loop(Lo, Hi, A, !B)
 ```
 
+- **Across devices, this is a promise.** Regions' written sections must be disjoint, and none may read what another region writes, and nothing checks it yet (docs/INPROGRESS.md, Who owns a mapped array). Work across several GPUs is better done by processes, which own their arrays and move data only in messages.
 - **Indices are unchanged.** As in OpenMP, a section keeps the array's indices on the device, so the goal still uses `I`, with no offset. Only elements `Lo` to `Hi` are transferred, and for `from` and `tofrom` only those are copied back.
 - **Overlap:** sections mapped `to` may overlap, as the halos of a stencil do. Sections that are written must be disjoint between regions that run at the same time. This is the promise a parallel loop already makes, that writes to a threaded array touch disjoint elements; uniqueness is not violated, because the array is still threaded once.
 - **Bounds** are checked when the region starts, `0 =< Lo` and `Hi < size(A)`. A section out of bounds is a run-time error that names the array, not a silent write past its end on the device.
@@ -1880,7 +1881,7 @@ for_each_device(D, ...) :-
 - **Checked by the compiler.** The goal is `det`, since failing would leave the region without unmapping its arrays. A state variable that the goal updates has a map type that copies it back. The goal may do I/O and allocate on the host, unlike a loop's body.
 - **Checked at run time.** The end of the region copies the device's elements to the array that came in, so a state variable leaving as another array, which `array.copy` or `resize` would give, throws a software error, rather than leaving the program with stale elements. It does so without a device too, where nothing is mapped, so that a program does not work only on the host.
 - **The promise.** The host does not use a mapped array's elements in the goal, which the compiler cannot see through calls. Without a device or OpenMP the elements are simply the host's, as the sequential meaning says. For a plain variable, as `map(tofrom: A0)` for a goal that binds `A`, the compiler does not know which output is which, so the run-time check is the state variable's alone.
-- **Not yet.** Scalars, sections, map modifiers, the `if`, `device` and `use_device_*` clauses, and regions in target regions are "not yet implemented".
+- **Not yet.** Scalars, sections, map modifiers, the `if` and `use_device_*` clauses, and regions in target regions are "not yet implemented". The `device` clause is built (`CodeGen/omp-target-device.m`).
 
 Rejected:
 
