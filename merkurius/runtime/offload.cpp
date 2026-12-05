@@ -81,10 +81,11 @@ void PlaceProcessEnded(
 void PlaceProcessFailed(
     int device, std::uint64_t table, std::uint64_t slot, char *text);
 std::uint64_t PlaceRoute(const std::uint64_t *handle, int device,
-    std::uint64_t table, std::uint64_t *incarnation, std::uint64_t *peerQueue);
+    std::uint64_t table, std::uint64_t sendKind, std::uint64_t *incarnation,
+    std::uint64_t *peerQueue, std::uint64_t (&remote)[4]);
 std::int64_t PlaceMessageBlocks();
 void PlacePeerCounts(std::int64_t *sends, std::int64_t *copies);
-int PeerGpuOfReturns(std::uint64_t returns);
+int PeerGpuOfReturns(std::uint64_t returns, int device);
 // The most bytes of blocks that a GPU process held at once, of all those
 // that have ended, which MERK_CHECK_PROCESS_MEMORY reports.
 std::atomic<std::uint64_t> processPeakBytes{0};
@@ -552,7 +553,9 @@ bool PeerWorkersFirst() {
 // the send pool of the GPU of the return ring `returns`; whether it made it.
 bool CopyPeer(std::uint64_t to, std::uint64_t from, std::uint64_t bytes,
     int device, std::uint64_t returns) {
-  int fromDevice{returns ? PeerGpuOfReturns(returns) : device};
+  // A copy from another node's pool is read through this GPU's mapping of
+  // it (PeerGpuOfReturns).
+  int fromDevice{returns ? PeerGpuOfReturns(returns, device) : device};
   return fromDevice >= 0 &&
       CopyBetweenDevices(device, reinterpret_cast<void *>(to), fromDevice,
           reinterpret_cast<const void *>(from), bytes);
@@ -883,16 +886,24 @@ unsigned HandleOpcode(void *raw, unsigned) {
     // incarnation. Words 2 and 3: with the peer path, a process's peer queue
     // on another GPU and its incarnation (place.h, PeerQueue), through
     // which the device then sends directly (device/device.cpp, PeerSend).
+    // Words 4 to 7: for a peer queue on another node of the machine, the
+    // pool's delta, the return ring, the hop and the receiver's hop
+    // (device/device.cpp, Route). The device sends in word 7 the kind of a
+    // send plus one, or 0 for a receive.
     port.recv_and_send([](rpc::Buffer *buffer, std::uint32_t) {
       std::uint64_t incarnation{0};
       std::uint64_t peerQueue{0};
+      std::uint64_t remote[4]{};
       std::uint64_t queue{PlaceRoute(buffer->data,
-          static_cast<int>(buffer->data[5]), buffer->data[6], &incarnation,
-          &peerQueue)};
+          static_cast<int>(buffer->data[5]), buffer->data[6], buffer->data[7],
+          &incarnation, &peerQueue, remote)};
       buffer->data[0] = queue;
       buffer->data[1] = queue ? incarnation : 0;
       buffer->data[2] = peerQueue;
       buffer->data[3] = peerQueue ? incarnation : 0;
+      for (int i{0}; i < 4; ++i) {
+        buffer->data[4 + i] = remote[i];
+      }
     });
     return rpc::RPC_SUCCESS;
   case rpcSend:

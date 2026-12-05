@@ -56,10 +56,10 @@ constexpr uint64_t kRouteListWords{1};
 constexpr uint64_t kSmallClasses{11};
 constexpr uint64_t kSmallCacheWords{kSmallClasses + 1};
 // After them, the copies from other GPUs' send pools that a GPU process
-// has received and not yet returned, of one return ring
+// has received and not yet returned, of one return ring and hop
 // (device/device.cpp, HoldReturn).
 constexpr uint64_t kReturnBatch{8};
-constexpr uint64_t kReturnBatchWords{kReturnBatch + 3};
+constexpr uint64_t kReturnBatchWords{kReturnBatch + 4};
 // After them, the state of the process's receives that select, and the
 // messages they took and did not select, made at its first such receive
 // (device/device.cpp, Select).

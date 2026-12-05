@@ -11871,9 +11871,10 @@ cookies and faults between hand-started programs, which is their subject.
 
 ## Direct sends between the nodes of one machine
 
-Proposed 2026-12-05; not built. On the path to GPU-to-GPU messaging between
-hosts, the goal decided 2026-11-07, as its first half: two nodes on one machine, so that
-the mapping, the route request and the failure rules can be built and
+Proposed 2026-12-05; steps 1 and 2 built. On the path to GPU-to-GPU
+messaging between hosts, the goal decided 2026-11-07, as its first half:
+two nodes on one machine, so that the mapping, the route request and the
+failure rules can be built and
 tested on the gfx1030 before a second machine is there. NUMA, one node per
 domain, is a reason for several nodes on a machine later; not the focus
 now.
@@ -12114,6 +12115,84 @@ units, share memory through `hipIpcGetMemHandle`, which is ROCr's
    the process's direct sends have been returned. Tests:
    `process-gpu-two-nodes-gpu.test` with `MERK_GPU_PEER=1` checks a direct
    route; with different binaries, or `MERK_GPU_PEER=0`, the host route.
+   *Built 2026-12-05, but for the `down` (below):*
+   - Frames (`node.cpp`, version 6): `route` and `routed`, `release` and
+     `released`, with `runtime/node-routes.h` between the connections and
+     the GPU processes. `PlaceRoute` asks the other node for a handle that
+     is not this node's, from a kernel with the peer path, for a send of
+     words or arrays; terms go through the hosts, as their copies hold the
+     sender's addresses (point 3), so the device now tells the host a
+     send's kind (`rpcRoute`'s word 7). The sending host waits up to 5
+     seconds on the RPC server; no answer is the host route. The answer is
+     kept in a list keyed by sending GPU and mailbox (`NodeRoute`,
+     `FindNodeRoute`, `unittests/Runtime/NodeRoutesTest.cpp`, which a
+     one-GPU machine cannot show otherwise).
+   - The answering node (`AnswerNodeRoute`, on the connection's reader,
+     under a lock of its own that never waits for a GPU) checks the handle
+     against its running processes, which checks the secret; the machine
+     id; the binary id; and that the pools have the same bytes, as a
+     return ring's slots are counted from the receiver's own pool. It maps
+     the sender's pool and ring once for each sending node and GPU, exports
+     the block of peer queues once, and answers the queue's offset in the
+     block, the block's handle, its mappings of the pool and ring, and its
+     GPU's hop to the sender's node. The sender maps the block once. Both
+     nodes then count the other as sharing memory.
+   - The device (`Route`, `PutPeer`): a route's `delta`, `returnTo`, `hop`
+     and `from`, from `rpcRoute`'s words 4 to 7. A copy's `message` is
+     written plus the delta and `returnTo` as the receiver maps the ring;
+     `copy` stays the sender's. The peer queue slot has a word for the
+     sending node, `from` (inline words 12 to 11), now, not in step 3: the
+     receiver needs it for the hop. Copies to another node are not counted
+     in `peerCopies`, which is per node. A copy pulled by the copy engine
+     is read through the receiving GPU's mapping (`PeerGpuOfReturns`).
+   - Stopping before exit is built as the hops of point 5, not by ending
+     kernels: ending a node's GPU processes would change what the program
+     does, and what has to stop is only the touching of the other node's
+     memory. Each GPU has a `HopTable` in its fine-grained memory, a hop
+     for each other node it shares memory with, numbered by its host from
+     1. A kernel holds the hop (`EnterHop`: an add on `inflight` at system
+     scope, a fence, a load of `closed`) while it sends into that node's
+     peer queue, reads a copy from its pool, or returns copies to its ring,
+     including held batches (`FlushReturns`, the arena's `returnHop`) and
+     the closing receiver's drain. A sender waiting for the queue or for a
+     slot looks at `closed`, and gives up, its position left unfilled, as
+     the node at the other end is exiting. Before a node exits (`main.cpp`,
+     after `end_job` and `EndStartedNodes`, or a worker's serving), it
+     closes all its hops, waits for `inflight` to be 0 by the copy engine,
+     then sends `release` to each sharing node, which closes its hops to
+     it and waits the same before it answers `released`; a node lost
+     meanwhile has ended its kernels with it. After 30 seconds it reports
+     and exits. A failure's exit (`ExitProgram(1)`) does not release:
+     step 3.
+   - Mappings are never released before the program ends: marked
+     temporary until experiment 2.
+   - `MERK_ROUTE_STATS=1` prints at exit the routes that senders took (in
+     a kernel, between GPUs, between nodes, through the hosts) and how
+     many sharing nodes let go of this node's memory.
+   - Tests: `process-gpu-two-nodes-gpu.test`, with `MERK_GPU_PEER=1` (one
+     route between nodes from node 0, an array; two from node 1, words and
+     an array), with node 1 a copy of the binary without its build id
+     (`llvm-objcopy`), and with `MERK_GPU_PEER=0`, where all go through
+     the hosts. `process-start-node-gpu.test`'s `gpu-leave`: a GPU process
+     of the starter sends directly to one of a started node, which is
+     stopped; once its monitor fires, the sender sends again, its message
+     dropped, and goes on. The copy engine's pull is not reached on the
+     gfx1030 (wave32, `PeerDmaBytes`); r11 will.
+   - *Not built: the `down` after the direct sends are returned.* Looking
+     at it again, the case it was for does not arise: a `request`'s reply
+     goes to a mailbox made for it (`send_request`), and a direct route is
+     only ever to a process's own mailbox, so a reply always goes through
+     the hosts, on the same connection as the `down`, before it. A direct
+     message to a process's own mailbox is in the receiver's queue before
+     the sender ends, so before its `down` is sent, which is Erlang's
+     order. Waiting for the copies to come back would hold up the `down`
+     for every watcher until the receiver happens to receive, for ever if
+     it never does, and inline messages and words have no copy to wait
+     for. What does lose a sent message is a node leaving with copies of
+     its messages still queued at a receiver: they are dropped as its hop
+     closes, where a frame over TCP would have been delivered. That
+     belongs with step 3: a node could drain, waiting a bounded time for
+     its pools' copies to come back, before it asks for the release.
 3. Failure: the sending node in each slot, the fenced bitmap, the hop
    state. Tests: two-nodes' `in-flight` and `fence` with GPU processes, a
    few runs only on the display's GPU.

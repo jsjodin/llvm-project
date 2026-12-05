@@ -13,3 +13,20 @@ RUN: %gpu-env HOME=%t.home timeout -k 1 120 %t2 gpu 0-7 2>&1 \
 RUN:   | FileCheck %S/process-start-node.m --check-prefix=GPU --match-full-lines --strict-whitespace
 RUN: %gpu-env HOME=%t.home timeout -k 1 120 sh %S/Inputs/start-node-orphan.sh %t2 0-7 \
 RUN:   | FileCheck %S/process-start-node.m --check-prefix=ORPHAN --match-full-lines --strict-whitespace
+
+A GPU process of the starter, on units 0-3, sends directly to one of g's,
+on units 4-7, through the memory the two nodes share (docs/INPROGRESS.md,
+Direct sends between the nodes of one machine); g is stopped, and lets go
+of the starter's memory and has the starter let go of its own before it
+exits; then the sender sends there again, and goes on, its message
+dropped. Each node counts one route between nodes, from the starter, and
+one node that let go of its memory.
+RUN: %gpu-env LIBOMPTARGET_AMDGPU_CU_MASK=0-3 MERK_GPU_PEER=1 MERK_ROUTE_STATS=1 HOME=%t.home timeout -k 1 120 %t2 gpu-leave 4-7 > %t.leave 2>&1
+RUN: grep -v -e '^\[' -e '^routes:' -e '^GPU memory' %t.leave \
+RUN:   | FileCheck %S/process-start-node.m --check-prefix=LEAVE --match-full-lines --strict-whitespace
+RUN: grep -e 'routes:' -e 'GPU memory' %t.leave | env LC_ALL=C sort \
+RUN:   | FileCheck %s --check-prefix=STATS --match-full-lines
+STATS:      GPU memory let go by 1 of 1 nodes
+STATS-NEXT: [g] GPU memory let go by 1 of 1 nodes
+STATS-NEXT: [g] routes: 0 in a kernel, 0 between GPUs, 0 between nodes, 1 through the hosts
+STATS-NEXT: routes: 0 in a kernel, 0 between GPUs, 1 between nodes, 1 through the hosts

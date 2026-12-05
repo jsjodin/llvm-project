@@ -76,6 +76,7 @@
 #include "process.h"
 
 #include "node.h"
+#include "node-routes.h"
 #include "fragment.h"
 #include "heap.h"
 #include "sha256.h"
@@ -121,12 +122,17 @@ enum Kind : std::uint32_t {
   kStarted = 14,
   kWhere = 15,
   kHere = 16,
+  kRoute = 17,
+  kRouted = 18,
+  kRelease = 19,
+  kReleased = 20,
 };
 
 // 0 had no cookie; 1 has the challenges; 2 has monitors and stops; 3 has
 // the job's start-up; 4 has start_node's `started`; 5 has the address in
-// `started`, and `where` and `here`.
-constexpr std::uint32_t kVersion{5};
+// `started`, and `where` and `here`; 6 has `route`, `routed`, `release` and
+// `released` (node-routes.h).
+constexpr std::uint32_t kVersion{6};
 constexpr std::size_t kChallengeBytes{32};
 constexpr std::size_t kHelloBytes{24 + kChallengeBytes};
 // What an answer's HMAC covers first, so that it is for nothing else.
@@ -283,6 +289,18 @@ struct Where {
   char address[320];
 };
 Where *wheres{nullptr};
+
+// A question to a peer that its answer is waited for: a `route`, or a
+// `release`, by its number (node-routes.h). Under the lock.
+struct Ask {
+  Ask *next;
+  std::uint64_t request;
+  Word high;
+  Word low;
+  bool answered;
+  NodeRouteAnswer answer;
+};
+Ask *asks{nullptr};
 
 // Set on a connection's reader thread, which asks no peer for an address:
 // the answer could be one it is to read itself.
@@ -1172,6 +1190,58 @@ bool HereFrame(Connection *c, const std::uint8_t *frame, std::size_t size) {
   return true;
 }
 
+// A peer's GPU process asks for a direct route to a process of this node
+// (node-routes.h). Answered on the reader's thread: attaching the peer's
+// memory takes no lock that waits for a GPU.
+bool RouteFrame(Connection *c, const std::uint8_t *frame, std::size_t size) {
+  if (size != 8 + sizeof(NodeRouteRequest)) {
+    return false;
+  }
+  NodeRouteRequest request;
+  std::memcpy(&request, frame + 8, sizeof request);
+  std::uint8_t answer[8 + sizeof(NodeRouteAnswer)]{};
+  NodeRouteAnswer routed{};
+  AnswerNodeRoute(c->peerHigh, c->peerLow, request, routed);
+  std::memcpy(answer, frame, 8);
+  std::memcpy(answer + 8, &routed, sizeof routed);
+  SendToPeer(c->peerHigh, c->peerLow, kRouted, answer, sizeof answer,
+      nullptr, 0);
+  return true;
+}
+
+// The answer to a question of this node's, `routed` or `released`: one for
+// no question waiting is dropped, as the question may have timed out.
+bool AnswerFrame(Connection *c, const std::uint8_t *frame, std::size_t size,
+    bool routed) {
+  if (size != (routed ? 8 + sizeof(NodeRouteAnswer) : 8)) {
+    return false;
+  }
+  std::uint64_t request{Get64(frame)};
+  pthread_mutex_lock(&lock);
+  for (Ask *a{asks}; a; a = a->next) {
+    if (a->request == request && IsPeer(c, a->high, a->low)) {
+      if (routed) {
+        std::memcpy(&a->answer, frame + 8, sizeof a->answer);
+      }
+      a->answered = true;
+      pthread_cond_broadcast(&changed);
+    }
+  }
+  pthread_mutex_unlock(&lock);
+  return true;
+}
+
+// A peer is about to exit: this node's kernels let go of its memory before
+// the answer (node-routes.h).
+bool ReleaseFrame(Connection *c, const std::uint8_t *frame, std::size_t size) {
+  if (size != 8) {
+    return false;
+  }
+  CloseNodeHops(c->peerHigh, c->peerLow, false);
+  SendToPeer(c->peerHigh, c->peerLow, kReleased, frame, 8, nullptr, 0);
+  return true;
+}
+
 // The job's table, from node 0, once: each rank's id and address.
 bool TableFrame(Connection *c, const std::uint8_t *frame, std::size_t size) {
   if (size < 8) {
@@ -1301,6 +1371,18 @@ void Read(Connection *c) {
       break;
     case kHere:
       valid = HereFrame(c, buffer, size);
+      break;
+    case kRoute:
+      valid = RouteFrame(c, buffer, size);
+      break;
+    case kRouted:
+      valid = AnswerFrame(c, buffer, size, true);
+      break;
+    case kRelease:
+      valid = ReleaseFrame(c, buffer, size);
+      break;
+    case kReleased:
+      valid = AnswerFrame(c, buffer, size, false);
       break;
     }
     if (!valid) {
@@ -2566,3 +2648,107 @@ extern "C" void merk_node_stop_node(std::int64_t high, std::int64_t low) {
 // started end, given 10 seconds. A program that started none does not wait,
 // and stays on its worker.
 extern "C" void merk_node_end_started(void) { EndStartedNodes(10); }
+
+namespace {
+
+// Whether a question to the node can still be answered: it is not lost, and
+// a connection to it is open or being made. Called with the lock held.
+bool Reachable(Word high, Word low) {
+  return !IsLost(high, low) &&
+      (CurrentOf(high, low) || OtherOf(nullptr, high, low, false));
+}
+
+// Waits with the lock held until the question is answered, the node is
+// unreachable, or `deadline` passes; then takes the question off the list.
+bool AwaitAnswer(Ask &ask, std::int64_t deadline) {
+  while (!ask.answered && Reachable(ask.high, ask.low) && Now() < deadline) {
+    std::int64_t soon{Now() + 100000000};
+    WaitUntil(soon < deadline ? soon : deadline);
+  }
+  for (Ask **a{&asks}; *a; a = &(*a)->next) {
+    if (*a == &ask) {
+      *a = ask.next;
+      break;
+    }
+  }
+  return ask.answered;
+}
+
+} // namespace
+
+namespace merkurius::runtime {
+
+// On the plugin's RPC server, for a GPU process's first send to a process of
+// the node, at most a few seconds: a timeout is the host route, which
+// costs that sender a TCP round trip a message instead.
+bool AskNodeRoute(Word high, Word low, const NodeRouteRequest &request,
+    NodeRouteAnswer &answer) {
+  pthread_once(&once, Initialize);
+  pthread_mutex_lock(&lock);
+  Ask ask{asks, ++requests, high, low, false, {}};
+  asks = &ask;
+  pthread_mutex_unlock(&lock);
+  std::uint8_t frame[8 + sizeof(NodeRouteRequest)];
+  Put64(frame, ask.request);
+  std::memcpy(frame + 8, &request, sizeof request);
+  bool sent{SendToPeer(high, low, kRoute, frame, sizeof frame, nullptr, 0)};
+  pthread_mutex_lock(&lock);
+  bool answered{
+      AwaitAnswer(ask, sent ? Now() + std::int64_t{5} * 1000000000 : 0)};
+  if (answered) {
+    answer = ask.answer;
+  }
+  pthread_mutex_unlock(&lock);
+  return answered;
+}
+
+} // namespace merkurius::runtime
+
+// As the program ends, before it exits: this node's GPUs let go of the
+// memory of the nodes they share it with, and then each of those nodes is
+// asked to let go of this node's, and answers once its kernels have, or is
+// lost (node-routes.h). A node that shares no GPU memory sends nothing.
+// Given 30 seconds; a node that has not answered by then is reported, and
+// this one exits anyway. How many let go, by an answer or by being lost,
+// which ends its kernels, of how many were asked, for MERK_ROUTE_STATS.
+extern "C" void merk_node_release_shared(
+    std::int64_t *answered, std::int64_t *asked) {
+  using namespace merkurius::runtime;
+  constexpr int kMostSharing{64};
+  Word nodes[kMostSharing][2];
+  int count{SharingNodes(nodes, kMostSharing)};
+  *answered = 0;
+  *asked = count;
+  if (count == 0) {
+    return;
+  }
+  CloseNodeHops(0, 0, true);
+  Ask questions[kMostSharing];
+  pthread_mutex_lock(&lock);
+  for (int i{0}; i < count; ++i) {
+    questions[i] = {asks, ++requests, nodes[i][0], nodes[i][1], false, {}};
+    asks = &questions[i];
+  }
+  pthread_mutex_unlock(&lock);
+  // A node that cannot be sent to is gone, and its kernels with it.
+  bool gone[kMostSharing]{};
+  for (int i{0}; i < count; ++i) {
+    std::uint8_t frame[8];
+    Put64(frame, questions[i].request);
+    gone[i] = !SendToPeer(questions[i].high, questions[i].low, kRelease,
+        frame, sizeof frame, nullptr, 0);
+  }
+  std::int64_t deadline{Now() + std::int64_t{30} * 1000000000};
+  pthread_mutex_lock(&lock);
+  for (int i{0}; i < count; ++i) {
+    if (AwaitAnswer(questions[i], gone[i] ? 0 : deadline) ||
+        !Reachable(questions[i].high, questions[i].low)) {
+      ++*answered;
+    } else {
+      std::fprintf(stderr,
+          "Merkurius runtime: a node sharing GPU memory with this one did "
+          "not let go of it before this node exited\n");
+    }
+  }
+  pthread_mutex_unlock(&lock);
+}

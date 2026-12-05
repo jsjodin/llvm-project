@@ -132,6 +132,8 @@ struct PlaceSlot {
 // queues, and in `peerCopies` the copies in send pools they made, less those
 // they gave back or dropped, which the program's end reports summed over
 // every kernel: a copy made by one kernel goes back in another's count.
+// `hops` is the GPU's HopTable, in its fine-grained memory, with the peer
+// path, which nodes of the machine use (see HopTable).
 struct PlaceTable {
   uint64_t end;
   uint64_t slots;
@@ -147,6 +149,28 @@ struct PlaceTable {
   int64_t peerSends;
   int64_t peerCopies;
   uint64_t groupBytes;
+  uint64_t hops;
+};
+
+// A GPU's hops to the other nodes of the machine whose memory its kernels
+// map (docs/INPROGRESS.md, Direct sends between the nodes of one machine),
+// in its fine-grained memory, for the program's life; PlaceTable's `hops`,
+// or 0 without the peer path. The host numbers the GPU's hops from 1 as
+// routes need them, one for each other node. A kernel holds a hop while it
+// touches that node's memory: as it sends into a peer queue there, reads a
+// copy from its send pool, or returns a copy to its return ring. It counts
+// itself in `inflight` with an add at system scope, then reads `closed`;
+// if that is set, it counts itself out and does without the other node,
+// dropping what it was to send or return. The host sets `closed` before
+// this node or that one exits, and waits until `inflight` is 0, so that
+// no kernel touches a node's memory after it is gone; it reads and writes
+// the words with the copy engine, as the host does not map the GPU's
+// memory.
+constexpr uint64_t kMostHops{64};
+
+struct HopTable {
+  alignas(64) uint64_t closed[kMostHops];
+  alignas(64) uint64_t inflight[kMostHops];
 };
 
 // The queue through which the process of a slot receives from the other
@@ -215,9 +239,16 @@ struct ProcessQueue {
 // receiver copies by its type_info. `copy` is the sender's block in its
 // pool that holds the copy, or 0 for a word or a term with no cells, and
 // `returnTo` the sending GPU's return ring, onto which the receiver puts
-// `copy` when it is done with it, or closes with it still queued. The
-// receiver knows the messages' kind, as a mailbox's are of one. A slot is
-// one line of the L2, 128 bytes.
+// `copy` when it is done with it, or closes with it still queued. `from`,
+// written and read only with a copy, is 0 for a sender of this node, and
+// for a sender on another node of the machine the receiving GPU's hop to
+// that node (HopTable), which the receiver holds while it reads the
+// sender's copy and returns it (docs/INPROGRESS.md, Direct sends between
+// the nodes of one machine).
+// Such a sender writes `message` and `returnTo` as the receiver's process
+// maps them; `copy` stays the sender's own address, which only it frees.
+// The receiver knows the messages' kind, as a mailbox's are of one. A slot
+// is one line of the L2, 128 bytes.
 //
 // The memory is NEVER FREED BEFORE THE PROGRAM ENDS. A sender on another
 // GPU keeps its route, the queue's address, for its life, and may send after
@@ -236,7 +267,7 @@ constexpr uint64_t kPeerQueueOpenBit{24};
 constexpr uint64_t kPeerQueueOpen{uint64_t{1} << kPeerQueueOpenBit};
 constexpr uint64_t kPeerQueueSenders{kPeerQueueOpen - 1};
 
-constexpr uint64_t kPeerInlineWords{12};
+constexpr uint64_t kPeerInlineWords{11};
 constexpr uint64_t kPeerInline{1};
 
 struct alignas(128) PeerQueueSlot {
@@ -244,6 +275,7 @@ struct alignas(128) PeerQueueSlot {
   uint64_t message;
   uint64_t copy;
   uint64_t returnTo;
+  uint64_t from;
   uint64_t words[kPeerInlineWords];
 };
 static_assert(sizeof(PeerQueueSlot) == 128);

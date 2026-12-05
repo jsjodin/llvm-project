@@ -34,6 +34,19 @@ extern "C" void merk_node_end_job(void);
 extern "C" void merk_node_bootstrap(void);
 extern "C" void merk_node_end_started(void);
 extern "C" void merk_process_run_main(void (*entry)(void));
+extern "C" void merk_node_release_shared(
+    std::int64_t *answered, std::int64_t *asked);
+extern "C" void merk_route_stats(std::int64_t released, std::int64_t sharing);
+
+// Before the program exits: no GPU kernel of another node of the machine
+// is left using this node's GPU memory, nor one of this node using
+// another's (runtime/node-routes.h); with MERK_ROUTE_STATS=1, its routes.
+static void ReleaseShared(void) {
+  std::int64_t answered{0};
+  std::int64_t asked{0};
+  merk_node_release_shared(&answered, &asked);
+  merk_route_stats(answered, asked);
+}
 extern "C" void merk_process_stop(void);
 
 namespace {
@@ -97,6 +110,7 @@ static void EndWithMain(void) {
   merk_main();
   merk_node_end_job();
   merk_node_end_started();
+  ReleaseShared();
   RunAll(finalisers);
   merk_process_stop();
   merkurius::runtime::CheckFreedAtEnd();
@@ -113,6 +127,7 @@ static void EndAsWorker(void) {
     exitStatus = 1;
   }
   merk_node_end_started();
+  ReleaseShared();
   RunAll(finalisers);
   merk_process_stop();
   merkurius::runtime::CheckFreedAtEnd();

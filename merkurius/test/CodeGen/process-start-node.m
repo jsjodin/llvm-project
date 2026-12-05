@@ -22,6 +22,12 @@
 % runs, and checks that the node ends as its standard input does. mmc cannot
 % be the oracle, as it has no process module.
 %
+% A node that leaves while a GPU process of this node sends to one of its
+% own directly (docs/INPROGRESS.md, Direct sends between the nodes of one
+% machine): the sender goes on, and its sends there are dropped, as to a
+% lost node, once the node has asked this one to let go of its memory
+% before it exited (process-start-node-gpu.test).
+%
 % RUN: merkc -O0 -fprocess-declarations %s -o %t0
 % RUN: merkc -O2 -fprocess-declarations %s -o %t2
 % RUN: rm -rf %t.home && mkdir %t.home
@@ -64,6 +70,12 @@
 % ORPHAN:the node ended with its starter
 %
 % GPU:g at gpu(0): 42
+%
+% LEAVE:before: 42
+% LEAVE-NEXT:sent: 41
+% LEAVE-NEXT:q ended: noconnection
+% LEAVE-NEXT:after: no answer
+% LEAVE-NEXT:sent: 7
 
 :- module process_start_node.
 :- interface.
@@ -107,6 +119,20 @@ gpu_next(Back, Self, !IO) :-
     ( if R = message(N), N \= 0 then
         send(Back, N + 1, !IO),
         gpu_next(Back, Self, !IO)
+    else
+        true
+    ).
+
+    % Sends each number but 0 on to Next, from a GPU, and tells Sent that it
+    % has; ends at 0.
+:- process gpu_sender(mailbox(int), mailbox(int)) receives int on gpu.
+
+gpu_sender(Next, Sent, Self, !IO) :-
+    receive(Self, any, infinity, R, !IO),
+    ( if R = message(N), N \= 0 then
+        send(Next, N, !IO),
+        send(Sent, N, !IO),
+        gpu_sender(Next, Sent, Self, !IO)
     else
         true
     ).
@@ -239,6 +265,14 @@ main(!IO) :-
         else
             io.write_string("g: " ++ error_text(Started) ++ "\n", !IO)
         )
+    else if Args = ["gpu-leave", Mask] then
+        start_node([], [name("g"),
+            environment("LIBOMPTARGET_AMDGPU_CU_MASK", Mask)], Started, !IO),
+        ( if Started = ok(G) then
+            gpu_leave(G, !IO)
+        else
+            io.write_string("g: " ++ error_text(Started) ++ "\n", !IO)
+        )
     else if Args = ["orphan" | GpuMask] then
         Options = ( if GpuMask = [Mask] then
             [name("orphan"), environment("LIBOMPTARGET_AMDGPU_CU_MASK", Mask)]
@@ -273,9 +307,38 @@ main(!IO) :-
         )
     else
         io.write_string("usage: start, third, command, errors, gpu MASK or " ++
-            "orphan [MASK]\n", !IO),
+            "gpu-leave MASK or orphan [MASK]\n", !IO),
         io.set_exit_status(1, !IO)
     ).
+
+    % A GPU process of this node sends to Q, one of G's, which answers
+    % Numbers; G is stopped, and once Q's monitor fires, the sender sends to
+    % Q again, which no one answers.
+:- pred gpu_leave(node::in, io::di, io::uo) is det.
+
+gpu_leave(G, !IO) :-
+    new_mailbox(Numbers, !IO),
+    spawn(at(G, gpu(0)), gpu_next(Numbers), Q, !IO),
+    new_mailbox(Sent, !IO),
+    spawn(gpu(0), gpu_sender(Q, Sent), Sender, !IO),
+    new_mailbox(Downs, !IO),
+    monitor(Q, Downs, (func(D) = D), _, !IO),
+    send(Sender, 41, !IO),
+    receive(Numbers, any, after(20000), R1, !IO),
+    io.write_string("before: " ++ number_text(R1) ++ "\n", !IO),
+    receive(Sent, any, after(20000), S1, !IO),
+    io.write_string("sent: " ++ number_text(S1) ++ "\n", !IO),
+    stop_node(G, !IO),
+    receive(Downs, any, after(20000), Down, !IO),
+    io.write_string("q ended: " ++
+        ( if Down = message(Info) then reason_text(reason(Info))
+        else "no down" ) ++ "\n", !IO),
+    send(Sender, 7, !IO),
+    receive(Numbers, any, after(500), R2, !IO),
+    io.write_string("after: " ++ number_text(R2) ++ "\n", !IO),
+    receive(Sent, any, after(20000), S2, !IO),
+    io.write_string("sent: " ++ number_text(S2) ++ "\n", !IO),
+    send(Sender, 0, !IO).
 
 :- func error_text(maybe_error(node)) = string.
 

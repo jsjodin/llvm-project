@@ -56,10 +56,14 @@
 #include "devices.h"
 #include "fragment.h"
 #include "liboffload.h"
+#include "machine.h"
+#include "node-routes.h"
+#include "node.h"
 #include "place.h"
 #include "process-images.h"
 #include "process.h"
 #include <algorithm>
+#include <atomic>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -216,6 +220,11 @@ struct PeerBlock {
   void *queues;
   std::uint64_t slots;
   PeerBlock *next;
+  // Whether `handle` holds its export, made the first time another node
+  // asks for a route to one of its queues (AnswerNodeRoute). Under
+  // nodeRoutesLock.
+  bool exported;
+  unsigned char handle[kShareHandleBytes];
 };
 
 // For each GPU, from its first kernel with the peer path: whether its peer
@@ -226,8 +235,19 @@ struct GpuPeer {
   bool ready;
   void *sendPool;
   std::uint64_t sendPoolBytes;
+  std::uint64_t returnsBytes;
+  // Its hops to other nodes of the machine (place.h, HopTable).
+  HopTable *hops;
   void *returns;
   PeerBlock *free;
+  // For routes to other nodes, under nodeRoutesLock: whether the exports
+  // of the pool and the ring are made, and the node of each hop, by its
+  // number, and whether it is closed.
+  bool exported;
+  unsigned char poolHandle[kShareHandleBytes];
+  unsigned char ringHandle[kShareHandleBytes];
+  Word hopNodes[kMostHops][2];
+  bool hopClosed[kMostHops];
 };
 GpuPeer gpuPeers[kMostGpus];
 
@@ -241,6 +261,70 @@ std::uint64_t processIncarnations{0};
 // waits for the server.
 pthread_mutex_t routesLock = PTHREAD_MUTEX_INITIALIZER;
 RunningProcess *routes{nullptr};
+
+// Routes to the processes of other nodes of the machine (node-routes.h),
+// with a lock of their own, which neither waits for a GPU nor is held while
+// a node is asked: the sending host asks on the plugin's RPC server, and
+// the answering host answers on a connection's reader.
+pthread_mutex_t nodeRoutesLock = PTHREAD_MUTEX_INITIALIZER;
+
+// The sending GPUs' routes to mailboxes of other nodes (node-routes.h).
+NodeRoute *nodeRoutes{nullptr};
+static_assert(kNodeRouteHandleWords == kHandleWords);
+
+// Memory of another node that a GPU of this node maps: a sending GPU's
+// pool and return ring, which a receiving GPU maps, by the sending node and
+// GPU; or a block of peer queues, which a sending GPU maps, by the
+// receiving node and the block's address there. Never unmapped before the
+// program ends, as the GPU's own peer memory is never freed (place.h,
+// PeerQueue); once a hop is closed, no kernel touches the node's memory.
+// Temporary (direct sends between the nodes of one machine, experiment 2,
+// docs/INPROGRESS.md): that a node keeps its mappings of a node that has
+// exited, or died, is safe only if the kernel driver keeps the memory while
+// it is mapped; experiment 2 decides whether a mapping must be released as
+// its hop closes instead.
+struct NodeMapping {
+  Word high;
+  Word low;
+  int gpu;
+  char pci[32];
+  std::uint64_t block;
+  void *pool;
+  void *ring;
+  NodeMapping *next;
+};
+NodeMapping *nodeMappings{nullptr};
+
+// The nodes this node shares GPU memory with, which it asks to let go of it
+// before it exits (merk_node_release_shared).
+struct SharingNode {
+  Word high;
+  Word low;
+  SharingNode *next;
+};
+SharingNode *sharingNodes{nullptr};
+
+// Once this node has closed all its hops, as it is about to exit: no new
+// hop is made, and routes to other nodes go through the hosts.
+bool hopsClosing{false};
+
+// The return rings of other nodes' GPUs that GPUs of this node map, for
+// copies by the copy engine out of those nodes' pools (PeerGpuOfReturns):
+// appended under nodeRoutesLock, read without it.
+constexpr int kMostMappedRings{256};
+struct MappedRing {
+  std::uint64_t ring;
+  int gpu;
+};
+MappedRing mappedRings[kMostMappedRings];
+int mappedRingCount{0};
+
+// The routes that senders asked for, by what they were, for
+// MERK_ROUTE_STATS.
+std::atomic<std::uint64_t> routesInKernel{0};
+std::atomic<std::uint64_t> routesBetweenGpus{0};
+std::atomic<std::uint64_t> routesBetweenNodes{0};
+std::atomic<std::uint64_t> routesThroughHosts{0};
 
 // The blocks of messages between GPU processes that the kernels the reaper
 // has freed left allocated (PlaceTable), with MERK_CHECK_DEVICE_MEMORY.
@@ -361,9 +445,20 @@ bool ReadyPeer(const Gpu &gpu) {
     DeviceFreeShareable(gpu.number, returns);
     return false;
   }
+  // The hops, which nodes of the machine use; without them, routes to
+  // other nodes go through the hosts.
+  auto *hops{static_cast<HopTable *>(
+      DeviceAllocateFine(gpu.number, sizeof(HopTable)))};
+  if (hops && !ZeroDevice(gpu.number, hops, sizeof(HopTable))) {
+    DeviceFreeFine(gpu.number, hops);
+    hops = nullptr;
+  }
   peer.sendPool = pool;
   peer.sendPoolBytes = bytes;
-  // Read by PeerGpuOfReturns on the RPC server's thread, without the lock.
+  peer.returnsBytes = ringBytes;
+  peer.hops = hops;
+  // Read by PeerGpuOfReturns on the RPC server's thread, without the lock,
+  // and by routes to other nodes: the words above are set before it.
   __atomic_store_n(&peer.returns, returns, __ATOMIC_RELEASE);
   peer.ready = true;
   return true;
@@ -408,7 +503,7 @@ PeerBlock *TakePeerBlock(const Gpu &gpu, std::uint64_t slots) {
     return nullptr;
   }
   auto *block{static_cast<PeerBlock *>(Malloc(sizeof(PeerBlock)))};
-  *block = {queues, slots, nullptr};
+  *block = {queues, slots, nullptr, false, {}};
   return block;
 }
 
@@ -971,6 +1066,7 @@ const char *Launch(const Gpu &gpu, const LoadedImage &image, std::uint32_t most,
     table->sendPool = reinterpret_cast<std::uint64_t>(peer.sendPool);
     table->sendPoolBytes = peer.sendPoolBytes;
     table->returns = reinterpret_cast<std::uint64_t>(peer.returns);
+    table->hops = reinterpret_cast<std::uint64_t>(peer.hops);
   }
   auto *place{static_cast<Place *>(Malloc(sizeof(Place)))};
   auto *processes{
@@ -1356,14 +1452,23 @@ bool EndKernel(int gpu) {
 // pools not given back, of every kernel (PlaceTable), with
 // MERK_CHECK_DEVICE_MEMORY.
 // The GPU whose return ring is `returns`, for a copy out of its send pool
-// (rpcCopyPeer); -1 if no GPU's is. On the plugin's RPC server, without
-// the lock, which a spawn may hold while it waits for the server: a GPU's
-// ring is set once, before any kernel can know it.
-int PeerGpuOfReturns(std::uint64_t returns) {
+// into `device`'s memory (rpcCopyPeer): a GPU of this node, or `device`
+// itself if `returns` is its mapping of another node's GPU's ring, as the
+// copy then reads the pool through `device`'s mapping; -1 if neither. On
+// the plugin's RPC server, without the lock, which a spawn may hold while
+// it waits for the server: a GPU's ring is set once, before any kernel can
+// know it, and a mapping is added before any message from it is sent.
+int PeerGpuOfReturns(std::uint64_t returns, int device) {
   for (int i{0}; i < kMostGpus; ++i) {
     void *ring{__atomic_load_n(&gpuPeers[i].returns, __ATOMIC_ACQUIRE)};
     if (ring && reinterpret_cast<std::uint64_t>(ring) == returns) {
       return i;
+    }
+  }
+  int mapped{__atomic_load_n(&mappedRingCount, __ATOMIC_ACQUIRE)};
+  for (int i{0}; i < mapped; ++i) {
+    if (mappedRings[i].ring == returns && mappedRings[i].gpu == device) {
+      return device;
     }
   }
   return -1;
@@ -1394,6 +1499,336 @@ std::int64_t PlaceMessageBlocks() {
   }
   pthread_mutex_unlock(&lock);
   return blocks;
+}
+
+} // namespace merkurius::runtime
+
+namespace {
+
+// The GPU's hop to the node: its number, made if it has none, or 0 if the
+// GPU has no hops, they are all taken, or this node is exiting. Under
+// nodeRoutesLock.
+std::uint64_t HopFor(int gpu, Word high, Word low) {
+  GpuPeer &peer{gpuPeers[gpu]};
+  if (!peer.hops || hopsClosing) {
+    return 0;
+  }
+  for (std::uint64_t i{1}; i < kMostHops; ++i) {
+    if (peer.hopNodes[i][0] == high && peer.hopNodes[i][1] == low) {
+      return i;
+    }
+  }
+  for (std::uint64_t i{1}; i < kMostHops; ++i) {
+    if (peer.hopNodes[i][0] == 0 && peer.hopNodes[i][1] == 0) {
+      peer.hopNodes[i][0] = high;
+      peer.hopNodes[i][1] = low;
+      return i;
+    }
+  }
+  return 0;
+}
+
+// Remembers that this node shares GPU memory with the node. Under
+// nodeRoutesLock.
+void AddSharing(Word high, Word low) {
+  for (SharingNode *n{sharingNodes}; n; n = n->next) {
+    if (n->high == high && n->low == low) {
+      return;
+    }
+  }
+  auto *n{static_cast<SharingNode *>(Malloc(sizeof(SharingNode)))};
+  *n = {high, low, sharingNodes};
+  sharingNodes = n;
+}
+
+// The GPU's exports of its pool and ring, made once: false if they cannot
+// be. Under nodeRoutesLock.
+bool ExportPeer(int gpu) {
+  GpuPeer &peer{gpuPeers[gpu]};
+  if (!peer.exported) {
+    peer.exported = DeviceExport(gpu, peer.sendPool, peer.poolHandle) &&
+        DeviceExport(gpu, peer.returns, peer.ringHandle);
+  }
+  return peer.exported;
+}
+
+// Whether the request's node is this one's machine, and runs this binary.
+bool SameMachineAndBinary(const NodeRouteRequest &request) {
+  std::uint8_t machine[kMachineIdBytes];
+  std::uint8_t binary[kBinaryIdBytes];
+  return MachineId(machine) && BinaryId(binary) &&
+      std::memcmp(machine, request.machine, kMachineIdBytes) == 0 &&
+      std::memcmp(binary, request.binary, kBinaryIdBytes) == 0;
+}
+
+// The receiving GPU's mapping of the sending GPU's pool and ring, made
+// once for each sending node and GPU: null if it cannot be. Under
+// nodeRoutesLock.
+NodeMapping *MapSender(
+    int gpu, Word high, Word low, const NodeRouteRequest &request) {
+  for (NodeMapping *m{nodeMappings}; m; m = m->next) {
+    if (m->pool && m->gpu == gpu && m->high == high && m->low == low &&
+        std::strncmp(m->pci, request.pci, sizeof m->pci) == 0) {
+      return m;
+    }
+  }
+  if (mappedRingCount == kMostMappedRings) {
+    return nullptr;
+  }
+  void *pool{DeviceImport(gpu, request.pool, request.poolBytes)};
+  void *ring{pool ? DeviceImport(gpu, request.ring, request.ringBytes)
+                  : nullptr};
+  if (!ring) {
+    if (pool) {
+      DeviceImportRelease(gpu, pool);
+    }
+    return nullptr;
+  }
+  auto *m{static_cast<NodeMapping *>(Malloc(sizeof(NodeMapping)))};
+  *m = {high, low, gpu, {}, 0, pool, ring, nodeMappings};
+  std::memcpy(m->pci, request.pci, sizeof m->pci);
+  nodeMappings = m;
+  mappedRings[mappedRingCount] = {reinterpret_cast<std::uint64_t>(ring), gpu};
+  __atomic_store_n(&mappedRingCount, mappedRingCount + 1, __ATOMIC_RELEASE);
+  return m;
+}
+
+// The sending GPU's mapping of a block of the receiving node's peer queues,
+// made once for each: null if it cannot be. Under nodeRoutesLock.
+void *MapBlock(int gpu, Word high, Word low, const NodeRouteAnswer &answer) {
+  for (NodeMapping *m{nodeMappings}; m; m = m->next) {
+    if (!m->pool && m->gpu == gpu && m->high == high && m->low == low &&
+        m->block == answer.block) {
+      return m->ring;
+    }
+  }
+  void *mapping{DeviceImport(gpu, answer.blockHandle, answer.blockBytes)};
+  if (!mapping) {
+    return nullptr;
+  }
+  auto *m{static_cast<NodeMapping *>(Malloc(sizeof(NodeMapping)))};
+  *m = {high, low, gpu, {}, answer.block, nullptr, mapping, nodeMappings};
+  nodeMappings = m;
+  return mapping;
+}
+
+// The route from the GPU, whose kernel's table is `table`, to the mailbox
+// of a process of another node, with the peer path: the route that an
+// earlier sender of the GPU got, or else the one that node answers
+// (node-routes.h). True for a direct one, with the peer queue as the GPU
+// maps it, the process's incarnation, and the words of `remote`
+// (device/device.cpp, Route); false for the route through the hosts. On
+// the plugin's RPC server, which waits for the answer.
+bool RouteToNode(const std::uint64_t *handle, int gpu,
+    const PlaceTable *table, std::uint64_t *peerQueue,
+    std::uint64_t *incarnation, std::uint64_t (&remote)[4]) {
+  if (gpu < 0 || gpu >= kMostGpus || table->peerQueues == 0 ||
+      table->hops == 0) {
+    return false;
+  }
+  auto answer{[&](const NodeRoute *r) {
+    if (r->direct) {
+      *peerQueue = r->queue;
+      *incarnation = r->incarnation;
+      std::copy(r->remote, r->remote + 4, remote);
+    }
+    return r->direct;
+  }};
+  pthread_mutex_lock(&nodeRoutesLock);
+  if (const NodeRoute *r{FindNodeRoute(nodeRoutes, gpu, handle)}) {
+    bool direct{answer(r)};
+    pthread_mutex_unlock(&nodeRoutesLock);
+    return direct;
+  }
+  GpuPeer &peer{gpuPeers[gpu]};
+  NodeRouteRequest request{};
+  std::copy(handle, handle + kHandleWords, request.handle);
+  bool asking{!hopsClosing && ExportPeer(gpu) && MachineId(request.machine) &&
+      BinaryId(request.binary) && DevicePciAddress(gpu, request.pci)};
+  if (asking) {
+    request.poolBytes = peer.sendPoolBytes;
+    request.ringBytes = peer.returnsBytes;
+    std::memcpy(request.pool, peer.poolHandle, kShareHandleBytes);
+    std::memcpy(request.ring, peer.ringHandle, kShareHandleBytes);
+  }
+  pthread_mutex_unlock(&nodeRoutesLock);
+  Word high{handle[0]};
+  Word low{handle[1]};
+  NodeRouteAnswer routed{};
+  bool direct{asking && AskNodeRoute(high, low, request, routed) &&
+      routed.direct};
+  pthread_mutex_lock(&nodeRoutesLock);
+  NodeRoute made{gpu, {}, false, 0, 0, {}, nullptr};
+  std::copy(handle, handle + kHandleWords, made.handle);
+  if (direct) {
+    void *block{MapBlock(gpu, high, low, routed)};
+    std::uint64_t hop{block ? HopFor(gpu, high, low) : 0};
+    // The other node shares this GPU's memory from its answer on, whatever
+    // this node makes of it.
+    AddSharing(high, low);
+    if (hop) {
+      made.direct = true;
+      made.queue = reinterpret_cast<std::uint64_t>(block) + routed.offset;
+      made.incarnation = routed.incarnation;
+      made.remote[0] =
+          routed.pool - reinterpret_cast<std::uint64_t>(peer.sendPool);
+      made.remote[1] = routed.ring;
+      made.remote[2] = hop;
+      made.remote[3] = routed.from;
+    }
+  }
+  NodeRoute *r{FindNodeRoute(nodeRoutes, gpu, handle)};
+  if (!r) {
+    r = static_cast<NodeRoute *>(Malloc(sizeof(NodeRoute)));
+    *r = made;
+    r->next = nodeRoutes;
+    nodeRoutes = r;
+  }
+  bool result{answer(r)};
+  pthread_mutex_unlock(&nodeRoutesLock);
+  return result;
+}
+
+} // namespace
+
+namespace merkurius::runtime {
+
+// The receiving side of RouteToNode, on a connection's reader thread: the
+// process of the handle must run here, on a GPU with the peer path, and the
+// sender be on this machine with this binary and a pool of the same bytes,
+// as every GPU's must be (place.h, ReturnRing); then this node maps the
+// sender's pool and ring, exports the process's block of peer queues, and
+// gives its GPU's hop to the sender's node.
+void AnswerNodeRoute(Word high, Word low, const NodeRouteRequest &request,
+    NodeRouteAnswer &answer) {
+  answer = {};
+  if (!PeerWanted() || !SameMachineAndBinary(request)) {
+    return;
+  }
+  int gpu{-1};
+  std::uint64_t peerQueue{0};
+  std::uint64_t incarnation{0};
+  PeerBlock *block{nullptr};
+  pthread_mutex_lock(&routesLock);
+  for (const RunningProcess *process{routes}; process;
+      process = process->nextRoute) {
+    if (std::equal(request.handle, request.handle + kHandleWords,
+            reinterpret_cast<const std::uint64_t *>(process->handle))) {
+      if (process->peerQueue != 0 && process->place->peerBlock) {
+        gpu = process->gpu;
+        peerQueue = process->peerQueue;
+        incarnation = process->incarnation;
+        block = process->place->peerBlock;
+      }
+      break;
+    }
+  }
+  pthread_mutex_unlock(&routesLock);
+  if (gpu < 0) {
+    return;
+  }
+  GpuPeer &peer{gpuPeers[gpu]};
+  if (!__atomic_load_n(&peer.returns, __ATOMIC_ACQUIRE) || !peer.hops ||
+      request.poolBytes != peer.sendPoolBytes ||
+      request.ringBytes != peer.returnsBytes) {
+    return;
+  }
+  pthread_mutex_lock(&nodeRoutesLock);
+  if (!block->exported) {
+    block->exported = DeviceExport(gpu, block->queues, block->handle);
+  }
+  NodeMapping *sender{block->exported ? MapSender(gpu, high, low, request)
+                                      : nullptr};
+  std::uint64_t hop{sender ? HopFor(gpu, high, low) : 0};
+  if (sender) {
+    AddSharing(high, low);
+  }
+  if (hop) {
+    auto base{reinterpret_cast<std::uint64_t>(block->queues)};
+    answer.direct = 1;
+    answer.incarnation = incarnation;
+    answer.block = base;
+    answer.blockBytes = block->slots * sizeof(PeerQueue);
+    answer.offset = peerQueue - base;
+    answer.pool = reinterpret_cast<std::uint64_t>(sender->pool);
+    answer.ring = reinterpret_cast<std::uint64_t>(sender->ring);
+    answer.from = hop;
+    std::memcpy(answer.blockHandle, block->handle, kShareHandleBytes);
+  }
+  pthread_mutex_unlock(&nodeRoutesLock);
+}
+
+// Sets each hop's `closed` by the copy engine, then reads its `inflight`
+// until it is 0, given 10 seconds (place.h, HopTable). The GPU's kernels
+// look at `closed` while they wait on the other node, so none holds a hop
+// for long once it is closed.
+void CloseNodeHops(Word high, Word low, bool all) {
+  struct Closed {
+    int gpu;
+    std::uint64_t hop;
+  };
+  Closed closed[kMostGpus * 4];
+  int count{0};
+  pthread_mutex_lock(&nodeRoutesLock);
+  if (all) {
+    hopsClosing = true;
+  }
+  for (int gpu{0}; gpu < kMostGpus; ++gpu) {
+    GpuPeer &peer{gpuPeers[gpu]};
+    if (!peer.hops) {
+      continue;
+    }
+    for (std::uint64_t i{1}; i < kMostHops; ++i) {
+      bool used{peer.hopNodes[i][0] != 0 || peer.hopNodes[i][1] != 0};
+      if (!used || peer.hopClosed[i] ||
+          (!all && (peer.hopNodes[i][0] != high ||
+                       peer.hopNodes[i][1] != low))) {
+        continue;
+      }
+      peer.hopClosed[i] = true;
+      std::uint64_t one{1};
+      CopyToDevice(gpu, &peer.hops->closed[i], &one, sizeof one);
+      if (count < static_cast<int>(sizeof closed / sizeof closed[0])) {
+        closed[count++] = {gpu, i};
+      }
+    }
+  }
+  pthread_mutex_unlock(&nodeRoutesLock);
+  std::timespec start{};
+  clock_gettime(CLOCK_MONOTONIC, &start);
+  for (int c{0}; c < count; ++c) {
+    HopTable *hops{gpuPeers[closed[c].gpu].hops};
+    for (;;) {
+      std::uint64_t inflight{0};
+      if (!CopyFromDevice(closed[c].gpu, &inflight,
+              &hops->inflight[closed[c].hop], sizeof inflight) ||
+          inflight == 0) {
+        break;
+      }
+      std::timespec now{};
+      clock_gettime(CLOCK_MONOTONIC, &now);
+      if (now.tv_sec - start.tv_sec >= 10) {
+        std::fprintf(stderr,
+            "Merkurius runtime: a GPU kernel still uses the memory of "
+            "another node after 10 seconds\n");
+        break;
+      }
+      std::timespec pause{0, 100000};
+      nanosleep(&pause, nullptr);
+    }
+  }
+}
+
+int SharingNodes(Word (*nodes)[2], int most) {
+  pthread_mutex_lock(&nodeRoutesLock);
+  int count{0};
+  for (SharingNode *n{sharingNodes}; n && count < most; n = n->next) {
+    nodes[count][0] = n->high;
+    nodes[count][1] = n->low;
+    ++count;
+  }
+  pthread_mutex_unlock(&nodeRoutesLock);
+  return count;
 }
 
 // Whether kernels on GPUs `a` and `b` of this node can each reach the
@@ -1429,15 +1864,20 @@ bool PeerPair(int a, int b) {
 //   another GPU of this node whose memory and the sender's GPU's each reach
 //   the other's, and both GPUs have their peer memory, 0 and the process's
 //   peer queue in `peerQueue`, with its incarnation (place.h, PeerQueue);
+// - or else, with the peer path, for a send of words or arrays to a process
+//   of another node of the machine, the route that node answers, with
+//   `remote` (RouteToNode);
 // - or 0, for a send through the host.
 // A process's mailbox is made at its spawn, so a sender that asks after it
-// has the handle finds it, and keeps one route for its life.
+// has the handle finds it, and keeps one route for its life. `sendKind` is
+// the messages' kind plus one, or 0 for a receive.
 std::uint64_t PlaceRoute(const std::uint64_t *handle, int device,
-    std::uint64_t table, std::uint64_t *incarnation,
-    std::uint64_t *peerQueue) {
+    std::uint64_t table, std::uint64_t sendKind, std::uint64_t *incarnation,
+    std::uint64_t *peerQueue, std::uint64_t (&remote)[4]) {
   std::uint64_t queue{0};
   *incarnation = 0;
   *peerQueue = 0;
+  bool here{false};
   pthread_mutex_lock(&routesLock);
   for (const RunningProcess *process{routes}; process;
       process = process->nextRoute) {
@@ -1449,6 +1889,7 @@ std::uint64_t PlaceRoute(const std::uint64_t *handle, int device,
     if (!same) {
       continue;
     }
+    here = true;
     if (process->gpu == device &&
         reinterpret_cast<std::uint64_t>(process->place->table) == table) {
       queue = process->queue;
@@ -1462,6 +1903,23 @@ std::uint64_t PlaceRoute(const std::uint64_t *handle, int device,
     break;
   }
   pthread_mutex_unlock(&routesLock);
+  // A term's copy holds addresses of the sender's, so terms go through the
+  // hosts (docs/INPROGRESS.md, Direct sends between the nodes of one
+  // machine, point 3).
+  bool toNode{false};
+  if (!here && sendKind != 0 && sendKind - 1 != kRingOfTerms &&
+      !IsThisNode(handle[0], handle[1])) {
+    toNode = RouteToNode(handle, device,
+        reinterpret_cast<const PlaceTable *>(table), peerQueue, incarnation,
+        remote);
+  }
+  if (sendKind != 0) {
+    (queue          ? routesInKernel
+        : toNode    ? routesBetweenNodes
+        : *peerQueue ? routesBetweenGpus
+                     : routesThroughHosts)
+        .fetch_add(1, std::memory_order_relaxed);
+  }
   return queue;
 }
 
@@ -1667,4 +2125,25 @@ extern "C" const char *merk_gpu_process_spawn(std::uint64_t typeInfo,
   *generation = h[3];
   *secret = h[4];
   return nullptr;
+}
+
+// As the program ends, with MERK_ROUTE_STATS=1: the routes that GPU
+// processes' sends took, by what they were (docs/INPROGRESS.md, Direct
+// sends between the nodes of one machine, point 7), and how many of the
+// nodes sharing GPU memory with this one let go of it before it exits, by
+// answering or ending (merk_node_release_shared), on stderr.
+extern "C" void merk_route_stats(std::int64_t released, std::int64_t sharing) {
+  const char *text{std::getenv("MERK_ROUTE_STATS")};
+  if (!text || std::strcmp(text, "1") != 0) {
+    return;
+  }
+  std::fprintf(stderr,
+      "routes: %llu in a kernel, %llu between GPUs, %llu between nodes, "
+      "%llu through the hosts\n",
+      static_cast<unsigned long long>(routesInKernel.load()),
+      static_cast<unsigned long long>(routesBetweenGpus.load()),
+      static_cast<unsigned long long>(routesBetweenNodes.load()),
+      static_cast<unsigned long long>(routesThroughHosts.load()));
+  std::fprintf(stderr, "GPU memory let go by %lld of %lld nodes\n",
+      static_cast<long long>(released), static_cast<long long>(sharing));
 }

@@ -133,6 +133,7 @@ using merkurius::runtime::kArenaClearWords;
 using merkurius::runtime::kBumpWords;
 using merkurius::runtime::kChunkBytes;
 using merkurius::runtime::kFailNumbers;
+using merkurius::runtime::HopTable;
 using merkurius::runtime::kGroupAbort;
 using merkurius::runtime::kNoRegionSlot;
 using merkurius::runtime::kPeerInline;
@@ -276,6 +277,7 @@ struct Arena {
   void *small[merkurius::runtime::kSmallClasses];
   uint64_t smallBytes;
   uint64_t returnRing;
+  uint64_t returnHop;
   uint64_t returnCount;
   uint64_t returnBytes;
   uint64_t returns[merkurius::runtime::kReturnBatch];
@@ -286,7 +288,7 @@ static_assert(sizeof(Arena) == kArenaClearWords * sizeof(uint64_t));
 static_assert(sizeof(ProcessJump) ==
     merkurius::runtime::kProcessJumpWords * sizeof(uint64_t));
 Arena arena{{nullptr, 0, 0}, {}, nullptr, nullptr, 0, 0, 0, nullptr, {}, 0, 0,
-    0, 0, {}, nullptr, {}};
+    0, 0, 0, {}, nullptr, {}};
 
 // In a region's image, by the slot of each region that runs (device-ring.h):
 // where its cells are bumped from, its teams' table if it is a target teams
@@ -366,6 +368,9 @@ uint64_t groupBytes{0};
 SendPool *sendPool{nullptr};
 uint64_t sendPoolBytes{0};
 ReturnRing *returnRing{nullptr};
+// The GPU's hops to other nodes of the machine (PlaceTable's `hops`), or
+// null.
+HopTable *hopTable{nullptr};
 
 // Counts blocks of messages that no process holds, if the kernel does.
 void CountBlocks(int64_t change) {
@@ -2289,6 +2294,10 @@ extern "C" [[gnu::always_inline]] void merk_device_place(PlaceTable *table) {
         reinterpret_cast<ReturnRing *>(__scoped_atomic_load_n(
             &table->returns, __ATOMIC_RELAXED, __MEMORY_SCOPE_SYSTEM)),
         __ATOMIC_RELAXED);
+    __atomic_store_n(&hopTable,
+        reinterpret_cast<HopTable *>(__scoped_atomic_load_n(
+            &table->hops, __ATOMIC_RELAXED, __MEMORY_SCOPE_SYSTEM)),
+        __ATOMIC_RELAXED);
     placeQueues[inTeam] = nullptr;
     placePeerQueues[inTeam] = nullptr;
     MakeQueue(table, wave);
@@ -3187,6 +3196,16 @@ struct Route {
   ProcessQueue *queue;
   PeerQueue *peer;
   uint64_t incarnation;
+  // For a peer route to another node of the machine (docs/INPROGRESS.md,
+  // Direct sends between the nodes of one machine): what is added to an
+  // address in this GPU's send pool to make the receiver's; this GPU's
+  // return ring as the receiver maps it; this GPU's hop to that node; and
+  // the receiving GPU's hop to this one, which the slot carries
+  // (PeerQueueSlot's `from`). All 0 for a route within the node.
+  uint64_t delta;
+  uint64_t returnTo;
+  uint64_t hop;
+  uint64_t from;
   uint64_t hostFirst;
   uint64_t peerFirst;
   RingEntry *entry;
@@ -3200,12 +3219,13 @@ bool RouteIs(const Route *route, const uint64_t *handle) {
       route->handle[4] == handle[4];
 }
 
-// The process's route to the mailbox, for a send or a receive. The last
-// route for each is kept in the team's local memory: a process mostly
-// receives from its own mailbox and sends to the same one again, and each
-// step down the list is a load from the GPU's memory, most of a microsecond
-// from one lane.
-Route *RouteOf(const uint64_t *handle, RouteUse use) {
+// The process's route to the mailbox, for a send of messages of `kind` or a
+// receive. The last route for each is kept in the team's local memory: a
+// process mostly receives from its own mailbox and sends to the same one
+// again, and each step down the list is a load from the GPU's memory, most
+// of a microsecond from one lane. The host is told the kind of a send, as a
+// route to another node is only for words and arrays (rpcRoute).
+Route *RouteOf(const uint64_t *handle, RouteUse use, uint64_t kind) {
   Route *&last{lastRoutes[use][__gpu_thread_id_x() / __gpu_num_lanes()]};
   if (last && RouteIs(last, handle)) {
     return last;
@@ -3220,6 +3240,7 @@ Route *RouteOf(const uint64_t *handle, RouteUse use) {
   ProcessQueue *queue{nullptr};
   PeerQueue *peer{nullptr};
   uint64_t incarnation{0};
+  uint64_t remote[4]{};
   {
     rpc::Client::Port port{__llvm_rpc_client.open<rpcRoute>()};
     port.send([&](rpc::Buffer *buffer, uint32_t) {
@@ -3229,11 +3250,15 @@ Route *RouteOf(const uint64_t *handle, RouteUse use) {
       buffer->data[5] = static_cast<uint64_t>(DeviceNumber());
       buffer->data[6] = reinterpret_cast<uint64_t>(
           __atomic_load_n(&placeTable, __ATOMIC_RELAXED));
+      buffer->data[7] = use == kRouteToSend ? kind + 1 : 0;
     });
     port.recv([&](rpc::Buffer *buffer, uint32_t) {
       queue = reinterpret_cast<ProcessQueue *>(buffer->data[0]);
       peer = reinterpret_cast<PeerQueue *>(buffer->data[2]);
       incarnation = queue ? buffer->data[1] : buffer->data[3];
+      for (int i{0}; i < 4; ++i) {
+        remote[i] = queue ? 0 : buffer->data[4 + i];
+      }
     });
   }
   auto *route{static_cast<Route *>(merk_device_alloc(sizeof(Route)))};
@@ -3243,6 +3268,10 @@ Route *RouteOf(const uint64_t *handle, RouteUse use) {
   route->queue = queue;
   route->peer = queue ? nullptr : peer;
   route->incarnation = incarnation;
+  route->delta = remote[0];
+  route->returnTo = remote[1];
+  route->hop = remote[2];
+  route->from = remote[3];
   route->hostFirst = 0;
   route->peerFirst = 0;
   route->entry = nullptr;
@@ -4028,21 +4057,69 @@ void LeavePeerQueue(PeerQueue *queue, bool inlinePut) {
       &queue->state, ~uint64_t{0}, __ATOMIC_RELAXED, kSystem);
 }
 
+// Holds the GPU's hop to another node of the machine, while this kernel
+// touches that node's memory: true, or false if the host has closed it, as
+// this node or that one is about to exit (place.h, HopTable). The add is
+// at system scope, so the host's copy engine reads it from memory; the
+// fence at the device's scope waits for it before the load of `closed`, so
+// that either the host's read of `inflight` sees the add, or this load sees
+// the host's `closed`, which it wrote before that read.
+bool EnterHop(uint64_t hop) {
+  HopTable *table{__atomic_load_n(&hopTable, __ATOMIC_RELAXED)};
+  __scoped_atomic_fetch_add(
+      &table->inflight[hop], 1, __ATOMIC_RELAXED, kSystem);
+  __scoped_atomic_thread_fence(__ATOMIC_SEQ_CST, kDevice);
+  if (__scoped_atomic_load_n(&table->closed[hop], __ATOMIC_RELAXED, kSystem) ==
+      0) {
+    return true;
+  }
+  __scoped_atomic_fetch_add(
+      &table->inflight[hop], ~uint64_t{0}, __ATOMIC_RELAXED, kSystem);
+  return false;
+}
+
+// Whether the host has closed the hop that this kernel holds: a sender
+// waiting on the other node's queue looks, so that it never waits for a
+// node that is going.
+bool HopClosed(uint64_t hop) {
+  HopTable *table{__atomic_load_n(&hopTable, __ATOMIC_RELAXED)};
+  return __scoped_atomic_load_n(
+             &table->closed[hop], __ATOMIC_RELAXED, kSystem) != 0;
+}
+
+// Lets the hop go: what this kernel wrote into the other node's memory is
+// done before the host can see the count fall. An add of -1, as in
+// FlushReturns.
+void LeaveHop(uint64_t hop) {
+  HopTable *table{__atomic_load_n(&hopTable, __ATOMIC_RELAXED)};
+  __scoped_atomic_thread_fence(__ATOMIC_RELEASE, kSystem);
+  __scoped_atomic_fetch_add(
+      &table->inflight[hop], ~uint64_t{0}, __ATOMIC_RELAXED, kSystem);
+}
+
 // Puts a message in the peer queue at the next position, waiting while its
 // slot still holds the message of a lap before. The release (PeerRelease)
 // writes the sender's copy back from its L2, if it has one, before the
 // receiver sees the slot. The sender writes the slot only once it has seen
 // it free, which the receiver frees after it has read it. A small array's
 // words go in the slot, across the link, as stores that do not wait for
-// each other.
-void PutPeer(PeerQueue *queue, const PeerCopy &peerCopy) {
+// each other. On a route to another node, the message's address and the
+// return ring are written as the receiver maps them (Route), and a sender
+// that waits for its slot gives up if its hop closes: false, and the
+// position stays unfilled, as the node at its other end is about to exit.
+bool PutPeer(PeerQueue *queue, const PeerCopy &peerCopy, const Route *route) {
   uint64_t message{peerCopy.message};
   PoolBlock *copy{peerCopy.copy};
   uint64_t position{
       __scoped_atomic_fetch_add(&queue->tail, 1, __ATOMIC_RELAXED, kSystem)};
   PeerQueueSlot &slot{queue->slots[position % kPeerQueueSlots]};
-  while (__scoped_atomic_load_n(&slot.sequence, __ATOMIC_RELAXED, kSystem) !=
-      position) {
+  for (uint32_t look{1};
+      __scoped_atomic_load_n(&slot.sequence, __ATOMIC_RELAXED, kSystem) !=
+      position;
+      ++look) {
+    if (route->hop && look % 64 == 0 && HopClosed(route->hop)) {
+      return false;
+    }
     __builtin_amdgcn_s_sleep(8);
   }
   if (const uint64_t *words{peerCopy.words}) {
@@ -4052,41 +4129,78 @@ void PutPeer(PeerQueue *queue, const PeerCopy &peerCopy) {
           &slot.words[i], words[i], __ATOMIC_RELAXED, kSystem);
     }
   }
+  uint64_t returnTo{0};
+  if (copy) {
+    message += route->delta;
+    returnTo = route->returnTo
+        ? route->returnTo
+        : reinterpret_cast<uint64_t>(
+              __atomic_load_n(&returnRing, __ATOMIC_RELAXED));
+  }
   __scoped_atomic_store_n(&slot.message, message, __ATOMIC_RELAXED, kSystem);
   __scoped_atomic_store_n(&slot.copy, reinterpret_cast<uint64_t>(copy),
       __ATOMIC_RELAXED, kSystem);
-  __scoped_atomic_store_n(&slot.returnTo,
-      copy ? reinterpret_cast<uint64_t>(
-                 __atomic_load_n(&returnRing, __ATOMIC_RELAXED))
-           : 0,
-      __ATOMIC_RELAXED, kSystem);
+  __scoped_atomic_store_n(&slot.returnTo, returnTo, __ATOMIC_RELAXED, kSystem);
+  // The receiver reads `from` only with a copy (TakePeer), so a word or an
+  // inline array pays no store for it.
+  if (copy) {
+    __scoped_atomic_store_n(
+        &slot.from, route->from, __ATOMIC_RELAXED, kSystem);
+  }
   PeerRelease(copy == nullptr);
   __scoped_atomic_store_n(
       &slot.sequence, position + 1, __ATOMIC_RELAXED, kSystem);
+  return true;
 }
 
 // Sends to the process of a peer route. A message to a process that has
-// ended goes nowhere, and its copy back into the pool.
+// ended goes nowhere, and its copy back into the pool. On a route to another
+// node, the sender holds its hop throughout (EnterHop); a message on a hop
+// that has closed goes nowhere too, as one to a lost node does. Copies to
+// another node are not counted (PlaceTable's `peerCopies`): its receiver
+// counts in its own node's tables.
 template <typename MakePeer>
 void PeerSend(Route *route, MakePeer makePeer) {
   PeerQueue *queue{route->peer};
   PeerCopy copy{makePeer()};
-  if (copy.copy) {
+  uint64_t hop{route->hop};
+  if (copy.copy && !hop) {
     CountPeer(&PlaceTable::peerCopies, 1);
   }
-  for (;;) {
+  auto discard{[&]() {
+    if (hop) {
+      CountPeer(&PlaceTable::peerCopies, 1);
+    }
+    DiscardCopy(copy.copy);
+  }};
+  if (hop && !EnterHop(hop)) {
+    discard();
+    return;
+  }
+  for (uint32_t look{1};; ++look) {
     int entered{EnterPeerQueue(queue, route->incarnation)};
     if (entered > 0) {
       break;
     }
-    if (entered == 0) {
-      DiscardCopy(copy.copy);
+    if (entered == 0 || (hop && look % 64 == 0 && HopClosed(hop))) {
+      if (hop) {
+        LeaveHop(hop);
+      }
+      discard();
       return;
     }
     __builtin_amdgcn_s_sleep(8);
   }
-  PutPeer(queue, copy);
+  if (!PutPeer(queue, copy, route)) {
+    LeavePeerQueue(queue, true);
+    LeaveHop(hop);
+    discard();
+    return;
+  }
   LeavePeerQueue(queue, copy.copy == nullptr);
+  if (hop) {
+    LeaveHop(hop);
+  }
   CountPeer(&PlaceTable::peerSends, 1);
 }
 
@@ -4094,9 +4208,12 @@ void PeerSend(Route *route, MakePeer makePeer) {
 // ring has a slot for each block its pool can hold, so it is never full;
 // every GPU's pool has the same bytes, so the receiver's own says how many.
 // The release orders the receiver's loads of the copy before the sender
-// can free it.
-void ReturnCopy(ReturnRing *ring, uint64_t copy) {
-  CountPeer(&PlaceTable::peerCopies, -1);
+// can free it. A copy from another node was not counted (PeerSend), and its
+// receiver holds the hop to that node.
+void ReturnCopy(ReturnRing *ring, uint64_t copy, uint64_t from) {
+  if (!from) {
+    CountPeer(&PlaceTable::peerCopies, -1);
+  }
   uint64_t slots{merkurius::runtime::ReturnRingSlots(
       __atomic_load_n(&sendPoolBytes, __ATOMIC_RELAXED))};
   uint64_t position{
@@ -4132,11 +4249,21 @@ void FlushReturns() {
   Arena *arena{CurrentArena()};
   uint64_t count{arena->returnCount};
   auto *ring{reinterpret_cast<ReturnRing *>(arena->returnRing)};
+  uint64_t hop{arena->returnHop};
   arena->returnCount = 0;
   arena->returnBytes = 0;
+  // Copies from another node go back while the process holds the hop
+  // there; once it has closed, that node is exiting, and they are dropped
+  // with its pool.
+  if (hop && !EnterHop(hop)) {
+    return;
+  }
   // A process that sends after each receive, as a relay does, holds one.
   if (count == 1) {
-    ReturnCopy(ring, arena->returns[0]);
+    ReturnCopy(ring, arena->returns[0], hop);
+    if (hop) {
+      LeaveHop(hop);
+    }
     return;
   }
   uint64_t slots{merkurius::runtime::ReturnRingSlots(
@@ -4189,6 +4316,10 @@ void FlushReturns() {
           __ATOMIC_RELAXED, kSystem);
     }
   }
+  if (hop) {
+    LeaveHop(hop);
+    return;
+  }
   // One add of -1 a copy, not one of -count: the compiler makes adding a
   // negative variable an atomic subtract, which PCIe has no operation for,
   // and the table is in host memory, where the subtract was lost.
@@ -4198,14 +4329,17 @@ void FlushReturns() {
 }
 
 // Holds the copy of an array of `bytes` to return to `ring` with the
-// process's batch, or returns it now if it is large.
-void HoldReturn(ReturnRing *ring, uint64_t copy, uint64_t bytes) {
+// process's batch, or returns it now if it is large. `from` is the hop to
+// the copy's node, or 0 for this node's (PeerQueueSlot), which the caller
+// holds; a batch is of one ring, so of one hop.
+void HoldReturn(ReturnRing *ring, uint64_t copy, uint64_t bytes,
+    uint64_t from) {
   uint64_t need{bytes + 2 * sizeof(uint64_t)};
   uint64_t block{need <= kSendPoolBlock
           ? kSendPoolBlock
           : uint64_t{1} << (64 - __builtin_clzll(need - 1))};
   if (block > kReturnHeldBytes) {
-    ReturnCopy(ring, copy);
+    ReturnCopy(ring, copy, from);
     return;
   }
   Arena *arena{CurrentArena()};
@@ -4215,6 +4349,7 @@ void HoldReturn(ReturnRing *ring, uint64_t copy, uint64_t bytes) {
     FlushReturns();
   }
   arena->returnRing = reinterpret_cast<uint64_t>(ring);
+  arena->returnHop = from;
   arena->returns[arena->returnCount++] = copy;
   holdsReturns[__gpu_thread_id_x() / __gpu_num_lanes()] = 1;
   arena->returnBytes += block;
@@ -4238,7 +4373,7 @@ void HoldReturn(ReturnRing *ring, uint64_t copy, uint64_t bytes) {
 // receiver's next loads of its own memory, its arena's for the array it
 // makes, each went to memory (docs/INPROGRESS.md, The cost of a message).
 PeerQueueSlot *TakePeer(PeerQueue *queue, uint64_t *message, uint64_t *copy,
-    uint64_t *returnTo) {
+    uint64_t *returnTo, uint64_t *from) {
   uint64_t head{peerHeads[__gpu_thread_id_x() / __gpu_num_lanes()]};
   PeerQueueSlot &slot{queue->slots[head % kPeerQueueSlots]};
   if (__scoped_atomic_load_n(&slot.sequence, __ATOMIC_RELAXED, kSystem) !=
@@ -4250,6 +4385,10 @@ PeerQueueSlot *TakePeer(PeerQueue *queue, uint64_t *message, uint64_t *copy,
   *copy = __scoped_atomic_load_n(&slot.copy, __ATOMIC_RELAXED, kSystem);
   *returnTo =
       __scoped_atomic_load_n(&slot.returnTo, __ATOMIC_RELAXED, kSystem);
+  // Only a message with a copy has its sender's node written (PutPeer).
+  *from = *copy
+      ? __scoped_atomic_load_n(&slot.from, __ATOMIC_RELAXED, kSystem)
+      : 0;
   if (*copy) {
     __scoped_atomic_thread_fence(__ATOMIC_ACQUIRE, kSystem);
   }
@@ -4272,8 +4411,13 @@ void FreePeerSlot(PeerQueue *queue, PeerQueueSlot *slot) {
 // own memory, and the sender's copy returned: an array as the host's ring
 // gives one (TakeArrayFromHost), from the slot if it is small, a term by
 // its type_info into the arena.
+//
+// A message from another node with a copy in its send pool is read and
+// returned while the receiver holds its hop (`hop`, the slot's `from`),
+// which the caller has entered.
 uint64_t DeliverPeer(uint64_t kind, uint64_t message, uint64_t copy,
-    uint64_t returnTo, const void *typeInfo, const PeerQueueSlot *slot) {
+    uint64_t returnTo, uint64_t hop, const void *typeInfo,
+    const PeerQueueSlot *slot) {
   uint64_t result{message};
   if (kind == kRingOfArrays) {
     auto *from{message == kPeerInline
@@ -4294,7 +4438,7 @@ uint64_t DeliverPeer(uint64_t kind, uint64_t message, uint64_t copy,
     }
     result = reinterpret_cast<uint64_t>(array);
     if (copy) {
-      HoldReturn(reinterpret_cast<ReturnRing *>(returnTo), copy, bytes);
+      HoldReturn(reinterpret_cast<ReturnRing *>(returnTo), copy, bytes, hop);
       return result;
     }
   } else if (kind == kRingOfTerms) {
@@ -4305,7 +4449,7 @@ uint64_t DeliverPeer(uint64_t kind, uint64_t message, uint64_t copy,
         memory);
   }
   if (copy) {
-    ReturnCopy(reinterpret_cast<ReturnRing *>(returnTo), copy);
+    ReturnCopy(reinterpret_cast<ReturnRing *>(returnTo), copy, hop);
   }
   return result;
 }
@@ -4348,11 +4492,15 @@ void ClosePeerQueue(PeerQueue *queue) {
     uint64_t message{0};
     uint64_t copy{0};
     uint64_t returnTo{0};
+    uint64_t from{0};
     while (PeerQueueSlot *slot{
-        TakePeer(queue, &message, &copy, &returnTo)}) {
+        TakePeer(queue, &message, &copy, &returnTo, &from)}) {
       FreePeerSlot(queue, slot);
-      if (copy) {
-        ReturnCopy(reinterpret_cast<ReturnRing *>(returnTo), copy);
+      if (copy && (!from || EnterHop(from))) {
+        ReturnCopy(reinterpret_cast<ReturnRing *>(returnTo), copy, from);
+        if (from) {
+          LeaveHop(from);
+        }
       }
     }
   }};
@@ -4384,7 +4532,7 @@ Sent DirectSend(
     return Sent::kHost;
   }
   FlushReturns();
-  Route *route{RouteOf(handle, kRouteToSend)};
+  Route *route{RouteOf(handle, kRouteToSend, kind)};
   ProcessQueue *queue{route->queue};
   if (!queue) {
     if (route->peer) {
@@ -4440,7 +4588,7 @@ int DirectReceive(const uint64_t *handle, uint64_t kind, int64_t milliseconds,
   }
   ProcessQueue *own{placeQueues[__gpu_thread_id_x() / __gpu_num_lanes()]};
   PeerQueue *peer{placePeerQueues[__gpu_thread_id_x() / __gpu_num_lanes()]};
-  Route *route{RouteOf(handle, kRouteToReceive)};
+  Route *route{RouteOf(handle, kRouteToReceive, 0)};
   if (!own || route->queue != own) {
     FlushReturns();
     return -1;
@@ -4450,9 +4598,17 @@ int DirectReceive(const uint64_t *handle, uint64_t kind, int64_t milliseconds,
     uint64_t queued{0};
     uint64_t copy{0};
     uint64_t returnTo{0};
+    uint64_t from{0};
     PeerQueueSlot *slot{
-        peer ? TakePeer(peer, &queued, &copy, &returnTo) : nullptr};
+        peer ? TakePeer(peer, &queued, &copy, &returnTo, &from) : nullptr};
     if (!slot) {
+      return false;
+    }
+    // A copy in the send pool of a node that is exiting is not there to
+    // read: the message is dropped, as one from a lost node is.
+    bool holdsHop{copy && from};
+    if (holdsHop && !EnterHop(from)) {
+      FreePeerSlot(peer, slot);
       return false;
     }
     // Only a small array is read from the slot; the rest free it first.
@@ -4460,7 +4616,11 @@ int DirectReceive(const uint64_t *handle, uint64_t kind, int64_t milliseconds,
     if (!inSlot) {
       FreePeerSlot(peer, slot);
     }
-    *message = DeliverPeer(kind, queued, copy, returnTo, typeInfo, slot);
+    *message =
+        DeliverPeer(kind, queued, copy, returnTo, from, typeInfo, slot);
+    if (holdsHop) {
+      LeaveHop(from);
+    }
     if (inSlot) {
       FreePeerSlot(peer, slot);
     }
