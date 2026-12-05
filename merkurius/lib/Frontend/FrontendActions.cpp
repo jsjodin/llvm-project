@@ -23,6 +23,7 @@
 #include "merkurius/Semantics/check-determinism.h"
 #include "merkurius/Semantics/check-foreign.h"
 #include "merkurius/Semantics/check-gpu-code.h"
+#include "merkurius/Semantics/check-host-access.h"
 #include "merkurius/Semantics/check-modes.h"
 #include "merkurius/Semantics/check-pragmas.h"
 #include "merkurius/Semantics/check-purity.h"
@@ -841,6 +842,8 @@ Analysed Analyse(CompilerInstance &ci, Resolved &r) {
       std::move(kept.determinism)};
   semantics::CheckGpuCode(*r.tree, r.tokens, *modes, *determinism,
       modes->constructors(), types->types(), r.messages);
+  semantics::CheckHostAccess(
+      r.tokens, *modes, *determinism, frontend.mmcUniqueness, r.messages);
   return {std::move(types), std::move(modes), std::move(determinism),
       std::move(translation)};
 }

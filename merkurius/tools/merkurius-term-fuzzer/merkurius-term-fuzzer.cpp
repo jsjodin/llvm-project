@@ -33,6 +33,7 @@
 #include "merkurius/Parser/unparse.h"
 #include "merkurius/Semantics/check-determinism.h"
 #include "merkurius/Semantics/check-gpu-code.h"
+#include "merkurius/Semantics/check-host-access.h"
 #include "merkurius/Semantics/check-uniqueness.h"
 #include "merkurius/Semantics/check-modes.h"
 #include "merkurius/Semantics/check-purity.h"
@@ -185,6 +186,8 @@ Unparsed ConvertAndUnparse(llvm::StringRef text, Config config) {
   merkurius::semantics::CheckUniqueness(tokens, *modes, *determinism, messages);
   merkurius::semantics::CheckGpuCode(expanded, tokens, *modes, *determinism,
       modes->constructors(), checking->types(), messages);
+  merkurius::semantics::CheckHostAccess(
+      tokens, *modes, *determinism, /*mmcUniqueness=*/false, messages);
   merkurius::semantics::AnalysePolymorphism(*checking, *modes, *determinism);
   return result;
 }

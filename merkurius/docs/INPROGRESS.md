@@ -11361,15 +11361,20 @@ the row "Independent iterations" that the backup slide marks as not checked.
 
 ### Steps
 
-Steps 1 and 2 are the ones decided; 3 to 5 wait (above). Step 0, the
-region's end on the exception path, is built (design document, Target regions,
-"Data regions").
+Step 2 is the one decided; 3 to 5 wait (above). Step 0, the region's end on
+the exception path, and step 1, the host-touch analysis, are built (design
+document, Target regions, "Data regions"). What step 1 left to step 2:
 
-1. The host-touch analysis and the error in data regions, with the
-   reproduction as a test: the error at compile time, and the corrected
-   programs (the write in a target region; two regions around a host write)
-   run sequentially and on the gfx1030.
-2. The pragma for other modules' procedures, checked in their own module.
+- The run-time check that a state variable leaves as the array that came in
+  is reached only through a broken `no_host_access` promise now, as every
+  other replacement is a host use. `CodeGen/omp-target-data-replaced.m`
+  expects the static error until step 2's test runs such a procedure.
+- `merkurius-llms/decode/src/matvec.m` passes its output to the
+  `foreign_proc` `seconds_since` in a data region, only as a dependency, which
+  the check reports; it needs the directive.
+
+2. The comment directive `no_host_access` for other modules' procedures and
+   foreign_procs, checked in their own module where it can be.
 3. The table of owned arrays, with its error, testable on one GPU with a
    target region on the initial device, `device(omp_get_initial_device())`,
    as the second device.
