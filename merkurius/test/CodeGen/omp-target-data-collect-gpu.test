@@ -1,0 +1,11 @@
+The program of omp-target-data-collect.m on the machine's GPU, where a moved
+array matters: the region mapped it at its old address. Before the collector
+kept a mapped array in place, the region threw that the array had been
+replaced, even without a collection at each allocation.
+REQUIRES: amdgpu-gpu
+
+RUN: merkc -O2 -fopenmp -fdo-loops --offload-arch=%offload-arch %libomp-flags %S/omp-target-data-collect.m -o %t
+RUN: %libomp-env OMP_TARGET_OFFLOAD=MANDATORY %t \
+RUN:   | FileCheck %S/omp-target-data-collect.m --check-prefix=OUTPUT --match-full-lines
+RUN: %libomp-env OMP_TARGET_OFFLOAD=MANDATORY MERK_GC_EVERY_ALLOC=1 %t \
+RUN:   | FileCheck %S/omp-target-data-collect.m --check-prefix=OUTPUT --match-full-lines

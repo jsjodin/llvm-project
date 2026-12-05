@@ -19,6 +19,7 @@
 //
 //===----------------------------------------------------------------------===//
 
+#include "data_region.h"
 #include "descriptor.h"
 #include "process.h"
 #include "walk.h"
@@ -50,24 +51,6 @@ struct TryFrame {
   std::uint16_t control;
 };
 
-// A target data region's record, in its procedure's frame, which code
-// generation fills (MLIRGenOpenMP.cpp, TargetData): its device, -1 for the
-// default one, and each array's pointer and bytes as the region mapped
-// them, by which libomptarget finds the mappings, even if the array has
-// moved since.
-struct DataRegion {
-  DataRegion *previous;
-  // The innermost try when the region started: a throw to it, or past it,
-  // leaves the region.
-  TryFrame *innermost;
-  std::int64_t device;
-  std::int64_t count;
-  struct {
-    void *pointer;
-    std::int64_t bytes;
-  } arrays[];
-};
-
 } // namespace merkurius::runtime
 
 using namespace merkurius::runtime;
@@ -90,8 +73,7 @@ thread_local DataRegion *threadDataRegions{nullptr};
 
 DataRegion *&DataRegions() {
   Process *process{CurrentProcess()};
-  return process ? reinterpret_cast<DataRegion *&>(process->dataRegions)
-                 : threadDataRegions;
+  return process ? process->dataRegions : threadDataRegions;
 }
 
 // Ends a region a throw leaves: each array's mapping is released, as the

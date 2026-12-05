@@ -57,6 +57,9 @@ struct ChunkLink;
 // A try's handler, in its entry's frame (exception.cpp).
 struct TryFrame;
 
+// A target data region's record (data_region.h).
+struct DataRegion;
+
 struct Process {
   // The next free byte of its heap and that chunk's end, while it does not
   // run; null for a process that has not allocated.
@@ -122,7 +125,7 @@ struct Process {
   // Its innermost try, or null (exception.cpp).
   TryFrame *tries{nullptr};
   // Its innermost target data region, or null (exception.cpp).
-  void *dataRegions{nullptr};
+  DataRegion *dataRegions{nullptr};
   // Its receive goals' state, or null before its first (mailbox.cpp,
   // merk_select_begin).
   void *select{nullptr};
