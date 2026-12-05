@@ -11812,8 +11812,7 @@ A running program starts a new node, modelled on Erlang's `peer` module.
   the user's to decide; `sh -c 'exec "$@"'` stands in for the command,
   which takes the same non-local path. `srun`. Sending the binary. A
   "different binary on Host" check: needs the binary identity of step 5.
-  Started nodes are not in `nodes/3`, and third nodes cannot reach them
-  (step 6).
+  Started nodes are not in `nodes/3`; third nodes reach them since step 6.
 - Tests: `CodeGen/process-start-node.m`: two local nodes with spawned
   kinds, output prefixes, the environment option, `stop_node`, finalisers;
   the command stand-in; the two errors; `Inputs/start-node-orphan.sh` kills
@@ -11834,6 +11833,32 @@ A running program starts a new node, modelled on Erlang's `peer` module.
    closure at another node, for the host's code.
 6. Address lookup through the starter, so that third nodes reach a node
    that `start_node` made.
+
+**Step 6 built 2026-12-05** (design document, Remote mailboxes, "Jobs"):
+
+- A started node listens before it connects back, on the host a job's node
+  would use (loopback if its starter's address is), and sends its address
+  in `started`. Its starter keeps it in an address book (`Known`), with the
+  starter's own address on the started node.
+- A send, lookup or monitor to a node with no connection dials it if this
+  node knows its address: from the job's table, as before, or the book.
+  Otherwise it asks every peer with a current connection, `where` (frame
+  15) with the node's id, and each answers `here` (frame 16) with an
+  address or none from its own table and book; the first address is dialed
+  and kept. It waits for every answer, up to ten seconds. Protocol version
+  5.
+- So a node's sibling is reached through their starter, and a node that a
+  started node started, through that node: the nodes that know an address
+  are the ones that started or tabled the node, and a handle reaches a
+  third node only through such a chain.
+- **Not asked from a connection's reader thread:** a message that a reader
+  forwards to a node with no connection is dropped, as before, unless the
+  address is known, since the answer could be one that reader is to read.
+- **Not built:** asking further than this node's peers (no flooding); a
+  name for a node.
+- Tests: `CodeGen/process-start-node.m`, `third`: a process on a sends to
+  one on its sibling b; a process on a starts a1, and this node sends to a
+  process there.
 
 The tests and benchmarks that use `two-nodes.py` and `pair.py` move to
 `merkrun` as steps 1 to 3 land; `pingpong`'s `-processes` runs then spawn

@@ -7,6 +7,11 @@
 % with noconnection when stop_node stops b, as Erlang's does when a node
 % goes; a ends with this node. Both run their finalisers.
 %
+% Third nodes (Nodes, step 6): a process on a sends to one on b, its
+% sibling, whose address a asks its starter for; and a process on a starts
+% a1, whose address this node asks a for before it sends there. a1's output
+% comes through a's, after both names.
+%
 % A command that runs the node, as ssh would, sh -c 'exec "$@"', makes the
 % starter listen on the address another machine reaches it by, its host
 % name, not on loopback.
@@ -26,6 +31,8 @@
 % RUN: env HOME=%t.home timeout 120 %t2 start > %t.out2 2>&1
 % RUN: grep -v '^\[' %t.out2 | FileCheck %s --check-prefix=MAIN --match-full-lines --strict-whitespace
 % RUN: grep '^\[' %t.out2 | env LC_ALL=C sort | FileCheck %s --check-prefix=NODES --match-full-lines --strict-whitespace
+% RUN: env HOME=%t.home timeout 120 %t0 third 2>&1 | env LC_ALL=C sort | FileCheck %s --check-prefix=THIRD --match-full-lines --strict-whitespace
+% RUN: env HOME=%t.home timeout 120 %t2 third 2>&1 | env LC_ALL=C sort | FileCheck %s --check-prefix=THIRD --match-full-lines --strict-whitespace
 % RUN: env HOME=%t.home timeout 120 %t2 command 2>&1 | env LC_ALL=C sort | FileCheck %s --check-prefix=COMMAND --match-full-lines --strict-whitespace
 % RUN: env HOME=%t.home timeout 120 %t2 errors 2>&1 | FileCheck %s --check-prefix=ERRORS --match-full-lines --strict-whitespace
 % RUN: env HOME=%t.home timeout 120 sh %S/Inputs/start-node-orphan.sh %t2 | FileCheck %s --check-prefix=ORPHAN --match-full-lines --strict-whitespace
@@ -40,6 +47,12 @@
 % NODES-NEXT:[a] greeter says "hello"
 % NODES-NEXT:[b] finalised
 % NODES-NEXT:[b] greeter says ""
+%
+% THIRD:[a] [a1] finalised
+% THIRD-NEXT:[a] finalised
+% THIRD-NEXT:[b] finalised
+% THIRD-NEXT:from a through b: 41
+% THIRD-NEXT:from a1: 701
 %
 % COMMAND:[c] finalised
 % COMMAND-NEXT:[c] greeter says ""
@@ -98,6 +111,44 @@ gpu_next(Back, Self, !IO) :-
         true
     ).
 
+    % Sends each number times ten on to Next.
+:- process forwarder(mailbox(int)) receives int.
+
+forwarder(Next, Self, !IO) :-
+    receive(Self, any, infinity, R, !IO),
+    ( if R = message(N) then
+        send(Next, N * 10, !IO),
+        forwarder(Next, Self, !IO)
+    else
+        true
+    ).
+
+    % Answers each number with the next.
+:- process incrementer(mailbox(int)) receives int.
+
+incrementer(Back, Self, !IO) :-
+    receive(Self, any, infinity, R, !IO),
+    ( if R = message(N) then
+        send(Back, N + 1, !IO),
+        incrementer(Back, Self, !IO)
+    else
+        true
+    ).
+
+    % Starts a node of its own, a1, spawns an incrementer there that answers
+    % Back, and gives its mailbox to Report.
+:- process sub_starter(mailbox(int), mailbox(mailbox(int))) receives int.
+
+sub_starter(Back, Report, Self, !IO) :-
+    start_node([], [name("a1")], Started, !IO),
+    ( if Started = ok(A1) then
+        spawn(at(A1, host), incrementer(Back), Incrementer, !IO),
+        send(Report, Incrementer, !IO)
+    else
+        true
+    ),
+    receive(Self, any, infinity, _, !IO).
+
     % Answers with this node's process id.
 :- process pid_teller(mailbox(int)) receives int.
 
@@ -129,6 +180,32 @@ main(!IO) :-
     io.command_line_arguments(Args, !IO),
     ( if Args = ["start"] then
         start_two(!IO)
+    else if Args = ["third"] then
+        start_node([], [name("a")], StartedA, !IO),
+        start_node([], [name("b")], StartedB, !IO),
+        ( if StartedA = ok(A), StartedB = ok(B) then
+            new_mailbox(Numbers, !IO),
+            spawn(at(B, host), incrementer(Numbers), OnB, !IO),
+            spawn(at(A, host), forwarder(OnB), OnA, !IO),
+            send(OnA, 4, !IO),
+            receive(Numbers, any, after(20000), R1, !IO),
+            io.write_string("from a through b: " ++ number_text(R1) ++ "\n",
+                !IO),
+            new_mailbox(Reports, !IO),
+            spawn(at(A, host), sub_starter(Numbers, Reports), _, !IO),
+            receive(Reports, any, after(20000), R2, !IO),
+            ( if R2 = message(OnA1) then
+                send(OnA1, 700, !IO),
+                receive(Numbers, any, after(20000), R3, !IO),
+                io.write_string("from a1: " ++ number_text(R3) ++ "\n", !IO)
+            else
+                io.write_string("no mailbox on a1\n", !IO)
+            ),
+            io.flush_output(!IO)
+        else
+            io.write_string("a: " ++ error_text(StartedA) ++ ", b: " ++
+                error_text(StartedB) ++ "\n", !IO)
+        )
     else if Args = ["command"] then
         start_node(["sh", "-c", "exec \"$@\"", "sh"], [name("c")], Started,
             !IO),
@@ -195,7 +272,7 @@ main(!IO) :-
             io.write_string("orphan: " ++ error_text(Started) ++ "\n", !IO)
         )
     else
-        io.write_string("usage: start, command, errors, gpu MASK or " ++
+        io.write_string("usage: start, third, command, errors, gpu MASK or " ++
             "orphan [MASK]\n", !IO),
         io.set_exit_status(1, !IO)
     ).
@@ -234,6 +311,11 @@ start_two(!IO) :-
         io.write_string("a: " ++ error_text(StartedA) ++ ", b: " ++
             error_text(StartedB) ++ "\n", !IO)
     ).
+
+:- func number_text(received(int)) = string.
+
+number_text(message(N)) = int_to_string(N).
+number_text(timeout) = "no answer".
 
 :- func greeting_text(received(greeting)) = string.
 

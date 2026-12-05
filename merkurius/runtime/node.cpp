@@ -119,11 +119,14 @@ enum Kind : std::uint32_t {
   kTable = 12,
   kEnd = 13,
   kStarted = 14,
+  kWhere = 15,
+  kHere = 16,
 };
 
 // 0 had no cookie; 1 has the challenges; 2 has monitors and stops; 3 has
-// the job's start-up; 4 has start_node's `started`.
-constexpr std::uint32_t kVersion{4};
+// the job's start-up; 4 has start_node's `started`; 5 has the address in
+// `started`, and `where` and `here`.
+constexpr std::uint32_t kVersion{5};
 constexpr std::size_t kChallengeBytes{32};
 constexpr std::size_t kHelloBytes{24 + kChallengeBytes};
 // What an answer's HMAC covers first, so that it is for nothing else.
@@ -258,6 +261,35 @@ std::uint64_t peerCount{0};
 std::uint64_t requests{0};
 Pending *pendings{nullptr};
 std::int64_t tickTime{60 * std::int64_t{1000000000}};
+
+// The addresses this node knows of nodes outside its job's table
+// (docs/INPROGRESS.md, Nodes, step 6): of those it started, from their
+// `started`, and of those its peers told it of, in `here`; under `lock`.
+struct Known {
+  Known *next;
+  Word high;
+  Word low;
+  char address[320];
+};
+Known *knowns{nullptr};
+
+// A `where` waiting for its peers' answers: the first address, or none once
+// every peer asked has said it knows none.
+struct Where {
+  Where *next;
+  std::uint64_t request;
+  std::uint64_t waiting;
+  bool found;
+  char address[320];
+};
+Where *wheres{nullptr};
+
+// Set on a connection's reader thread, which asks no peer for an address:
+// the answer could be one it is to read itself.
+thread_local bool onReader{false};
+
+bool AddressOf(Word high, Word low, char (&address)[320]);
+void Remember(Word high, Word low, const char *address);
 
 // The job this node was started in (docs/INPROGRESS.md, Nodes, step 1): its
 // nodes by rank, with the addresses they listen on, under `lock`. Node 0
@@ -731,10 +763,11 @@ void Decide(Connection *c) {
 
 // The frame goes on the peer's current connection, waiting while a
 // connection to it is still to be decided on; false if there is none.
-bool DialMember(Word high, Word low);
+bool DialKnown(Word high, Word low);
 
-// A node of the job's table with no connection is connected to first, so
-// that a handle that came from a third node works.
+// A node with no connection is connected to first, if this node knows its
+// address or a peer tells it (DialKnown), so that a handle that came from a
+// third node works.
 bool SendToPeer(Word high, Word low, std::uint32_t kind, const void *head,
     std::size_t headBytes, const void *body, std::size_t bodyBytes) {
   bool dialed{false};
@@ -747,7 +780,7 @@ bool SendToPeer(Word high, Word low, std::uint32_t kind, const void *head,
     }
     pthread_mutex_unlock(&lock);
     if (!c) {
-      if (!dialed && DialMember(high, low)) {
+      if (!dialed && DialKnown(high, low)) {
         dialed = true;
         continue;
       }
@@ -1068,10 +1101,75 @@ bool EndFrame(Connection *c, std::size_t size) {
   return valid;
 }
 
-// A node that this one started has connected back with its token.
+// A node that this one started has connected back with its token, and the
+// address it listens on, which third nodes ask this node for.
 bool StartedFrame(Connection *c, const std::uint8_t *frame, std::size_t size) {
-  return size == kStartTokenBytes &&
-      StartedWithToken(frame, c->peerHigh, c->peerLow);
+  if (size < kStartTokenBytes + 8) {
+    return false;
+  }
+  std::uint64_t length{Get64(frame + kStartTokenBytes)};
+  if (length >= kAddressBytes || length > size - kStartTokenBytes - 8) {
+    return false;
+  }
+  if (!StartedWithToken(frame, c->peerHigh, c->peerLow)) {
+    return false;
+  }
+  char address[kAddressBytes];
+  std::memcpy(address, frame + kStartTokenBytes + 8, length);
+  address[length] = '\0';
+  pthread_mutex_lock(&lock);
+  Remember(c->peerHigh, c->peerLow, address);
+  pthread_mutex_unlock(&lock);
+  return true;
+}
+
+// A peer asks for a node's address: the answer is `here`, empty if this node
+// knows none.
+bool WhereFrame(Connection *c, const std::uint8_t *frame, std::size_t size) {
+  if (size != 24) {
+    return false;
+  }
+  char address[kAddressBytes]{};
+  pthread_mutex_lock(&lock);
+  bool known{AddressOf(Get64(frame + 8), Get64(frame + 16), address)};
+  pthread_mutex_unlock(&lock);
+  std::size_t length{known ? std::strlen(address) : 0};
+  std::uint8_t answer[16 + kAddressBytes]{};
+  Put64(answer, Get64(frame));
+  Put64(answer + 8, length);
+  std::memcpy(answer + 16, address, length);
+  SendToPeer(c->peerHigh, c->peerLow, kHere, answer, 16 + (length + 7) / 8 * 8,
+      nullptr, 0);
+  return true;
+}
+
+// A peer's answer to this node's `where`: an answer for no question waiting
+// is dropped, as the question may have timed out.
+bool HereFrame(Connection *c, const std::uint8_t *frame, std::size_t size) {
+  if (size < 16) {
+    return false;
+  }
+  std::uint64_t request{Get64(frame)};
+  std::uint64_t length{Get64(frame + 8)};
+  if (length >= kAddressBytes || length > size - 16) {
+    return false;
+  }
+  pthread_mutex_lock(&lock);
+  for (Where *w{wheres}; w; w = w->next) {
+    if (w->request == request) {
+      if (length > 0 && !w->found) {
+        std::memcpy(w->address, frame + 16, length);
+        w->address[length] = '\0';
+        w->found = true;
+      }
+      if (w->waiting > 0) {
+        --w->waiting;
+      }
+      pthread_cond_broadcast(&changed);
+    }
+  }
+  pthread_mutex_unlock(&lock);
+  return true;
 }
 
 // The job's table, from node 0, once: each rank's id and address.
@@ -1198,6 +1296,12 @@ void Read(Connection *c) {
     case kStarted:
       valid = StartedFrame(c, buffer, size);
       break;
+    case kWhere:
+      valid = WhereFrame(c, buffer, size);
+      break;
+    case kHere:
+      valid = HereFrame(c, buffer, size);
+      break;
     }
     if (!valid) {
       break;
@@ -1208,6 +1312,7 @@ void Read(Connection *c) {
 }
 
 void *Reader(void *argument) {
+  onReader = true;
   Read(static_cast<Connection *>(argument));
   return nullptr;
 }
@@ -1529,18 +1634,104 @@ bool Dial(const char *address, Word &peerHigh, Word &peerLow,
   return true;
 }
 
-// Connects to a node of the job's table that has no connection: false if
-// it is not in the table, it was lost, or the connection fails.
-bool DialMember(Word high, Word low) {
-  char address[kAddressBytes];
-  pthread_mutex_lock(&lock);
-  const Member *m{MemberOf(high, low)};
-  bool known{m && !IsLost(high, low)};
-  if (known) {
+// The address of a node of the job's table, or of one this node knows:
+// false if none. Called with the lock held.
+bool AddressOf(Word high, Word low, char (&address)[kAddressBytes]) {
+  if (const Member *m{MemberOf(high, low)}) {
     std::memcpy(address, m->address, kAddressBytes);
+    return true;
+  }
+  for (Known *k{knowns}; k; k = k->next) {
+    if (k->high == high && k->low == low) {
+      std::memcpy(address, k->address, kAddressBytes);
+      return true;
+    }
+  }
+  return false;
+}
+
+// Records a node's address, unless it is known. Called with the lock held.
+void Remember(Word high, Word low, const char *address) {
+  char known[kAddressBytes];
+  if (AddressOf(high, low, known)) {
+    return;
+  }
+  auto *k{static_cast<Known *>(Malloc(sizeof(Known)))};
+  k->next = knowns;
+  k->high = high;
+  k->low = low;
+  std::snprintf(k->address, sizeof k->address, "%s", address);
+  knowns = k;
+}
+
+// Asks every peer with a current connection for the node's address, and
+// waits for the first that knows it, or for all to say they do not, up to
+// ten seconds: false if none does.
+bool AskWhere(Word high, Word low, char (&address)[kAddressBytes]) {
+  pthread_mutex_lock(&lock);
+  std::uint64_t count{0};
+  for (Peer *p{peers}; p; p = p->next) {
+    if (CurrentOf(p->high, p->low) && !(p->high == high && p->low == low)) {
+      ++count;
+    }
+  }
+  if (count == 0) {
+    pthread_mutex_unlock(&lock);
+    return false;
+  }
+  auto *asked{static_cast<Peer *>(Malloc(sizeof(Peer) * count))};
+  std::uint64_t n{0};
+  for (Peer *p{peers}; p && n < count; p = p->next) {
+    if (CurrentOf(p->high, p->low) && !(p->high == high && p->low == low)) {
+      asked[n++] = *p;
+    }
+  }
+  Where where{wheres, ++requests, count, false, {}};
+  wheres = &where;
+  pthread_mutex_unlock(&lock);
+  std::uint8_t frame[24];
+  Put64(frame, where.request);
+  Put64(frame + 8, high);
+  Put64(frame + 16, low);
+  for (std::uint64_t i{0}; i < n; ++i) {
+    if (!SendToPeer(asked[i].high, asked[i].low, kWhere, frame, sizeof frame,
+            nullptr, 0)) {
+      pthread_mutex_lock(&lock);
+      --where.waiting;
+      pthread_mutex_unlock(&lock);
+    }
+  }
+  std::free(asked);
+  std::int64_t deadline{Now() + std::int64_t{10} * 1000000000};
+  pthread_mutex_lock(&lock);
+  while (!where.found && where.waiting > 0 && Now() < deadline) {
+    WaitUntil(deadline);
+  }
+  for (Where **w{&wheres}; *w; w = &(*w)->next) {
+    if (*w == &where) {
+      *w = where.next;
+      break;
+    }
+  }
+  bool found{where.found};
+  if (found) {
+    std::memcpy(address, where.address, kAddressBytes);
+    Remember(high, low, address);
   }
   pthread_mutex_unlock(&lock);
-  if (!known) {
+  return found;
+}
+
+// Connects to a node that has no connection: false if this node knows no
+// address for it and, off a reader's thread, no peer does; if it was lost;
+// or if the connection fails.
+bool DialKnown(Word high, Word low) {
+  char address[kAddressBytes];
+  pthread_mutex_lock(&lock);
+  bool lost{IsLost(high, low)};
+  bool known{!lost && AddressOf(high, low, address)};
+  pthread_mutex_unlock(&lock);
+  if (lost || (!known && (onReader || !AskWhere(high, low, address)))) {
     return false;
   }
   pthread_mutex_lock(&dialLock);
@@ -2048,6 +2239,25 @@ void MeetStarter() {
     Fail("this node cannot connect back to its starter: no cookie: ", missing);
   }
   Problem problem;
+  // It listens, for third nodes, which its starter tells its address
+  // (Nodes, step 6): on loopback if its starter is, as a job's node does.
+  char starterHost[256], starterPort[32];
+  if (!SplitAddress(starterAddress, starterHost, starterPort)) {
+    Fail("the starter's address is not of the form host:port: ",
+        starterAddress);
+  }
+  char host[256];
+  ListenHost(starterHost, host);
+  char address[kAddressBytes];
+  std::snprintf(address, sizeof address,
+      std::strchr(host, ':') ? "[%s]:0" : "%s:0", host);
+  std::int64_t port;
+  if (!Bind(address, port, problem)) {
+    Fail("this node cannot listen for other nodes: ", problem.text);
+  }
+  std::snprintf(address, sizeof address,
+      std::strchr(host, ':') ? "[%s]:%lld" : "%s:%lld", host,
+      static_cast<long long>(port));
   Word high, low;
   std::int64_t deadline{Now() + std::int64_t{60} * 1000000000};
   for (;;) {
@@ -2064,9 +2274,15 @@ void MeetStarter() {
   pthread_mutex_lock(&lock);
   rootHigh = high;
   rootLow = low;
+  Remember(high, low, starterAddress);
   pthread_mutex_unlock(&lock);
-  if (!SendToPeer(high, low, kStarted, startToken, kStartTokenBytes, nullptr,
-          0)) {
+  std::size_t length{std::strlen(address)};
+  std::uint8_t started[kStartTokenBytes + 8 + kAddressBytes]{};
+  std::memcpy(started, startToken, kStartTokenBytes);
+  Put64(started + kStartTokenBytes, length);
+  std::memcpy(started + kStartTokenBytes + 8, address, length);
+  if (!SendToPeer(high, low, kStarted, started,
+          kStartTokenBytes + 8 + (length + 7) / 8 * 8, nullptr, 0)) {
     Fail("this node cannot connect back to its starter: the connection was "
          "lost",
         "");
