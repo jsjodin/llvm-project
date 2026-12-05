@@ -11375,10 +11375,160 @@ host-touch analysis, and step 2, the `no_host_access` attribute of
 4. The parallel loop's scope for sections. Cases 2 to 4 on two devices need
    the shared gfx90a system, on two dies, pinned.
 5. Later: the static check of affine sections.
-6. Summaries across modules, so that a mapped array may be passed to another
-   module's procedure that does not use it. The module loader reads imported
-   modules from source, so it could analyse their implementations too, or
-   interface files could carry the summaries (design document, Modules and
-   interface files). Before building it, check that the inference covers what
-   programs need: the library's procedures, polymorphic ones whose type
-   variable is an array, those that take closures, and instance methods.
+6. Summaries across modules, in interface files, so that a mapped array may be
+   passed to another module's procedure that does not use it (below).
+
+### Step 6: host-access summaries in interface files
+
+**Waits, 2026-12-05:** GPU-to-GPU routing comes first, then `dist_array` and
+the collectives, which are the programs step 6 is for and its test cases.
+Today's error is safe: the check rejects, it never miscompiles, and a kernel
+can live in the module that calls it.
+
+**Revised, 2026-12-05, after review: summaries that name their callees.**
+The design below stores finished summaries, which are transitive (a's
+depends on b's, which depends on b's callees), so it forces a compile order.
+That clashes with Build mode, where interfaces are written in stages without
+an order, so that modules that import each other work and compiles run in
+parallel; mmc has the same problem with `.trans_opt` files. Instead:
+
+- Each module records, per array argument, whether its own host code uses
+  the elements, and which other modules' procedures, and argument positions,
+  it passes the array to. The four cases are decided when the summary is
+  written, so the chains hold only first-order calls: a closure call, a
+  polymorphic use, and a method call at an unknown instance are uses, and a
+  `foreign_proc` keeps its `no_host_access` promise.
+- The importer chains them to a fixpoint, reading summaries only. A cycle
+  with no direct use is no use. No module waits for another, as device
+  bytecode is already written without copying other modules' procedures.
+- Where: now, in the host bytecode that the host-inlining plan's step 1 has
+  the driver write when one run compiles several sources, which covers
+  tests, benchmarks and programs built in one run; later, in the interface
+  file's optimization section, which carries "analysis results". Separate
+  `-c` compiles keep today's error until then.
+- To confirm before building: the pass that writes the bytecode records the
+  cross-module calls instead of reporting them, and `no_host_access`
+  survives into the bytecode.
+
+What follows is the first design, kept for its staleness, format and
+coverage reasoning, which the revision mostly keeps.
+
+Design, 2026-12-05. **Superseded (above):** summaries cross modules in
+interface files, not by analysing imported implementations again in every
+compile. This is
+the first part of interface files to be built (design document, Modules and
+interface files): the module loader keeps reading declarations from source
+until the rest of the format exists.
+
+**Why.** A mapped array passed to another module's procedure is an error
+today, though the procedure may only launch target regions, as a library of
+kernels does; `dist_array` and the collectives (Distribution via libraries)
+are such libraries. With summaries no declaration is written on the
+procedure. Analysing imports' implementations again was rejected: every
+compile would type-, mode- and determinism-check every module it imports,
+transitively, and a library could not ship without its source.
+
+**What a summary says.** For each procedure that the module exports, by
+`pred` or `func`, name, arity and mode number, and for each argument: no use,
+reads or writes, with the use at the end of the chain (what, and its file,
+line and column), so that an importer's error points into the other module,
+as a chain inside a module does now. Every exported procedure is listed, with
+no uses if it has none, so that a missing entry means "not known" rather
+than "no use". Mode numbers are the declarations' order in the interface,
+which importers see; inferred modes are never exported.
+
+**What it is about.** The summary is of the code the module was compiled to.
+Without `-fopenmp` a target region's loop runs on the host, so the summary
+says its arrays are used, and an importer compiled with `-fopenmp` reports
+that use, which is right: that object's loop does run on the host. Under
+`-fmmc-uniqueness` aliases are not followed, so the file records the flag,
+and an importer with sound insts warns that summaries from that module are
+not a guarantee.
+
+**Who writes and reads it.**
+
+- The host compile of a module writes `name.mint` after semantic analysis,
+  into `-module-dir` (default: the directory of `-o`'s file, else the current
+  one), as Flang writes `.mod` files. A device or process-image compile
+  writes nothing: summaries are of the host part.
+- It is rewritten only when its contents change, so that a build system
+  rebuilds importers only then (design document, Build mode, "Rebuild only
+  what changed"); `-MD` lists the interface files read.
+- `check-host-access` reads a callee's module's file when it meets a call of
+  another module's procedure given a mapped array or a version of one, from
+  where the module loader finds sources: the importing module's directory,
+  the `-I` directories, the library directory.
+
+**Format.** Text, one record per line, so that lit tests check it with
+FileCheck and a diff shows what changed, with a version line so that later
+sections, the declarations and the optimization section, can be added or the
+format changed:
+
+```
+merkurius-interface 1
+compiler <version> <target triple>
+module omp_kernels
+source <digest of omp_kernels.m>
+flags openmp
+uses list <digest of list.mint>
+proc pred add_one 3 0 - -
+proc pred poke 2 0 writes(array.set omp_kernels.m:16:13) -
+```
+
+LLVM's bitstream was considered: the content is small, and text is what the
+tests read; the declarations' section may choose otherwise.
+
+**Staleness.** A summary from an old file would be unsound, and so would one
+whose module's own callees changed since: if `b.q` calls `a.p`, and `a.p`
+starts writing its array, `b.mint` still says `b.q` does not, though `b.m` is
+unchanged. So a file records the digest of its module's source, and the
+digest of each interface file whose summaries it used (`uses`). A reader
+checks both: the source against the file the module loader read, the `uses`
+against the files as they are now. A file that fails is not used, and the
+error that results names why, "the interface file of b is out of date, as a
+has changed since b was compiled; recompile b". The build system normally
+prevents this, as `-MD` makes `b` depend on `a.mint`; the check keeps the
+result sound when it does not.
+
+**Order.** An importer needs its imports' files, so the driver, given several
+modules, compiles them in import order rather than the order given (design
+document, Build mode). Modules that import each other form a cycle, which the
+reference manual allows: a reader ignores a file whose `uses` names the
+module being compiled, so a call across a cycle has no summary and is a use,
+and the error says that summaries do not cross an import cycle. Which module
+of a cycle gets the false error depends on the order, which is accepted for
+now: cycles are rare, and no answer is unsound.
+
+**The library.** The compiled library modules write their files beside their
+sources in the build's library directory, and they are installed with them.
+Builtins (`array.size` and the others) keep their entry in the pass; a module
+that is not compiled, as `builtin`, has no file, and a call of it given a
+mapped array is a use.
+
+**What it covers, and what it does not.**
+
+- Covered: a procedure of another module whose host part is plain code or
+  target regions, to any depth of calls and modules, and polymorphic ones,
+  as a summary is per argument whatever its type.
+- Still a use: a closure call, a method call whose instance is not known, and
+  a `foreign_proc` without `no_host_access`, as in one module. Specialising a
+  higher-order call with a known closure, or a method call at a known
+  instance, makes it an ordinary call (Optimizations, specialization), and
+  only then does a summary help; until then a library procedure that applies
+  a closure to an array cannot be given a mapped one.
+- Not checked: instance methods across modules beyond that.
+
+**Steps.**
+
+6a. The writer: `name.mint` with the summaries, written only when changed,
+    `-module-dir`; a test reads it with FileCheck.
+6b. The reader in `check-host-access`: the summaries of another module's
+    procedures, the digests, and notes that point into the other module's
+    source; tests for a kernel in another module (sequential and on the
+    gfx1030), a missing file, a stale one, and a cycle.
+6c. The driver compiles its inputs in import order; `-MD` lists the files
+    read; the library writes and installs its files.
+
+**To decide:** the extension. `.mint`, for Merkurius interface, is proposed:
+`.int` is Melbourne's, `.mod` Flang's, and `.mi` reads as LLVM's `.mir`.
+
