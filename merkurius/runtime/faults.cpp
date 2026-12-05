@@ -34,7 +34,8 @@
 // has a line for each fault: its time in milliseconds since the runtime
 // started, and `fail` with the kind and the process's number among those of
 // its kind in the order they were spawned, from 1, or `partition` with the
-// peer's number in the order this node first connected to it, or `kernel`
+// peer's number, its rank in a job started with merkrun or a launcher, else
+// its number in the order this node first connected to it, or `kernel`
 // with the GPU's number. Replay
 // repeats the times and the targets, which name the same processes and
 // peers in a program that spawns and connects in the same order; it does

@@ -80,6 +80,7 @@
 #include "heap.h"
 #include "sha256.h"
 #include <cerrno>
+#include <initializer_list>
 #include <fcntl.h>
 #include <cstdio>
 #include <cstdlib>
@@ -87,6 +88,8 @@
 #include <netdb.h>
 #include <netinet/in.h>
 #include <netinet/tcp.h>
+#include <arpa/inet.h>
+#include <ifaddrs.h>
 #include <pthread.h>
 #include <sched.h>
 #include <sys/random.h>
@@ -111,10 +114,13 @@ enum Kind : std::uint32_t {
   kDemonitor = 8,
   kDown = 9,
   kStop = 10,
+  kJoin = 11,
+  kTable = 12,
 };
 
-// 0 had no cookie; 1 has the challenges; 2 has monitors and stops.
-constexpr std::uint32_t kVersion{2};
+// 0 had no cookie; 1 has the challenges; 2 has monitors and stops; 3 has
+// the job's start-up.
+constexpr std::uint32_t kVersion{3};
 constexpr std::size_t kChallengeBytes{32};
 constexpr std::size_t kHelloBytes{24 + kChallengeBytes};
 // What an answer's HMAC covers first, so that it is for nothing else.
@@ -249,6 +255,50 @@ std::uint64_t peerCount{0};
 std::uint64_t requests{0};
 Pending *pendings{nullptr};
 std::int64_t tickTime{60 * std::int64_t{1000000000}};
+
+// The job this node was started in (docs/INPROGRESS.md, Nodes, step 1): its
+// nodes by rank, with the addresses they listen on, under `lock`. Node 0
+// fills it in as the others join; the others get it whole. A program not
+// started as a job has none, and is a job of one node.
+constexpr std::size_t kAddressBytes{320};
+struct Member {
+  Word high;
+  Word low;
+  char address[kAddressBytes];
+  bool joined;
+};
+Member *members{nullptr};
+std::int64_t memberCount{0};
+std::int64_t thisRank{-1};
+bool tableKnown{false};
+// Node 0's id, on the others, while they wait for the table.
+Word rootHigh{0};
+Word rootLow{0};
+// Held while a node of the table is connected to on first use, so that
+// threads sending to it at once make one connection.
+pthread_mutex_t dialLock = PTHREAD_MUTEX_INITIALIZER;
+
+// The member with the id, once the table is known: null if none. Called
+// with the lock held.
+Member *MemberOf(Word high, Word low) {
+  for (std::int64_t r{0}; tableKnown && r < memberCount; ++r) {
+    if (members[r].high == high && members[r].low == low) {
+      return &members[r];
+    }
+  }
+  return nullptr;
+}
+
+// The fault injector's number for a peer: its rank in the job, or, for a
+// node outside the job, the ranks' count and then its number in the order
+// of first connections, so that a schedule names the same peers in every
+// run of a job. Called with the lock held.
+std::uint64_t NumberOf(const Peer *p) {
+  if (const Member *m{MemberOf(p->high, p->low)}) {
+    return static_cast<std::uint64_t>(m - members);
+  }
+  return static_cast<std::uint64_t>(memberCount) + p->number;
+}
 
 std::int64_t Now() {
   timespec now;
@@ -657,8 +707,13 @@ void Decide(Connection *c) {
 
 // The frame goes on the peer's current connection, waiting while a
 // connection to it is still to be decided on; false if there is none.
+bool DialMember(Word high, Word low);
+
+// A node of the job's table with no connection is connected to first, so
+// that a handle that came from a third node works.
 bool SendToPeer(Word high, Word low, std::uint32_t kind, const void *head,
     std::size_t headBytes, const void *body, std::size_t bodyBytes) {
+  bool dialed{false};
   for (;;) {
     pthread_mutex_lock(&lock);
     Connection *c{CurrentOf(high, low)};
@@ -668,6 +723,10 @@ bool SendToPeer(Word high, Word low, std::uint32_t kind, const void *head,
     }
     pthread_mutex_unlock(&lock);
     if (!c) {
+      if (!dialed && DialMember(high, low)) {
+        dialed = true;
+        continue;
+      }
       return false;
     }
     if (Write(c, kind, head, headBytes, body, bodyBytes)) {
@@ -936,6 +995,85 @@ bool StopFrame(Connection *c, const std::uint8_t *frame, std::size_t size) {
 
 // Reads frames until the connection ends, or a frame is not one the peer
 // may send, which ends it too.
+// A node joining the job, on node 0 during start-up: its rank and the
+// address it listens on. Two nodes with one rank end the job, as the
+// launcher made a mistake.
+bool JoinFrame(Connection *c, const std::uint8_t *frame, std::size_t size) {
+  if (size < 16) {
+    return false;
+  }
+  std::uint64_t rank{Get64(frame)};
+  std::uint64_t length{Get64(frame + 8)};
+  if (length >= kAddressBytes || length > size - 16) {
+    return false;
+  }
+  pthread_mutex_lock(&lock);
+  bool starting{thisRank == 0 && !tableKnown && members};
+  bool valid{starting && rank >= 1 &&
+      rank < static_cast<std::uint64_t>(memberCount)};
+  if (valid && members[rank].joined) {
+    pthread_mutex_unlock(&lock);
+    char text[64];
+    std::snprintf(text, sizeof text, "%llu",
+        static_cast<unsigned long long>(rank));
+    Fail("two nodes joined the job as rank ", text);
+  }
+  if (valid) {
+    Member &m{members[rank]};
+    m.high = c->peerHigh;
+    m.low = c->peerLow;
+    std::memcpy(m.address, frame + 16, length);
+    m.address[length] = '\0';
+    m.joined = true;
+    pthread_cond_broadcast(&changed);
+  }
+  pthread_mutex_unlock(&lock);
+  return valid;
+}
+
+// The job's table, from node 0, once: each rank's id and address.
+bool TableFrame(Connection *c, const std::uint8_t *frame, std::size_t size) {
+  if (size < 8) {
+    return false;
+  }
+  std::uint64_t count{Get64(frame)};
+  pthread_mutex_lock(&lock);
+  bool valid{thisRank > 0 && !tableKnown && members &&
+      IsPeer(c, rootHigh, rootLow) &&
+      count == static_cast<std::uint64_t>(memberCount)};
+  std::size_t at{8};
+  for (std::uint64_t r{0}; valid && r < count; ++r) {
+    if (size - at < 24) {
+      valid = false;
+      break;
+    }
+    std::uint64_t length{Get64(frame + at + 16)};
+    std::uint64_t padded{(length + 7) / 8 * 8};
+    if (length >= kAddressBytes || padded > size - at - 24) {
+      valid = false;
+      break;
+    }
+    Member &m{members[r]};
+    m.high = Get64(frame + at);
+    m.low = Get64(frame + at + 8);
+    std::memcpy(m.address, frame + at + 24, length);
+    m.address[length] = '\0';
+    m.joined = true;
+    at += 24 + padded;
+  }
+  Word high, low;
+  ThisNode(high, low);
+  if (valid && (members[thisRank].high != high || members[thisRank].low != low)) {
+    valid = false;
+  }
+  if (valid) {
+    tableKnown = true;
+    pthread_cond_broadcast(&changed);
+  }
+  pthread_mutex_unlock(&lock);
+  return valid;
+}
+
 void Read(Connection *c) {
   std::uint8_t *buffer{nullptr};
   std::size_t capacity{0};
@@ -1004,6 +1142,12 @@ void Read(Connection *c) {
       break;
     case kStop:
       valid = StopFrame(c, buffer, size);
+      break;
+    case kJoin:
+      valid = JoinFrame(c, buffer, size);
+      break;
+    case kTable:
+      valid = TableFrame(c, buffer, size);
       break;
     }
     if (!valid) {
@@ -1161,22 +1305,27 @@ void *Accept(void *argument) {
   return nullptr;
 }
 
-// "what: detail" on the calling thread's heap, for Merkurius.
-const char *HeapText(const char *what, const char *detail) {
-  std::size_t a{std::strlen(what)};
-  std::size_t b{std::strlen(detail)};
-  std::size_t bytes{a + 2 + b};
-  auto *text{static_cast<char *>(Allocate((bytes + 8) & ~std::size_t{7}))};
-  std::memcpy(text, what, a);
-  std::memcpy(text + a, ": ", 2);
-  std::memcpy(text + a + 2, detail, b);
-  text[bytes] = '\0';
-  return text;
+// Why something failed, in a buffer of its caller's, so that threads that
+// are not processes, and the start-up before main, can say it too.
+struct Problem {
+  char text[1024];
+};
+
+void Say(Problem &problem, const char *what, const char *detail) {
+  std::snprintf(problem.text, sizeof problem.text, "%s: %s", what, detail);
 }
 
-const char *SystemError(const char *what, int error) {
+void SaySystem(Problem &problem, const char *what, int error) {
   char buffer[128];
-  return HeapText(what, strerror_r(error, buffer, sizeof buffer));
+  Say(problem, what, strerror_r(error, buffer, sizeof buffer));
+}
+
+// A copy of a text on the calling thread's heap, for Merkurius.
+const char *HeapCopy(const char *text) {
+  std::size_t bytes{std::strlen(text)};
+  auto *copy{static_cast<char *>(Allocate((bytes + 8) & ~std::size_t{7}))};
+  std::memcpy(copy, text, bytes + 1);
+  return copy;
 }
 
 // Splits "host:port" at its last colon, and "[host]:port" too; false if
@@ -1203,19 +1352,152 @@ bool SplitAddress(const char *address, char (&host)[256], char (&port)[32]) {
   return true;
 }
 
-// The addresses of "host:port": null, or why there are none.
-const char *Addresses(const char *address, bool passive, addrinfo *&found) {
+// The addresses of "host:port": false, and why there are none.
+bool Addresses(const char *address, bool passive, addrinfo *&found,
+    Problem &problem) {
   char host[256];
   char port[32];
   if (!SplitAddress(address, host, port)) {
-    return HeapText("not an address of the form host:port", address);
+    Say(problem, "not an address of the form host:port", address);
+    return false;
   }
   addrinfo hints{};
   hints.ai_family = AF_UNSPEC;
   hints.ai_socktype = SOCK_STREAM;
   hints.ai_flags = passive ? AI_PASSIVE : 0;
   int error{getaddrinfo(host[0] ? host : nullptr, port, &hints, &found)};
-  return error ? HeapText(address, gai_strerror(error)) : nullptr;
+  if (error) {
+    Say(problem, address, gai_strerror(error));
+    return false;
+  }
+  return true;
+}
+
+// Listens on "host:port", where port 0 picks a free one, and accepts
+// connections on a thread of its own: false, and why not.
+bool Bind(const char *address, std::int64_t &port, Problem &problem) {
+  addrinfo *found;
+  if (!Addresses(address, true, found, problem)) {
+    return false;
+  }
+  int listener{-1};
+  int last{0};
+  for (addrinfo *a{found}; a && listener < 0; a = a->ai_next) {
+    listener = socket(a->ai_family, a->ai_socktype | SOCK_CLOEXEC, 0);
+    if (listener < 0) {
+      last = errno;
+      continue;
+    }
+    int one{1};
+    setsockopt(listener, SOL_SOCKET, SO_REUSEADDR, &one, sizeof one);
+    if (bind(listener, a->ai_addr, a->ai_addrlen) != 0 ||
+        ::listen(listener, 128) != 0) {
+      last = errno;
+      close(listener);
+      listener = -1;
+    }
+  }
+  freeaddrinfo(found);
+  if (listener < 0) {
+    SaySystem(problem, address, last);
+    return false;
+  }
+  sockaddr_storage bound{};
+  socklen_t bytes{sizeof bound};
+  getsockname(listener, reinterpret_cast<sockaddr *>(&bound), &bytes);
+  port = bound.ss_family == AF_INET6
+      ? ntohs(reinterpret_cast<sockaddr_in6 *>(&bound)->sin6_port)
+      : ntohs(reinterpret_cast<sockaddr_in *>(&bound)->sin_port);
+  StartThread(Accept, reinterpret_cast<void *>(std::intptr_t{listener}));
+  return true;
+}
+
+// Connects to the node listening on "host:port": true and its id once the
+// connection is current, or false and why not. `refused` says whether
+// nobody listened there, which a node joining a job tries again.
+bool Dial(const char *address, Word &peerHigh, Word &peerLow,
+    Problem &problem, bool *refused = nullptr) {
+  addrinfo *found;
+  if (!Addresses(address, false, found, problem)) {
+    return false;
+  }
+  int connected{-1};
+  int last{0};
+  for (addrinfo *a{found}; a && connected < 0; a = a->ai_next) {
+    connected = socket(a->ai_family, a->ai_socktype | SOCK_CLOEXEC, 0);
+    if (connected < 0) {
+      last = errno;
+      continue;
+    }
+    if (::connect(connected, a->ai_addr, a->ai_addrlen) != 0) {
+      last = errno;
+      close(connected);
+      connected = -1;
+    }
+  }
+  freeaddrinfo(found);
+  if (connected < 0) {
+    if (refused) {
+      *refused = last == ECONNREFUSED;
+    }
+    SaySystem(problem, address, last);
+    return false;
+  }
+  if (const char *why{Handshake(connected, peerHigh, peerLow)}) {
+    close(connected);
+    Say(problem, address, why);
+    return false;
+  }
+  Connection *c{Register(connected, peerHigh, peerLow)};
+  if (!c) {
+    Say(problem, address,
+        "the node was lost before, and is not connected to again: it must "
+        "start again");
+    return false;
+  }
+  StartThread(Reader, c);
+  // The other node decides; wait for a current connection to it, this one
+  // or one that replaced it.
+  std::int64_t deadline{Now() + tickTime};
+  pthread_mutex_lock(&lock);
+  while (!CurrentOf(peerHigh, peerLow) && !c->done && Now() < deadline) {
+    WaitUntil(deadline);
+  }
+  bool connectedNow{CurrentOf(peerHigh, peerLow) != nullptr};
+  pthread_mutex_unlock(&lock);
+  if (!connectedNow) {
+    Say(problem, address, "the connection closed during the handshake");
+    return false;
+  }
+  return true;
+}
+
+// Connects to a node of the job's table that has no connection: false if
+// it is not in the table, it was lost, or the connection fails.
+bool DialMember(Word high, Word low) {
+  char address[kAddressBytes];
+  pthread_mutex_lock(&lock);
+  const Member *m{MemberOf(high, low)};
+  bool known{m && !IsLost(high, low)};
+  if (known) {
+    std::memcpy(address, m->address, kAddressBytes);
+  }
+  pthread_mutex_unlock(&lock);
+  if (!known) {
+    return false;
+  }
+  pthread_mutex_lock(&dialLock);
+  pthread_mutex_lock(&lock);
+  bool connected{CurrentOf(high, low) != nullptr};
+  pthread_mutex_unlock(&lock);
+  if (!connected) {
+    Problem problem;
+    Word peerHigh, peerLow;
+    connected = Dial(address, peerHigh, peerLow, problem) &&
+        peerHigh == high && peerLow == low;
+  }
+  pthread_mutex_unlock(&dialLock);
+  return connected;
 }
 
 } // namespace
@@ -1297,7 +1579,7 @@ std::uint64_t LivePeers(std::uint64_t *numbers, std::uint64_t capacity) {
   for (Peer *p{peers}; p && count < capacity; p = p->next) {
     Connection *c{CurrentOf(p->high, p->low)};
     if (c && !__atomic_load_n(&c->silenced, __ATOMIC_RELAXED)) {
-      numbers[count++] = p->number;
+      numbers[count++] = NumberOf(p);
     }
   }
   pthread_mutex_unlock(&lock);
@@ -1308,7 +1590,7 @@ bool Partition(std::uint64_t number) {
   pthread_once(&once, Initialize);
   pthread_mutex_lock(&lock);
   Peer *peer{peers};
-  while (peer && peer->number != number) {
+  while (peer && NumberOf(peer) != number) {
     peer = peer->next;
   }
   bool silenced{false};
@@ -1329,44 +1611,14 @@ bool Partition(std::uint64_t number) {
 static std::int64_t ListenOnNode(
     const char *address, std::int64_t *port, const char **error) {
   pthread_once(&once, Initialize);
-  if (const char *problem{CookieError()}) {
-    *error = HeapText("no cookie", problem);
-    return 1;
+  Problem problem;
+  if (const char *missing{CookieError()}) {
+    Say(problem, "no cookie", missing);
+  } else if (Bind(address, *port, problem)) {
+    return 0;
   }
-  addrinfo *found;
-  if ((*error = Addresses(address, true, found))) {
-    return 1;
-  }
-  int listener{-1};
-  int last{0};
-  for (addrinfo *a{found}; a && listener < 0; a = a->ai_next) {
-    listener = socket(a->ai_family, a->ai_socktype | SOCK_CLOEXEC, 0);
-    if (listener < 0) {
-      last = errno;
-      continue;
-    }
-    int one{1};
-    setsockopt(listener, SOL_SOCKET, SO_REUSEADDR, &one, sizeof one);
-    if (bind(listener, a->ai_addr, a->ai_addrlen) != 0 ||
-        ::listen(listener, 128) != 0) {
-      last = errno;
-      close(listener);
-      listener = -1;
-    }
-  }
-  freeaddrinfo(found);
-  if (listener < 0) {
-    *error = SystemError(address, last);
-    return 1;
-  }
-  sockaddr_storage bound{};
-  socklen_t bytes{sizeof bound};
-  getsockname(listener, reinterpret_cast<sockaddr *>(&bound), &bytes);
-  *port = bound.ss_family == AF_INET6
-      ? ntohs(reinterpret_cast<sockaddr_in6 *>(&bound)->sin6_port)
-      : ntohs(reinterpret_cast<sockaddr_in *>(&bound)->sin_port);
-  StartThread(Accept, reinterpret_cast<void *>(std::intptr_t{listener}));
-  return 0;
+  *error = HeapCopy(problem.text);
+  return 1;
 }
 
 // Connects to the node listening on "host:port": 0 and its id once the
@@ -1374,63 +1626,17 @@ static std::int64_t ListenOnNode(
 static std::int64_t ConnectNode(const char *address,
     std::int64_t *high, std::int64_t *low, const char **error) {
   pthread_once(&once, Initialize);
-  if (const char *problem{CookieError()}) {
-    *error = HeapText("no cookie", problem);
-    return 1;
-  }
-  addrinfo *found;
-  if ((*error = Addresses(address, false, found))) {
-    return 1;
-  }
-  int connected{-1};
-  int last{0};
-  for (addrinfo *a{found}; a && connected < 0; a = a->ai_next) {
-    connected = socket(a->ai_family, a->ai_socktype | SOCK_CLOEXEC, 0);
-    if (connected < 0) {
-      last = errno;
-      continue;
-    }
-    if (::connect(connected, a->ai_addr, a->ai_addrlen) != 0) {
-      last = errno;
-      close(connected);
-      connected = -1;
-    }
-  }
-  freeaddrinfo(found);
-  if (connected < 0) {
-    *error = SystemError(address, last);
-    return 1;
-  }
+  Problem problem;
   Word peerHigh, peerLow;
-  if (const char *refused{Handshake(connected, peerHigh, peerLow)}) {
-    close(connected);
-    *error = HeapText(address, refused);
-    return 1;
+  if (const char *missing{CookieError()}) {
+    Say(problem, "no cookie", missing);
+  } else if (Dial(address, peerHigh, peerLow, problem)) {
+    *high = static_cast<std::int64_t>(peerHigh);
+    *low = static_cast<std::int64_t>(peerLow);
+    return 0;
   }
-  Connection *c{Register(connected, peerHigh, peerLow)};
-  if (!c) {
-    *error = HeapText(address,
-        "the node was lost before, and is not connected to again: it must "
-        "start again");
-    return 1;
-  }
-  StartThread(Reader, c);
-  // The other node decides; wait for a current connection to it, this one
-  // or one that replaced it.
-  std::int64_t deadline{Now() + tickTime};
-  pthread_mutex_lock(&lock);
-  while (!CurrentOf(peerHigh, peerLow) && !c->done && Now() < deadline) {
-    WaitUntil(deadline);
-  }
-  bool connectedNow{CurrentOf(peerHigh, peerLow) != nullptr};
-  pthread_mutex_unlock(&lock);
-  if (!connectedNow) {
-    *error = HeapText(address, "the connection closed during the handshake");
-    return 1;
-  }
-  *high = static_cast<std::int64_t>(peerHigh);
-  *low = static_cast<std::int64_t>(peerLow);
-  return 0;
+  *error = HeapCopy(problem.text);
+  return 1;
 }
 
 // The mailbox registered under a name on another node, whose messages have
@@ -1542,4 +1748,325 @@ extern "C" std::int64_t merk_node_connection_count() {
   }
   pthread_mutex_unlock(&lock);
   return count;
+}
+
+// The job's start-up, before main (docs/INPROGRESS.md, Nodes, step 1). A
+// launcher starts the job's nodes, each with MERK_ROOT, node 0's address,
+// and its rank and the job's size: MERK_RANK and MERK_SIZE, as merkrun
+// gives them, or else Slurm's, Open MPI's or a PMI launcher's. Every node
+// listens; each other node connects to node 0 and says its rank and address;
+// node 0 sends them all the table once every rank has joined; and main
+// starts only then, so that no node sends to one that is not listening, and
+// every node can connect to every other on first use. Without MERK_ROOT the
+// program is not a job, and nothing happens.
+//
+// A node other than 0 listens on MERK_HOST, else on the address of the
+// network interface MERK_SOCKET_IFNAME, else on node 0's host if that is a
+// loopback address, as for a job on one machine, else on its host name.
+// MERK_START_SECONDS, 60 by default, bounds the start-up.
+
+namespace {
+
+// The first of the variables that is set, or null.
+const char *FirstSet(std::initializer_list<const char *> names) {
+  for (const char *name : names) {
+    if (const char *value{std::getenv(name)}) {
+      return value;
+    }
+  }
+  return nullptr;
+}
+
+std::int64_t StartNumber(const char *name, const char *text, std::int64_t low,
+    std::int64_t high) {
+  char *end;
+  long long value{std::strtoll(text, &end, 10)};
+  if (*text == '\0' || *end != '\0' || value < low || value > high) {
+    char message[128];
+    std::snprintf(message, sizeof message,
+        "%s is not a number from %lld to %lld: ", name,
+        static_cast<long long>(low), static_cast<long long>(high));
+    Fail(message, text);
+  }
+  return value;
+}
+
+bool IsLoopback(const char *host) {
+  return std::strncmp(host, "127.", 4) == 0 ||
+      std::strcmp(host, "localhost") == 0 || std::strcmp(host, "::1") == 0;
+}
+
+// The host this node listens on and tells the others.
+void ListenHost(const char *rootHost, char (&host)[256]) {
+  if (const char *given{std::getenv("MERK_HOST")}) {
+    std::snprintf(host, sizeof host, "%s", given);
+    return;
+  }
+  if (const char *name{std::getenv("MERK_SOCKET_IFNAME")}) {
+    ifaddrs *all;
+    if (getifaddrs(&all) != 0) {
+      Fail("cannot list the network interfaces for MERK_SOCKET_IFNAME", "");
+    }
+    bool found{false};
+    // IPv4 first, as most clusters' fabrics are reached by it.
+    for (int family : {AF_INET, AF_INET6}) {
+      for (ifaddrs *i{all}; i && !found; i = i->ifa_next) {
+        if (!i->ifa_addr || i->ifa_addr->sa_family != family ||
+            std::strcmp(i->ifa_name, name) != 0) {
+          continue;
+        }
+        const void *address{family == AF_INET
+                ? static_cast<const void *>(
+                      &reinterpret_cast<sockaddr_in *>(i->ifa_addr)->sin_addr)
+                : static_cast<const void *>(
+                      &reinterpret_cast<sockaddr_in6 *>(i->ifa_addr)
+                           ->sin6_addr)};
+        found = inet_ntop(family, address, host, sizeof host) != nullptr;
+      }
+    }
+    freeifaddrs(all);
+    if (!found) {
+      Fail("MERK_SOCKET_IFNAME names no network interface with an address: ",
+          name);
+    }
+    return;
+  }
+  if (IsLoopback(rootHost)) {
+    std::snprintf(host, sizeof host, "%s", rootHost);
+    return;
+  }
+  if (gethostname(host, sizeof host) != 0) {
+    Fail("cannot find this machine's host name; set MERK_HOST", "");
+  }
+  host[sizeof host - 1] = '\0';
+}
+
+// Waits for a change, or fails at the deadline. Called with the lock held.
+void WaitForStart(std::int64_t deadline, const char *what, const char *more) {
+  if (Now() >= deadline) {
+    pthread_mutex_unlock(&lock);
+    Fail(what, more);
+  }
+  WaitUntil(deadline);
+}
+
+void StartAsRoot(const char *root, std::int64_t deadline,
+    std::int64_t seconds) {
+  Problem problem;
+  std::int64_t port;
+  if (!Bind(root, port, problem)) {
+    Fail("node 0 cannot listen on MERK_ROOT: ", problem.text);
+  }
+  pthread_mutex_lock(&lock);
+  for (;;) {
+    char missing[512]{};
+    std::int64_t count{0};
+    for (std::int64_t r{1}; r < memberCount; ++r) {
+      if (!members[r].joined && count++ < 16) {
+        std::size_t at{std::strlen(missing)};
+        std::snprintf(missing + at, sizeof missing - at, "%s%lld",
+            count > 1 ? ", " : "", static_cast<long long>(r));
+      }
+    }
+    if (count == 0) {
+      break;
+    }
+    char why[640];
+    std::snprintf(why, sizeof why,
+        "%s%s did not join within %lld seconds (MERK_START_SECONDS)", missing,
+        count > 16 ? " and others" : "", static_cast<long long>(seconds));
+    WaitForStart(deadline, "the job did not start: ranks ", why);
+  }
+  // The table: each rank's id, its address's length and the address.
+  std::size_t bytes{8};
+  for (std::int64_t r{0}; r < memberCount; ++r) {
+    bytes += 24 + (std::strlen(members[r].address) + 7) / 8 * 8;
+  }
+  auto *frame{static_cast<std::uint8_t *>(Malloc(bytes))};
+  std::memset(frame, 0, bytes);
+  Put64(frame, static_cast<std::uint64_t>(memberCount));
+  std::size_t at{8};
+  for (std::int64_t r{0}; r < memberCount; ++r) {
+    std::size_t length{std::strlen(members[r].address)};
+    Put64(frame + at, members[r].high);
+    Put64(frame + at + 8, members[r].low);
+    Put64(frame + at + 16, length);
+    std::memcpy(frame + at + 24, members[r].address, length);
+    at += 24 + (length + 7) / 8 * 8;
+  }
+  tableKnown = true;
+  pthread_mutex_unlock(&lock);
+  for (std::int64_t r{1}; r < memberCount; ++r) {
+    if (!SendToPeer(members[r].high, members[r].low, kTable, frame, bytes,
+            nullptr, 0)) {
+      char text[64];
+      std::snprintf(text, sizeof text, "%lld", static_cast<long long>(r));
+      Fail("the job did not start: node 0 lost rank ", text);
+    }
+  }
+  std::free(frame);
+}
+
+void StartAsOther(const char *root, std::int64_t deadline,
+    std::int64_t seconds) {
+  char rootHost[256];
+  char rootPort[32];
+  if (!SplitAddress(root, rootHost, rootPort)) {
+    Fail("MERK_ROOT is not an address of the form host:port: ", root);
+  }
+  char host[256];
+  ListenHost(rootHost, host);
+  char address[kAddressBytes];
+  std::snprintf(address, sizeof address,
+      std::strchr(host, ':') ? "[%s]:0" : "%s:0", host);
+  Problem problem;
+  std::int64_t port;
+  if (!Bind(address, port, problem)) {
+    Fail("this node cannot listen to join the job: ", problem.text);
+  }
+  std::snprintf(address, sizeof address,
+      std::strchr(host, ':') ? "[%s]:%lld" : "%s:%lld", host,
+      static_cast<long long>(port));
+  // Node 0 may not listen yet: try again until the deadline.
+  Word high, low;
+  for (;;) {
+    bool refused{false};
+    if (Dial(root, high, low, problem, &refused)) {
+      break;
+    }
+    if (!refused) {
+      Fail("this node cannot join the job: ", problem.text);
+    }
+    if (Now() >= deadline) {
+      char why[1200];
+      std::snprintf(why, sizeof why,
+          "%s, for %lld seconds (MERK_START_SECONDS)", problem.text,
+          static_cast<long long>(seconds));
+      Fail("this node cannot join the job: nobody listens at ", why);
+    }
+    timespec pause{0, 100000000};
+    nanosleep(&pause, nullptr);
+  }
+  pthread_mutex_lock(&lock);
+  rootHigh = high;
+  rootLow = low;
+  pthread_mutex_unlock(&lock);
+  std::size_t length{std::strlen(address)};
+  std::size_t padded{(length + 7) / 8 * 8};
+  std::uint8_t join[16 + kAddressBytes]{};
+  Put64(join, static_cast<std::uint64_t>(thisRank));
+  Put64(join + 8, length);
+  std::memcpy(join + 16, address, length);
+  if (!SendToPeer(high, low, kJoin, join, 16 + padded, nullptr, 0)) {
+    Fail("this node cannot join the job: node 0 was lost", "");
+  }
+  char why[128];
+  std::snprintf(why, sizeof why, "within %lld seconds (MERK_START_SECONDS)",
+      static_cast<long long>(seconds));
+  pthread_mutex_lock(&lock);
+  while (!tableKnown) {
+    if (!CurrentOf(high, low) && !OtherOf(nullptr, high, low, false)) {
+      pthread_mutex_unlock(&lock);
+      Fail("this node cannot join the job: node 0 was lost before the job "
+           "started",
+          "");
+    }
+    WaitForStart(deadline, "the job did not start: no table from node 0 ",
+        why);
+  }
+  pthread_mutex_unlock(&lock);
+}
+
+} // namespace
+
+extern "C" void merk_node_start(void) {
+  const char *root{std::getenv("MERK_ROOT")};
+  if (!root) {
+    return;
+  }
+  const char *rankText{FirstSet(
+      {"MERK_RANK", "SLURM_PROCID", "OMPI_COMM_WORLD_RANK", "PMI_RANK"})};
+  const char *sizeText{FirstSet(
+      {"MERK_SIZE", "SLURM_NTASKS", "OMPI_COMM_WORLD_SIZE", "PMI_SIZE"})};
+  if (!rankText || !sizeText) {
+    Fail("MERK_ROOT is set, but not this node's rank and the job's size: set "
+         "MERK_RANK and MERK_SIZE, or start the program with merkrun, srun or "
+         "mpirun",
+        "");
+  }
+  std::int64_t size{StartNumber("the job's size", sizeText, 1, 65536)};
+  std::int64_t rank{StartNumber("this node's rank", rankText, 0, size - 1)};
+  const char *secondsText{std::getenv("MERK_START_SECONDS")};
+  std::int64_t seconds{secondsText
+          ? StartNumber("MERK_START_SECONDS", secondsText, 1, 86400)
+          : 60};
+  pthread_once(&once, Initialize);
+  if (const char *missing{CookieError()}) {
+    Fail("the job did not start: no cookie: ", missing);
+  }
+  Word high, low;
+  ThisNode(high, low);
+  pthread_mutex_lock(&lock);
+  members = static_cast<Member *>(Malloc(sizeof(Member) * size));
+  std::memset(members, 0, sizeof(Member) * size);
+  memberCount = size;
+  thisRank = rank;
+  members[rank].high = high;
+  members[rank].low = low;
+  members[rank].joined = true;
+  if (rank == 0) {
+    std::snprintf(members[0].address, kAddressBytes, "%s", root);
+  }
+  tableKnown = size == 1;
+  pthread_mutex_unlock(&lock);
+  if (size == 1) {
+    return;
+  }
+  std::int64_t deadline{Now() + seconds * 1000000000};
+  if (rank == 0) {
+    StartAsRoot(root, deadline, seconds);
+  } else {
+    StartAsOther(root, deadline, seconds);
+  }
+}
+
+// For the library: the job's size, 1 for a program not started as one.
+extern "C" std::int64_t merk_node_job_size(void) {
+  pthread_mutex_lock(&lock);
+  std::int64_t size{tableKnown ? memberCount : 1};
+  pthread_mutex_unlock(&lock);
+  return size;
+}
+
+// The id of the job's node of a rank, from 0 to its size less 1.
+extern "C" void merk_node_job_member(
+    std::int64_t rank, std::int64_t *high, std::int64_t *low) {
+  Word h, l;
+  pthread_mutex_lock(&lock);
+  if (tableKnown) {
+    h = members[rank].high;
+    l = members[rank].low;
+  } else {
+    ThisNode(h, l);
+  }
+  pthread_mutex_unlock(&lock);
+  *high = static_cast<std::int64_t>(h);
+  *low = static_cast<std::int64_t>(l);
+}
+
+// A node's rank in the job, or -1 for one outside it.
+extern "C" std::int64_t merk_node_job_rank(std::int64_t high, std::int64_t low) {
+  auto h{static_cast<Word>(high)};
+  auto l{static_cast<Word>(low)};
+  pthread_mutex_lock(&lock);
+  std::int64_t rank{-1};
+  if (tableKnown) {
+    if (const Member *m{MemberOf(h, l)}) {
+      rank = m - members;
+    }
+  } else if (IsThisNode(h, l)) {
+    rank = 0;
+  }
+  pthread_mutex_unlock(&lock);
+  return rank;
 }

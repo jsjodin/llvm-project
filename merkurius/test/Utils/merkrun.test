@@ -1,0 +1,45 @@
+utils/merkrun (docs/INPROGRESS.md, Nodes, step 1), with sh as the program:
+what each node is given, the CU mask split among the nodes of a host in
+whole work group processors, the cookie kept out of the arguments, and a
+failed node ending the job with its status.
+
+RUN: rm -rf %t.merkrun-home && mkdir %t.merkrun-home
+RUN: %merkrun -n 3 --output ranks --cu-mask 0-11 sh -c 'echo $MERK_RANK $MERK_SIZE $MERK_HOST $LIBOMPTARGET_AMDGPU_CU_MASK; case $MERK_ROOT in 127.0.0.1:*) echo root on loopback;; esac' \
+RUN:   | FileCheck %s --check-prefix=GIVEN --match-full-lines --strict-whitespace
+GIVEN:== rank 0
+GIVEN-NEXT:0 3 127.0.0.1 0-3
+GIVEN-NEXT:root on loopback
+GIVEN-NEXT:== rank 1
+GIVEN-NEXT:1 3 127.0.0.1 4-7
+GIVEN-NEXT:root on loopback
+GIVEN-NEXT:== rank 2
+GIVEN-NEXT:2 3 127.0.0.1 8-11
+GIVEN-NEXT:root on loopback
+
+Each node gets its own GPUs instead.
+RUN: %merkrun -n 2 --output ranks --gpus-per-node 2 sh -c 'echo $ROCR_VISIBLE_DEVICES' \
+RUN:   | FileCheck %s --check-prefix=GPUS --match-full-lines --strict-whitespace
+GPUS:== rank 0
+GPUS-NEXT:0,1
+GPUS-NEXT:== rank 1
+GPUS-NEXT:2,3
+
+The cookie is new for each job, in the environment, and the same on every
+node.
+RUN: %merkrun -n 2 --output ranks sh -c 'echo ${#MERK_COOKIE}; echo $MERK_COOKIE > %t.cookie-$MERK_RANK'
+RUN: diff %t.cookie-0 %t.cookie-1
+
+A failed node ends the others, which would sleep for a minute, and the job
+exits with its status; the lines come as they are printed, prefixed.
+RUN: echo 'if [ "$MERK_RANK" = 1 ]; then echo failing; exit 3; fi; sleep 60' > %t.fail.sh
+RUN: sh -c "%merkrun -n 3 sh %t.fail.sh > %t.failed 2> %t.failed.err; echo status $? >> %t.failed"
+RUN: FileCheck %s --check-prefix=FAILED --match-full-lines < %t.failed
+RUN: FileCheck %s --check-prefix=FAILED-ERR < %t.failed.err
+FAILED:[1] failing
+FAILED-NEXT:status 3
+FAILED-ERR: rank 1 exited with 3
+
+A mask with fewer work group processors than the nodes of a host is an
+error.
+RUN: not %merkrun -n 3 --cu-mask 0-3 sh -c true 2>&1 | FileCheck %s --check-prefix=SMALL
+SMALL:merkrun: the CU mask 0-3 has fewer than 3 work group processors, one for each node on the host

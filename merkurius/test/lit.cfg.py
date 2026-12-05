@@ -229,6 +229,19 @@ config.substitutions.append(
     )
 )
 
+# The launcher of a job of several nodes (utils/merkrun), with a temporary
+# HOME, so that no node reads or makes the user's ~/.merkurius.cookie.
+config.substitutions.append(
+    (
+        "%merkrun",
+        "env HOME=%%t.merkrun-home %s -I %s"
+        % (
+            config.python_executable,
+            os.path.join(config.merkurius_src_root, "utils", "merkrun"),
+        ),
+    )
+)
+
 # The unparser's round-trip tests 2, 3 and 4.
 config.substitutions.append(
     (

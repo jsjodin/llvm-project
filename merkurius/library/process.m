@@ -37,6 +37,7 @@
 :- module process.
 :- interface.
 :- import_module io.
+:- import_module list.
 :- import_module maybe.
 
     % A mailbox that accepts messages of type M.
@@ -201,6 +202,16 @@
     % The node a mailbox is on.
 :- func node_of(mailbox(M)) = node.
 
+    % The nodes of the job this node was started in, by rank, node 0 first
+    % (utils/merkrun, or a launcher's rank variables with MERK_ROOT). They
+    % meet before main, so each is connected to on first use, and a mailbox
+    % of any of them can be sent to without connect. A program not started
+    % as a job is a job of one node, itself.
+:- pred nodes(list(node)::out, io::di, io::uo) is det.
+
+    % A node's rank in the job, or no for a node outside it.
+:- pred node_rank(node::in, maybe(int)::out, io::di, io::uo) is det.
+
     % Listens for other nodes on "host:port", where port 0 picks a free
     % port, which is returned. An empty host listens on every address.
 :- pred listen(string::in, maybe_error(int)::out, io::di, io::uo) is det.
@@ -360,7 +371,6 @@
 :- import_module bool.
 :- import_module char.
 :- import_module int.
-:- import_module list.
 :- import_module require.
 :- import_module string.
 
@@ -398,6 +408,10 @@
 
 :- pragma foreign_decl("C", local, "
 extern void merk_node(MR_Integer *high, MR_Integer *low);
+extern MR_Integer merk_node_job_size(void);
+extern void merk_node_job_member(MR_Integer rank, MR_Integer *high,
+    MR_Integer *low);
+extern MR_Integer merk_node_job_rank(MR_Integer high, MR_Integer low);
 #ifdef __AMDGPU__
 extern void merk_device_team_barrier(void);
 #else
@@ -1112,6 +1126,50 @@ team_mailbox(Team, Mailbox, !IO) :-
     Secret = 0;
     Teams = merk_team_mailbox(Team, TypeInfo_for_M, &PlaceSlot, &Generation,
         &Secret);
+").
+
+nodes(Nodes, !IO) :-
+    job_size(Size, !IO),
+    job_nodes(Size - 1, [], Nodes, !IO).
+
+:- pred job_nodes(int::in, list(node)::in, list(node)::out, io::di, io::uo)
+    is det.
+
+job_nodes(Rank, !Nodes, !IO) :-
+    ( if Rank >= 0 then
+        job_member(Rank, High, Low, !IO),
+        !:Nodes = [node(High, Low) | !.Nodes],
+        job_nodes(Rank - 1, !Nodes, !IO)
+    else
+        true
+    ).
+
+node_rank(node(High, Low), MaybeRank, !IO) :-
+    job_rank(High, Low, Rank, !IO),
+    MaybeRank = ( if Rank >= 0 then yes(Rank) else no ).
+
+:- pred job_size(int::out, io::di, io::uo) is det.
+:- pragma foreign_proc("C",
+    job_size(Size::out, _IO0::di, _IO::uo),
+    [will_not_call_merkurius, promise_pure, thread_safe],
+"
+    Size = merk_node_job_size();
+").
+
+:- pred job_member(int::in, int::out, int::out, io::di, io::uo) is det.
+:- pragma foreign_proc("C",
+    job_member(Rank::in, High::out, Low::out, _IO0::di, _IO::uo),
+    [will_not_call_merkurius, promise_pure, thread_safe],
+"
+    merk_node_job_member(Rank, &High, &Low);
+").
+
+:- pred job_rank(int::in, int::in, int::out, io::di, io::uo) is det.
+:- pragma foreign_proc("C",
+    job_rank(High::in, Low::in, Rank::out, _IO0::di, _IO::uo),
+    [will_not_call_merkurius, promise_pure, thread_safe],
+"
+    Rank = merk_node_job_rank(High, Low);
 ").
 
 :- pred node_id(int::out, int::out, io::di, io::uo) is det.

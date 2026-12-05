@@ -1,0 +1,266 @@
+#!/usr/bin/env python3
+"""Starts a Merkurius program as a job of several nodes.
+
+Usage: merkrun -n N [options] [--] PROGRAM [ARGUMENTS...]
+
+Each of the N nodes is a copy of PROGRAM with the same arguments, and its
+rank, from 0, in MERK_RANK, the job's size in MERK_SIZE, and node 0's
+address in MERK_ROOT. The nodes meet before main (runtime/node.cpp,
+merk_node_start), so that each knows every other's id and address, and
+connects to it on first use (docs/INPROGRESS.md, Nodes, step 1).
+
+Options:
+  -n N                  the number of nodes
+  --hosts A,B,...       where the nodes run: rank r on the (r mod count)th
+                        host, over ssh in batch mode. Without it, every node
+                        runs on this machine, on loopback.
+  --port P              node 0's port; a free one by default on this
+                        machine, a random one from 20000 to 59999 on another
+  --cu-mask FIRST-LAST  the GPU compute units for the nodes on one host,
+                        split among them in whole work group processors, as
+                        LIBOMPTARGET_AMDGPU_CU_MASK; the environment's by
+                        default. Each node takes every unit it is given, so
+                        nodes that share a GPU must be given parts.
+  --gpus-per-node K     give each node K GPUs of its own instead, by
+                        ROCR_VISIBLE_DEVICES, counting from 0 on each host
+  --output lines|ranks  lines: each line as it comes, prefixed with the
+                        node's rank, "[r] " (the default); ranks: each
+                        node's output when it ends, in rank order, unprefixed
+                        after a "== rank r" line, for tests
+  --timeout S           kill the job after S seconds
+  --keep-environment    do not set a new cookie: use MERK_COOKIE or
+                        ~/.merkurius.cookie, which every host must have
+
+The job's cookie is new and random unless --keep-environment is given. It is
+passed in the environment, never in an argument, which anyone on the host
+could read; over ssh it goes on ssh's standard input, which is encrypted.
+Every node runs main, until workers that end with node 0 (step 2). When a
+node fails, merkrun kills the others after five seconds. It exits with node
+0's status if node 0 failed, else with the first node's that failed, as a
+shell gives 128 plus the signal for one killed by a signal, else with 124 if
+the job did not end within --timeout. The nodes it killed do not count.
+"""
+
+import argparse
+import os
+import random
+import secrets
+import shlex
+import signal
+import socket
+import string
+import subprocess
+import sys
+import threading
+import time
+
+GRACE = 5
+
+
+def arguments():
+    parser = argparse.ArgumentParser(
+        prog="merkrun", usage="merkrun -n N [options] [--] PROGRAM [ARGS...]")
+    parser.add_argument("-n", type=int, required=True, dest="nodes")
+    parser.add_argument("--hosts")
+    parser.add_argument("--port", type=int)
+    parser.add_argument("--cu-mask")
+    parser.add_argument("--gpus-per-node", type=int)
+    parser.add_argument("--output", choices=["lines", "ranks"], default="lines")
+    parser.add_argument("--timeout", type=float)
+    parser.add_argument("--keep-environment", action="store_true")
+    parser.add_argument("program", nargs=argparse.REMAINDER)
+    options = parser.parse_args()
+    if options.program and options.program[0] == "--":
+        options.program = options.program[1:]
+    if not options.program:
+        parser.error("no program")
+    if options.nodes < 1:
+        parser.error("-n must be at least 1")
+    if options.cu_mask and options.gpus_per_node:
+        parser.error("--cu-mask and --gpus-per-node do not go together")
+    return options
+
+
+def free_port():
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+        s.bind(("127.0.0.1", 0))
+        return s.getsockname()[1]
+
+
+def split_mask(mask, parts):
+    """`parts` ranges of a CU mask "first-last", each of whole WGPs."""
+    first, last = (int(n) for n in mask.split("-"))
+    pairs = (last - first + 1) // 2
+    if pairs < parts:
+        sys.exit(f"merkrun: the CU mask {mask} has fewer than {parts} work "
+                 "group processors, one for each node on the host")
+    ranges = []
+    start = first
+    for k in range(parts):
+        count = pairs // parts + (1 if k < pairs % parts else 0)
+        ranges.append(f"{start}-{start + 2 * count - 1}")
+        start += 2 * count
+    return ranges
+
+
+def node_environments(options):
+    """Each rank's host (None for this machine) and environment variables."""
+    hosts = options.hosts.split(",") if options.hosts else [None]
+    placed = [hosts[r % len(hosts)] for r in range(options.nodes)]
+    root_host = placed[0] or "127.0.0.1"
+    if options.port:
+        port = options.port
+    elif placed[0] is None:
+        port = free_port()
+    else:
+        port = random.randint(20000, 59999)
+    cookie = None
+    if not options.keep_environment:
+        cookie = "".join(secrets.choice(string.ascii_uppercase)
+                         for _ in range(32))
+    mask = options.cu_mask or os.environ.get("LIBOMPTARGET_AMDGPU_CU_MASK")
+    on_host = {}
+    for r, host in enumerate(placed):
+        on_host.setdefault(host, []).append(r)
+    environments = []
+    for r, host in enumerate(placed):
+        environment = {
+            "MERK_RANK": str(r),
+            "MERK_SIZE": str(options.nodes),
+            "MERK_ROOT": f"{root_host}:{port}",
+        }
+        if host is None:
+            environment["MERK_HOST"] = "127.0.0.1"
+        index = on_host[host].index(r)
+        if options.gpus_per_node:
+            k = options.gpus_per_node
+            environment["ROCR_VISIBLE_DEVICES"] = ",".join(
+                str(index * k + g) for g in range(k))
+        elif mask:
+            environment["LIBOMPTARGET_AMDGPU_CU_MASK"] = split_mask(
+                mask, len(on_host[host]))[index]
+        environments.append((host, environment))
+    return environments, cookie
+
+
+def start(options, host, environment, cookie):
+    if host is None:
+        full = dict(os.environ, **environment)
+        if cookie:
+            full["MERK_COOKIE"] = cookie
+        return subprocess.Popen(options.program, env=full,
+                                stdin=subprocess.DEVNULL,
+                                stdout=subprocess.PIPE,
+                                stderr=subprocess.STDOUT, text=True,
+                                start_new_session=True)
+    # The cookie is read from standard input on the other host, so that it
+    # is in no command line there.
+    exports = " ".join(f"{name}={shlex.quote(value)}"
+                       for name, value in environment.items())
+    command = " ".join(shlex.quote(a) for a in options.program)
+    remote = (("IFS= read -r MERK_COOKIE && export MERK_COOKIE && "
+               if cookie else "") + f"exec env {exports} {command}")
+    node = subprocess.Popen(
+        ["ssh", "-o", "BatchMode=yes", "-T", host, remote],
+        stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT, text=True, start_new_session=True)
+    if cookie:
+        node.stdin.write(cookie + "\n")
+        node.stdin.flush()
+    return node
+
+
+def kill(node):
+    try:
+        os.killpg(node.pid, signal.SIGKILL)
+    except ProcessLookupError:
+        pass
+
+
+def main():
+    options = arguments()
+    environments, cookie = node_environments(options)
+    nodes = []
+    outputs = [[] for _ in environments]
+    write_lock = threading.Lock()
+
+    def pump(rank, node):
+        for line in node.stdout:
+            if options.output == "lines":
+                with write_lock:
+                    sys.stdout.write(f"[{rank}] {line}")
+                    sys.stdout.flush()
+            else:
+                outputs[rank].append(line)
+
+    pumps = []
+    for rank, (host, environment) in enumerate(environments):
+        node = start(options, host, environment, cookie)
+        nodes.append(node)
+        pump_thread = threading.Thread(target=pump, args=(rank, node),
+                                       daemon=True)
+        pump_thread.start()
+        pumps.append(pump_thread)
+
+    deadline = time.monotonic() + options.timeout if options.timeout else None
+    statuses = [None] * len(nodes)
+    # The ranks that failed on their own, in the order merkrun saw them.
+    failures = []
+    killed = set()
+    failed_at = None
+    timed_out = False
+    while any(s is None for s in statuses):
+        for rank, node in enumerate(nodes):
+            if statuses[rank] is None and node.poll() is not None:
+                statuses[rank] = node.returncode
+                if node.returncode != 0:
+                    failures.append(rank)
+                    if failed_at is None:
+                        failed_at = time.monotonic()
+        now = time.monotonic()
+        # A failed node ends the job after a grace period, so that no node
+        # outlives it holding a GPU. Every node runs main, so the others are
+        # waited for when node 0 ends well: Temporary (docs/INPROGRESS.md,
+        # Nodes, step 2): until workers end with node 0.
+        if (failed_at is not None and now - failed_at > GRACE) or (
+                deadline is not None and now > deadline):
+            timed_out = deadline is not None and now > deadline
+            for rank, node in enumerate(nodes):
+                if statuses[rank] is None:
+                    kill(node)
+                    killed.add(rank)
+            for rank, node in enumerate(nodes):
+                if statuses[rank] is None:
+                    node.wait()
+                    statuses[rank] = node.returncode
+            break
+        time.sleep(0.02)
+
+    for pump_thread in pumps:
+        pump_thread.join(timeout=GRACE)
+    if options.output == "ranks":
+        for rank, lines in enumerate(outputs):
+            sys.stdout.write(f"== rank {rank}\n")
+            sys.stdout.writelines(lines)
+    sys.stdout.flush()
+    if timed_out:
+        print(f"merkrun: the job did not end within {options.timeout} "
+              "seconds", file=sys.stderr)
+    for rank in failures:
+        print(f"merkrun: rank {rank} exited with {statuses[rank]}",
+              file=sys.stderr)
+    if killed:
+        print("merkrun: killed rank" + ("s " if len(killed) > 1 else " ") +
+              ", ".join(str(r) for r in sorted(killed)), file=sys.stderr)
+    # Node 0's own failure, else the first, else 124 for a time-out, as
+    # timeout(1) exits; the nodes merkrun killed do not count.
+    failed = [0] if 0 in failures else failures[:1]
+    if failed:
+        status = statuses[failed[0]]
+        sys.exit(status if status > 0 else 128 - status)
+    if timed_out:
+        sys.exit(124)
+
+
+if __name__ == "__main__":
+    main()
