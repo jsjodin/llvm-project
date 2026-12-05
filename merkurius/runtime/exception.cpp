@@ -117,6 +117,14 @@ void LeaveDataRegions(TryFrame *frame) {
 
 } // namespace
 
+// Not in the anonymous namespace, as process.cpp calls it.
+void merkurius::runtime::LeaveAllDataRegions(Process *process) {
+  while (DataRegion *region{process->dataRegions}) {
+    process->dataRegions = region->previous;
+    Release(*region);
+  }
+}
+
 extern "C" [[noreturn]] void merk_uncaught_exception(const char *exception);
 
 extern "C" void merk_try_push(TryFrame *frame) {

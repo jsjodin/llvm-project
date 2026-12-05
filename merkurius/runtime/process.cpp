@@ -7,6 +7,7 @@
 //===----------------------------------------------------------------------===//
 
 #include "process.h"
+#include "data_region.h"
 #include "fragment.h"
 #include "node.h"
 #include <atomic>
@@ -473,6 +474,10 @@ Process *TakeLocal() {
 // schedulerLock is held until this has switched away, and NewProcess is
 // called with it.
 [[noreturn]] void Finish(Process *self) {
+  // A stopped or failed process ends from any depth, without unwinding: the
+  // data regions it is in release their mappings here, while its stack holds
+  // their records.
+  LeaveAllDataRegions(self);
   if (self->faultEntry) {
     FaultsEnded(self);
   }
