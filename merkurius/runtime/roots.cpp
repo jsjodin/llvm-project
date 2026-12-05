@@ -8,6 +8,7 @@
 
 #include "roots.h"
 #include "array.h"
+#include "data_region.h"
 #include "descriptor.h"
 #include "fragment.h"
 #include "frame-info.h"
@@ -643,6 +644,13 @@ public:
   // from-space, as one copied with its binding.
   void KeepCell(Word address);
   void UpdateTrail();
+  // Leaves where it is the array that `address` points at, and with it the
+  // rest of its chunk, for this collection, so that a target data region's
+  // device copies back to it (Process::dataRegions).
+  void KeepInPlace(Word address);
+  // Reaches such an array, after the typed roots, which trace its elements if
+  // it is live: one that is not still gets the device's copy.
+  void RootInPlace(Word address);
   void Drain();
   void Finish();
   // A frame of this many bytes was walked.
@@ -654,7 +662,10 @@ private:
     char *begin;
     char *end;
     std::uint64_t *marks;
+    // Whether its objects stay where they are: a large object's chunk, or
+    // one that holds an array a data region mapped (KeepInPlace).
     bool large;
+    bool inPlace;
     // Which words are variable cells that are copied with their bindings,
     // rather than a reference to them replaced by the binding: those whose
     // bindings are on the trail, and those that an update-only root points
@@ -746,7 +757,8 @@ void Collector::Prepare() {
     if (!marks) {
       Bad("no memory for a collection's marks", chunk->bytes);
     }
-    chunks_[i++] = {begin, begin + chunk->bytes, marks, chunk->large, nullptr};
+    chunks_[i++] = {
+        begin, begin + chunk->bytes, marks, chunk->large, false, nullptr};
   }
   std::qsort(chunks_, chunkCount_, sizeof(FromChunk), CompareChunks);
   // The collection runs in its process, whose trail merk_trail is.
@@ -773,6 +785,18 @@ void Collector::KeepCell(Word address) {
                         reinterpret_cast<char *>(cellAddress) - from->begin) /
       sizeof(Word)};
   from->kept[index / 64] |= std::uint64_t{1} << (index % 64);
+}
+
+void Collector::KeepInPlace(Word address) {
+  if (FromChunk *from{FindFrom(address)}) {
+    from->large = true;
+    from->inPlace = true;
+  }
+}
+
+void Collector::RootInPlace(Word address) {
+  ForwardArray(&address, nullptr);
+  Drain();
 }
 
 bool Collector::Kept(const FromChunk *chunk, const Word *cell) const {
@@ -1509,7 +1533,9 @@ void Collector::Finish() {
   std::size_t spareSize{HeapChunkBytes()};
   for (ChunkLink *chunk{process_->chunks}; chunk;) {
     ChunkLink *next{chunk->next};
-    if (chunk->pinned || KeepLarge(chunk)) {
+    FromChunk *from{chunk->pinned ? nullptr
+                                  : FindFrom(reinterpret_cast<Word>(chunk + 1))};
+    if (chunk->pinned || KeepLarge(chunk) || (from && from->inPlace)) {
       chunk->next = kept;
       kept = chunk;
     } else if (poison) {
@@ -1639,6 +1665,12 @@ bool CollectIfDue(void *frame) {
     return false;
   }
   Collector collector{process};
+  for (DataRegion *region{process->dataRegions}; region;
+      region = region->previous) {
+    for (std::int64_t i{0}; i < region->count; ++i) {
+      collector.KeepInPlace(reinterpret_cast<Word>(region->arrays[i].pointer));
+    }
+  }
   // A variable cell that an update-only root points at, such as the untagged
   // cell that statepoint lowering keeps as the base of the tagged variable
   // reference, must be forwarded for the root to follow it: so it is copied
@@ -1688,6 +1720,12 @@ bool CollectIfDue(void *frame) {
     VisitInterior(
         safepoint, stack, [](Word *slot, const Word *base) { *slot += *base; });
   });
+  for (DataRegion *region{process->dataRegions}; region;
+      region = region->previous) {
+    for (std::int64_t i{0}; i < region->count; ++i) {
+      collector.RootInPlace(reinterpret_cast<Word>(region->arrays[i].pointer));
+    }
+  }
   collector.UpdateTrail();
   collector.Finish();
   return true;
