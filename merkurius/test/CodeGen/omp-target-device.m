@@ -37,14 +37,16 @@ main(!IO) :-
     Three = Two + 1,
     A0 = array.init(2, 0),
     % MERK: omp.target_data device(%{{.*}} : i64)
-    %$omp target data map(to: A0) device(D)
+    %$omp target data map(tofrom: A0) device(D)
     up(A0, A),
     io.print_line({D, Two, Three, A ^ elem(0)}, !IO).
 
     % HOST: call i32 @__tgt_target_kernel(ptr @{{.*}}, i64 0,
 
+% On the device, as the host may not use an array that the data region maps.
 :- pred up(array(int)::array_di, array(int)::array_uo) is det.
 up(!A) :-
+    %$omp target
     !A ^ elem(0) := 7.
 
 % OUTPUT:{0, 2, 3, 7}

@@ -1,4 +1,7 @@
 % What the target data directive rejects, which a stock compiler reads as comments.
+% The goals use the arrays on the device only, as the host may not use a mapped
+% array in the goal (omp-target-data-host-access.m), which semantic analysis
+% would report before code generation reports these.
 %
 % RUN: not merkc -fc1 -fopenmp -fdo-loops -emit-merk -triple x86_64-unknown-linux-gnu %s 2>&1 | FileCheck %s
 
@@ -10,10 +13,12 @@
 :- import_module array, int.
 
 :- pred up(array(int)::array_di, array(int)::array_uo) is det.
-up(!A) :- !A ^ elem(0) := 1.
+up(!A) :-
+    %$omp target teams distribute parallel do
+    ( for(I, 0, 0) do !A ^ unsafe_elem(I) := 1 ).
 
 :- pred one(array(int)::array_di, array(int)::array_uo) is semidet.
-one(A0, A) :- A0 ^ elem(0) = 1, up(A0, A).
+one(A0, A) :- array.size(A0, 1), up(A0, A).
 
 % CHECK: :[[@LINE+3]]:5: error: the goal of the target data directive updates A, whose map type does not copy it back; use tofrom or from
 :- pred lost(array(int)::array_di, array(int)::array_uo) is det.

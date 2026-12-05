@@ -1,0 +1,9 @@
+The program of omp-target-data-host-write.m on the machine's GPU: both
+corrections of a host write in a data region keep the write, which the
+rejected program lost ([2, 2, 2, 2] from [0, 0, 0, 0], where the sequential
+build gives [101, 2, 2, 2]).
+REQUIRES: amdgpu-gpu
+
+RUN: merkc -O2 -fopenmp -fdo-loops --offload-arch=%offload-arch %libomp-flags %S/omp-target-data-host-write.m -o %t
+RUN: %libomp-env OMP_TARGET_OFFLOAD=MANDATORY %t \
+RUN:   | FileCheck %S/omp-target-data-host-write.m --check-prefix=OUTPUT --match-full-lines
