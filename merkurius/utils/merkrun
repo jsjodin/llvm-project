@@ -25,10 +25,13 @@ Options:
                         nodes that share a GPU must be given parts.
   --gpus-per-node K     give each node K GPUs of its own instead, by
                         ROCR_VISIBLE_DEVICES, counting from 0 on each host
-  --output lines|ranks  lines: each line as it comes, prefixed with the
-                        node's rank, "[r] " (the default); ranks: each
-                        node's output when it ends, in rank order, unprefixed
-                        after a "== rank r" line, for tests
+  --output lines|plain|ranks
+                        lines: each line as it comes, prefixed with the
+                        node's rank, "[r] " (the default); plain: each line
+                        as it comes, unprefixed, for programs whose node 0
+                        alone prints, such as benchmarks; ranks: each node's
+                        output when it ends, in rank order, unprefixed after
+                        a "== rank r" line, for tests
   --timeout S           kill the job after S seconds
   --keep-environment    do not set a new cookie: use MERK_COOKIE or
                         ~/.merkurius.cookie, which every host must have
@@ -69,7 +72,8 @@ def arguments():
     parser.add_argument("--port", type=int)
     parser.add_argument("--cu-mask")
     parser.add_argument("--gpus-per-node", type=int)
-    parser.add_argument("--output", choices=["lines", "ranks"], default="lines")
+    parser.add_argument("--output", choices=["lines", "plain", "ranks"],
+                        default="lines")
     parser.add_argument("--timeout", type=float)
     parser.add_argument("--keep-environment", action="store_true")
     parser.add_argument("--spmd", action="store_true")
@@ -193,9 +197,10 @@ def main():
 
     def pump(rank, node):
         for line in node.stdout:
-            if options.output == "lines":
+            if options.output != "ranks":
+                prefix = f"[{rank}] " if options.output == "lines" else ""
                 with write_lock:
-                    sys.stdout.write(f"[{rank}] {line}")
+                    sys.stdout.write(prefix + line)
                     sys.stdout.flush()
             else:
                 outputs[rank].append(line)

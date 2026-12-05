@@ -43,3 +43,12 @@ A mask with fewer work group processors than the nodes of a host is an
 error.
 RUN: not %merkrun -n 3 --cu-mask 0-3 sh -c true 2>&1 | FileCheck %s --check-prefix=SMALL
 SMALL:merkrun: the CU mask 0-3 has fewer than 3 work group processors, one for each node on the host
+
+--output plain writes each line as it comes, without the rank, for programs
+whose node 0 alone prints; lines, the default, prefixes it.
+RUN: %merkrun -n 2 --spmd --output plain sh -c 'echo rank $MERK_RANK' | sort | FileCheck %s --check-prefix=PLAIN --match-full-lines --strict-whitespace
+RUN: %merkrun -n 2 --spmd sh -c 'echo rank $MERK_RANK' | sort | FileCheck %s --check-prefix=LINES --match-full-lines --strict-whitespace
+PLAIN:rank 0
+PLAIN-NEXT:rank 1
+LINES:[0] rank 0
+LINES-NEXT:[1] rank 1

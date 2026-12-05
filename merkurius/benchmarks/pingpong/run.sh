@@ -10,9 +10,11 @@
 # build-dir is the Merkurius build, ../../../../build-merk by default;
 # offload-arch is the GPU's, this machine's by default, as amdgpu-arch finds
 # it, and without one the GPU's measurements are left out. PINGPONG_ROUNDS
-# sets the rounds, 10000 by default. PINGPONG_PROCESS_MASK is the GPU's
-# compute units for the runs with a process on each node, 0-7 by default,
-# which they split, four each: they measure messages, not throughput.
+# sets the rounds, 10000 by default. The runs with a process on each node
+# are a job of two nodes that utils/merkrun starts, node 0 spawning the echo
+# on node 1. PINGPONG_PROCESS_MASK is the GPU's compute units for them, 0-7
+# by default, which merkrun splits, four each: they measure messages, not
+# throughput.
 set -euo pipefail
 here="$(cd "$(dirname "$0")" && pwd)"
 build="$(cd "${1:-$here/../../../../build-merk}" && pwd)"
@@ -27,6 +29,7 @@ flags=()
 for d in "${libs[@]}"; do flags+=("-L$d"); done
 export LD_LIBRARY_PATH="$(IFS=:; echo "${libs[*]}")${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
 llvm="$(cd "$here/../../.." && pwd)"
+merkrun=(python3 -I "$here/../../utils/merkrun" -n 2 --output plain)
 
 "$build/bin/clang" -O2 "$here/tcp-floor.c" -o "$out/tcp-floor"
 "$build/bin/clang" -O2 "$here/condvar-floor.c" -lpthread -o "$out/condvar-floor"
@@ -42,11 +45,11 @@ if [[ -n "$arch" ]]; then
   echo "gpu below: with node 2 also on the GPU, another process"
   python3 -I "$here/pair.py" "$out/pingpong" gpu "$rounds" partner-gpu
   echo "a process on each node, at the host, then on the GPU"
-  python3 -I "$here/pair.py" "$out/pingpong" host-processes "$rounds"
-  LIBOMPTARGET_AMDGPU_CU_MASK="$process_mask" \
-    python3 -I "$here/pair.py" "$out/pingpong" gpu-processes "$rounds"
-  LIBOMPTARGET_AMDGPU_CU_MASK="$process_mask" \
-    python3 -I "$here/pair.py" "$out/pingpong" gpu-processes "$rounds" host
+  "${merkrun[@]}" "$out/pingpong" processes host host "$rounds"
+  "${merkrun[@]}" --cu-mask "$process_mask" \
+    "$out/pingpong" processes gpu gpu "$rounds"
+  "${merkrun[@]}" --cu-mask "$process_mask" \
+    "$out/pingpong" processes gpu host "$rounds"
   "$out/pingpong" cpu-local "$rounds"
   "$out/pingpong" gpu-local "$rounds"
   "$out/tcp-floor" "$rounds"
@@ -56,7 +59,7 @@ else
   "$build/bin/merkc" -O2 -fprocess-declarations "$here/pingpong.m" \
     -o "$out/pingpong"
   python3 -I "$here/pair.py" "$out/pingpong" cpu "$rounds"
-  python3 -I "$here/pair.py" "$out/pingpong" host-processes "$rounds"
+  "${merkrun[@]}" "$out/pingpong" processes host host "$rounds"
   "$out/pingpong" cpu-local "$rounds"
   "$out/tcp-floor" "$rounds"
   "$out/condvar-floor" "$rounds"

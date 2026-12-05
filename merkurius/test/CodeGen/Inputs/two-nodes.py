@@ -39,14 +39,6 @@ the user's ~/.merkurius.cookie.
   driver kills b with SIGKILL.
 - partition: that server, and a client whose fault injector silences its
   connection to the server; the schedule is shown without its times.
-- processes: process-gpu-two-nodes.m's echo node, and a ping node that
-  connects to it, with their processes at the host.
-- gpu-processes: the same with their processes at each node's GPU. When
-  both nodes use one GPU, each gets half of the compute units that
-  LIBOMPTARGET_AMDGPU_CU_MASK gives, so that their persistent kernels never
-  wait for each other's to leave room: 0-19 and 20-39 of 0-39. Without
-  a mask it is refused, as both would take every unit of one GPU.
-
 The output is each node's, prefixed with its role, apart from the ports.
 """
 
@@ -241,43 +233,6 @@ def both_regions():
         print("partner: " + line)
 
 
-def two_node_processes(where, echo_changes, ping_changes):
-    print("gpu-processes:" if where == "gpu" else "processes:")
-    echo = start("echo", where, environment=dict(ENVIRONMENT, **echo_changes))
-    port = port_of(echo, "echo")
-    ping = start("ping", where, port,
-                 environment=dict(ENVIRONMENT, **ping_changes))
-    for line in finish(ping, "ping"):
-        print("ping: " + line)
-    print("echo: listening")
-    for line in finish(echo, "echo"):
-        print("echo: " + line)
-
-
-def processes():
-    two_node_processes("host", {}, {})
-
-
-def split_mask(mask):
-    """Two halves of a CU mask "first-last", each of whole WGPs."""
-    first, last = (int(n) for n in mask.split("-"))
-    half = first + (last - first + 1) // 4 * 2
-    return f"{first}-{half - 1}", f"{half}-{last}"
-
-
-def gpu_processes():
-    # Without a mask both nodes' kernels would take every compute unit of
-    # the same GPU. Temporary: until two GPUs of a server are given one to
-    # each node, which needs the visible GPUs' handling, that is refused.
-    mask = os.environ.get("LIBOMPTARGET_AMDGPU_CU_MASK")
-    if not mask:
-        print("gpu-processes needs LIBOMPTARGET_AMDGPU_CU_MASK")
-        sys.exit(1)
-    low, high = split_mask(mask)
-    two_node_processes("gpu", {"LIBOMPTARGET_AMDGPU_CU_MASK": high},
-                       {"LIBOMPTARGET_AMDGPU_CU_MASK": low})
-
-
 def monitors():
     print("monitors:")
     server = start("server")
@@ -378,8 +333,6 @@ SCENARIOS = {
     "in-flight": in_flight,
     "three": three,
     "partition": partition,
-    "processes": processes,
-    "gpu-processes": gpu_processes,
 }
 
 try:

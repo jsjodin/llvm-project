@@ -1,36 +1,31 @@
 % Processes on the GPUs of two nodes, messaging each other over TCP
-% (design document, "The route there"): two OS processes, each a node of
-% its own. Node 2, the echo node, spawns a ponger and a summer, registers
-% them and listens. Node 1, the ping node, connects, looks them up, and
-% spawns a pinger and a collector. The pinger plays 100 rounds of ping-pong
-% with the ponger, each ping carrying the pinger's own mailbox, then sends
-% the summer an array of int, and asks the ponger for an array of float32
-% for the collector. Each node's host prints what its processes report.
+% (design document, "The route there"): a job of two nodes that
+% utils/merkrun starts (docs/INPROGRESS.md, Nodes). Node 0 spawns a ponger
+% and a summer on node 1, with at(Node1, Place), and a pinger and a
+% collector of its own. The pinger plays 100 rounds of ping-pong with the
+% ponger, each ping carrying the pinger's own mailbox, then sends the summer
+% an array of int, and asks the ponger for an array of float32 for the
+% collector. Node 0 prints what every process reports.
 %
 % A send to another node's mailbox, from a GPU process, goes to its host
-% and from there over TCP; node 2's host queues it for the GPU process.
+% and from there over TCP; node 1's host queues it for the GPU process.
 % Here the kinds run at the host, and in process-gpu-two-nodes-gpu.test
 % at each node's GPU. mmc cannot be the oracle, as it has no process
 % module.
 %
-% RUN: merkc -O0 -fprocess-declarations %s -o %t0 && %python %S/Inputs/two-nodes.py %t0 processes | FileCheck %s --match-full-lines --strict-whitespace
-% RUN: merkc -O2 -fprocess-declarations %s -o %t2 && %python %S/Inputs/two-nodes.py %t2 processes | FileCheck %s --match-full-lines --strict-whitespace
+% RUN: merkc -O0 -fprocess-declarations %s -o %t0
+% RUN: merkc -O2 -fprocess-declarations %s -o %t2
+% RUN: rm -rf %t.merkrun-home && mkdir %t.merkrun-home
+% RUN: %merkrun -n 2 --output ranks --timeout 120 %t0 host | FileCheck %s --match-full-lines --strict-whitespace
+% RUN: %merkrun -n 2 --output ranks --timeout 120 %t2 host | FileCheck %s --match-full-lines --strict-whitespace
 %
-% CHECK:processes:
-% CHECK-NEXT:ping: connected
+% CHECK:== rank 0
 % CHECK-NEXT:ping: message(pinged(100))
 % CHECK-NEXT:ping: message(collected(100, 2525))
-% CHECK-NEXT:echo: listening
 % CHECK-NEXT:echo: pings(100)
 % CHECK-NEXT:echo: summed(100, 5050)
-%
-% GPU:gpu-processes:
-% GPU-NEXT:ping: connected
-% GPU-NEXT:ping: message(pinged(100))
-% GPU-NEXT:ping: message(collected(100, 2525))
-% GPU-NEXT:echo: listening
-% GPU-NEXT:echo: pings(100)
-% GPU-NEXT:echo: summed(100, 5050)
+% CHECK-NEXT:== rank 1
+% CHECK-EMPTY:
 
 :- module process_gpu_two_nodes.
 :- interface.
@@ -40,7 +35,7 @@
 :- import_module array, bool, float32, int, list, maybe, process, string.
 
 %---------------------------------------------------------------------------%
-% Node 2.
+% On node 1.
 
 :- type ping
     --->    ping(int, mailbox(int))
@@ -103,30 +98,6 @@ sum(A, I, S) =
     ( if I < array.size(A) then sum(A, I + 1, S + array.lookup(A, I))
     else S ).
 
-:- pred echo(place::in, io::di, io::uo) is det.
-
-echo(Place, !IO) :-
-    new_mailbox(Reports, !IO),
-    spawn(Place, ponger(Reports), Ponger, !IO),
-    spawn(Place, summer(Reports), Summer, !IO),
-    register("ponger", Ponger, _, !IO),
-    register("summer", Summer, _, !IO),
-    listen("127.0.0.1:0", Listening, !IO),
-    (
-        Listening = ok(Port),
-        io.write_string("listening " ++ int_to_string(Port) ++ "\n", !IO),
-        io.flush_output(!IO),
-        % The two reports come from two processes, in either order.
-        receive(Reports, any, after(30000), R1, !IO),
-        receive(Reports, any, after(30000), R2, !IO),
-        Lines = list.sort([report_line(R1), report_line(R2)]),
-        list.foldl(io.write_string, Lines, !IO)
-    ;
-        Listening = error(Error),
-        io.write_string("listen: " ++ Error ++ "\n", !IO),
-        io.set_exit_status(1, !IO)
-    ).
-
 :- func report_line(received(echo_report)) = string.
 
 report_line(R) =
@@ -136,7 +107,7 @@ report_line(R) =
     else "no report\n" ).
 
 %---------------------------------------------------------------------------%
-% Node 1.
+% On node 0.
 
 :- type ping_report
     --->    pinged(int)
@@ -205,51 +176,44 @@ sum32(A, I, S) =
     ( if I < array.size(A) then sum32(A, I + 1, S + array.lookup(A, I))
     else S ).
 
-:- pred ping_node(place::in, string::in, io::di, io::uo) is det.
+:- pred ping_echo(place::in, node::in, io::di, io::uo) is det.
 
-ping_node(Place, Port, !IO) :-
-    connect("127.0.0.1:" ++ Port, Connected, !IO),
-    (
-        Connected = ok(Node),
-        io.write_string("connected\n", !IO),
-        lookup(Node, "ponger", after(10000), FoundPonger, !IO),
-        lookup(Node, "summer", after(10000), FoundSummer, !IO),
-        ( if
-            FoundPonger = ok(Ponger),
-            FoundSummer = ok(Summer)
-        then
-            new_mailbox(Reports, !IO),
-            spawn(Place, collector(Reports), Collector, !IO),
-            spawn(Place, pinger(100, Ponger, Summer, Collector, Reports), _,
-                !IO),
-            receive(Reports, any, after(30000), R1, !IO),
-            io.write(R1, !IO), io.nl(!IO),
-            ( if R1 = message(pinged(_)) then
-                receive(Reports, any, after(30000), R2, !IO),
-                io.write(R2, !IO), io.nl(!IO)
-            else
-                true
-            )
-        else
-            io.write_string("lookups failed\n", !IO),
-            io.set_exit_status(1, !IO)
-        )
-    ;
-        Connected = error(Error),
-        io.write_string("connect: " ++ Error ++ "\n", !IO),
-        io.set_exit_status(1, !IO)
-    ).
+ping_echo(Place, Node1, !IO) :-
+    new_mailbox(EchoReports, !IO),
+    spawn(at(Node1, Place), ponger(EchoReports), Ponger, !IO),
+    spawn(at(Node1, Place), summer(EchoReports), Summer, !IO),
+    new_mailbox(Reports, !IO),
+    spawn(Place, collector(Reports), Collector, !IO),
+    spawn(Place, pinger(100, Ponger, Summer, Collector, Reports), _, !IO),
+    receive(Reports, any, after(30000), R1, !IO),
+    io.write_string("ping: ", !IO), io.write(R1, !IO), io.nl(!IO),
+    ( if R1 = message(pinged(_)) then
+        receive(Reports, any, after(30000), R2, !IO),
+        io.write_string("ping: ", !IO), io.write(R2, !IO), io.nl(!IO)
+    else
+        true
+    ),
+    % The two reports come from two processes, in either order.
+    receive(EchoReports, any, after(30000), E1, !IO),
+    receive(EchoReports, any, after(30000), E2, !IO),
+    Lines = list.sort([report_line(E1), report_line(E2)]),
+    list.foldl(write_echo_line, Lines, !IO).
+
+:- pred write_echo_line(string::in, io::di, io::uo) is det.
+
+write_echo_line(Line, !IO) :-
+    io.write_string("echo: " ++ Line, !IO).
 
 %---------------------------------------------------------------------------%
 
 main(!IO) :-
     io.command_line_arguments(Args, !IO),
-    ( if Args = ["echo", Where] then
-        echo(place_of(Where), !IO)
-    else if Args = ["ping", Where, Port] then
-        ping_node(place_of(Where), Port, !IO)
+    nodes(Nodes, !IO),
+    ( if Args = [Where], Nodes = [_, Node1] then
+        ping_echo(place_of(Where), Node1, !IO)
     else
-        io.write_string("usage: echo host|gpu, or ping host|gpu PORT\n", !IO),
+        io.write_string("usage: host|gpu, as node 0 of a job of two " ++
+            "nodes\n", !IO),
         io.set_exit_status(1, !IO)
     ).
 

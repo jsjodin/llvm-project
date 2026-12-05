@@ -19,19 +19,23 @@ their average.
 | `gpu-local` | a target region on the GPU | the echo thread |
 | `cpu-process` | `main` | a process of the same node |
 | `gpu-process` | `main` | a process of the same node, answering from a target region on the GPU |
-| `host-processes` | a process at the host | a process at node 2's host, over TCP on loopback |
-| `gpu-processes` | a process on the GPU | a process on the GPU of node 2, another process using the same GPU, over TCP on loopback; or, with `host`, at node 2's host |
+| `processes host host` | a process at the host | a process at node 2's host, over TCP on loopback |
+| `processes gpu gpu` | a process on the GPU | a process on the GPU of node 2, another process using the same GPU, over TCP on loopback |
+| `processes gpu host` | a process on the GPU | a process at node 2's host |
 
-In the `-processes` runs each ping carries the pinger's mailbox,
-`ping(N, Self)`, as Erlang's `{self(), N}` does, and the echo answers with
-an int. A mailbox has one owner, which alone receives from it, and a process
-cannot be spawned on another node yet, so neither process can be given the
-other's mailbox when it is spawned. A ping is then a flat record, which a GPU
-process sends as a copy, where the other runs send one word. The rounds are
-timed on node 1's host, from the pinger's report after its warm-up to its
-last report, which adds one trip from the GPU to the host to the time. Both
-nodes' processes on one GPU take half each of `PINGPONG_PROCESS_MASK`, 0-7
-by default: four compute units each.
+The `processes` runs are a job of two nodes that `utils/merkrun` starts,
+`merkrun -n 2 --output plain`; node 1 is the job's node 0, which spawns the
+echo on node 2 with `at(Node, Place)` and then the pinger, and prints. They
+report as `host-processes`, `gpu-processes` and `gpu-host-processes`. Each
+ping carries the pinger's mailbox, `ping(N, Self)`, as Erlang's
+`{self(), N}` does, and the echo answers with an int: the echo is spawned
+first, so it is not given the pinger's mailbox. A ping is then a flat
+record, which a GPU process sends as a copy, where the other runs send one
+word. The rounds are timed on node 1's host, from the pinger's report after
+its warm-up to its last report, which adds one trip from the GPU to the
+host to the time. Both nodes' processes on one GPU take half each of
+`PINGPONG_PROCESS_MASK`, 0-7 by default, which merkrun splits: four compute
+units each.
 
 A target region's time includes its launch, which `launch`, an empty
 region's time, shows; over 10000 rounds it is a few nanoseconds a round.

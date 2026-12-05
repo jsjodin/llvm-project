@@ -11860,9 +11860,14 @@ A running program starts a new node, modelled on Erlang's `peer` module.
   one on its sibling b; a process on a starts a1, and this node sends to a
   process there.
 
-The tests and benchmarks that use `two-nodes.py` and `pair.py` move to
-`merkrun` as steps 1 to 3 land; `pingpong`'s `-processes` runs then spawn
-the echo from node 0 and send plain ints.
+**Moved to merkrun 2026-12-05:** `process-gpu-two-nodes.m` and its GPU
+test are a job of two nodes, node 0 spawning the ponger and summer on node
+1 by kind; `pingpong processes PLACE PARTNER ROUNDS` is node 0 of such a
+job, and `run.sh`, `pingpong.test` and `pingpong-gpu.test` run it with
+`merkrun --output plain` (new: lines unprefixed). The pings still carry the
+pinger's mailbox, as the echo is spawned before the pinger it would need.
+What stays on `two-nodes.py` and `pair.py` tests `listen`, `connect`,
+cookies and faults between hand-started programs, which is their subject.
 
 ## Nvidia GPUs: the NVPTX port
 

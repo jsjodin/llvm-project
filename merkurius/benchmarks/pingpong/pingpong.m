@@ -17,11 +17,12 @@
 %                                    region on the GPU
 %   pingpong gpu-local ROUNDS        node 1's target region, against its
 %                                    echo thread
-%   pingpong partner-processes PLACE node 2: a process at PLACE, host or
-%                                    gpu, answers until it is told done
-%   pingpong processes PLACE PORT ROUNDS
-%                                    node 1: a process at PLACE, against
-%                                    node 2's process
+%
+% and, as node 0 of a job of two nodes that utils/merkrun starts:
+%   pingpong processes PLACE PARTNER ROUNDS
+%                                    a process at PLACE, host or gpu,
+%                                    against an echo process that it spawns
+%                                    on node 1 at PARTNER, host or gpu
 
 :- module pingpong.
 :- interface.
@@ -58,22 +59,18 @@ main(!IO) :-
     then
         with_process(Where, Rounds, !IO)
     else if
-        Arguments = ["partner-processes", Where],
-        place_of(Where, Place)
-    then
-        partner_processes(Place, !IO)
-    else if
-        Arguments = ["processes", Where, Port, RoundsString],
+        Arguments = ["processes", Where, PartnerWhere, RoundsString],
         place_of(Where, Place),
+        place_of(PartnerWhere, PartnerPlace),
         string.to_int(RoundsString, Rounds)
     then
-        processes(Where, Place, Port, Rounds, !IO)
+        processes(Where, Place, PartnerWhere, PartnerPlace, Rounds, !IO)
     else
         io.write_string("usage: partner | cpu PORT ROUNDS | gpu PORT ROUNDS" ++
             " | cpu-local ROUNDS | gpu-local ROUNDS" ++
             " | cpu-process ROUNDS | gpu-process ROUNDS" ++
-            " | partner-processes host|gpu" ++
-            " | processes host|gpu PORT ROUNDS\n", !IO),
+            " | processes host|gpu host|gpu ROUNDS, as node 0 of a job\n",
+            !IO),
         io.set_exit_status(2, !IO)
     ).
 
@@ -323,59 +320,39 @@ ping_rounds(Echo, Self, N, Rounds, !InOrder, !IO) :-
         )
     ).
 
-    % Node 2: registers the echo, listens, and waits for it to end.
-:- pred partner_processes(place::in, io::di, io::uo) is det.
-partner_processes(Place, !IO) :-
-    new_mailbox(Ended, !IO),
-    spawn(Place, echo_kind(Ended), Echo, !IO),
-    register("echo", Echo, _, !IO),
-    listen("127.0.0.1:0", Listening, !IO),
-    (
-        Listening = ok(Port),
-        io.write_string("listening " ++ int_to_string(Port) ++ "\n", !IO),
-        io.flush_output(!IO),
-        receive(Ended, any, infinity, _, !IO)
-    ;
-        Listening = error(Error),
-        io.write_string("listen: " ++ Error ++ "\n", !IO),
-        io.set_exit_status(1, !IO)
-    ).
-
-    % Node 1: the pinger's rounds are timed on the host, from its report
-    % after the warm-up to its last, each a one-way trip to the host, so
-    % that the time holds Rounds rounds and one such trip.
-:- pred processes(string::in, place::in, string::in, int::in,
+    % Node 0: spawns the echo on node 1, and the pinger, whose rounds are
+    % timed on the host, from its report after the warm-up to its last,
+    % each a one-way trip to the host, so that the time holds Rounds rounds
+    % and one such trip. The name is the pinger's place, and the echo's if
+    % it differs.
+:- pred processes(string::in, place::in, string::in, place::in, int::in,
     io::di, io::uo) is det.
-processes(Where, Place, Port, Rounds, !IO) :-
-    connect("127.0.0.1:" ++ Port, Connected, !IO),
-    (
-        Connected = ok(Node),
-        lookup(Node, "echo", after(10000), Found, !IO),
-        (
-            Found = ok(Echo),
-            new_mailbox(Reports, !IO),
-            spawn(Place, pinger_kind(Echo, Rounds, Reports), _, !IO),
-            receive(Reports, any, after(60000), Warmed, !IO),
-            now(T0, !IO),
-            receive(Reports, any, after(600000), Finished, !IO),
-            now(T1, !IO),
-            ( if
-                Warmed = message(warmed),
-                Finished = message(finished(InOrder))
-            then
-                report(Where ++ "-processes", Rounds, InOrder, T1 - T0, !IO)
-            else
-                io.write_string("the pinger did not report\n", !IO),
-                io.set_exit_status(1, !IO)
-            )
-        ;
-            Found = error(Error),
-            io.write_string("lookup: " ++ Error ++ "\n", !IO),
+processes(Where, Place, PartnerWhere, PartnerPlace, Rounds, !IO) :-
+    nodes(Nodes, !IO),
+    ( if Nodes = [_, Node1] then
+        new_mailbox(Ended, !IO),
+        spawn(at(Node1, PartnerPlace), echo_kind(Ended), Echo, !IO),
+        new_mailbox(Reports, !IO),
+        spawn(Place, pinger_kind(Echo, Rounds, Reports), _, !IO),
+        receive(Reports, any, after(60000), Warmed, !IO),
+        now(T0, !IO),
+        receive(Reports, any, after(600000), Finished, !IO),
+        now(T1, !IO),
+        Name = ( if PartnerWhere = Where then Where ++ "-processes"
+            else Where ++ "-" ++ PartnerWhere ++ "-processes" ),
+        ( if
+            Warmed = message(warmed),
+            Finished = message(finished(InOrder))
+        then
+            report(Name, Rounds, InOrder, T1 - T0, !IO),
+            receive(Ended, any, after(20000), _, !IO)
+        else
+            io.write_string("the pinger did not report\n", !IO),
             io.set_exit_status(1, !IO)
         )
-    ;
-        Connected = error(Error),
-        io.write_string("connect: " ++ Error ++ "\n", !IO),
+    else
+        io.write_string("processes: run as node 0 of a job of two nodes, " ++
+            "as merkrun -n 2 does\n", !IO),
         io.set_exit_status(1, !IO)
     ).
 
