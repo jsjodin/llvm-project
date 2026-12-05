@@ -166,6 +166,35 @@ foreign(N, A, X) :-
         stamp(A, X)
     ).
 
+% A procedure with clauses and a foreign_proc is judged by the foreign_proc,
+% which code generation uses, though its clauses do not use the array.
+:- pred tag(array(int)::in, int::out) is det.
+tag(_, 0).
+:- pragma foreign_proc("C", tag(A::in, X::out),
+    [will_not_call_merkurius, promise_pure, thread_safe],
+"
+    (void) A;
+    X = 0;
+").
+
+% CHECK: :[[@LINE+6]]:9: error: A is mapped to the device by a target data region, but the foreign_proc of tag reads its elements on the host; use it in a target region, or end the data region before this goal
+:- pred tagged(int::in, array(int)::in, int::out) is det.
+tagged(N, A, X) :-
+    %$omp target data map(to: A)
+    (
+        total(N, A, _),
+        tag(A, X)
+    ).
+
+% A foreign_proc that promises not to use the elements of its arrays.
+:- pred stamp_promised(array(int)::array_ui, int::out) is det.
+:- pragma foreign_proc("C", stamp_promised(A::array_ui, X::out),
+    [will_not_call_merkurius, promise_pure, thread_safe, no_host_access],
+"
+    (void) A;
+    X = 0;
+").
+
 % Not uses: what reads only the header, and the host's write after the
 % region ends.
 :- pred fine(int::in, int::out, array(int)::array_di, array(int)::array_uo) is det.
@@ -175,6 +204,7 @@ fine(N, S, !A) :-
         add_one(N, !A),
         array.size(!.A, S),
         array.bounds(!.A, _, _),
+        stamp_promised(!.A, _),
         add_one(N, !A)
     ),
     array.set(0, 100, !A).

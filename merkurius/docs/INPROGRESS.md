@@ -11270,18 +11270,21 @@ region, or end the data region, write, and start another.
   a use: `lookup`, `set`, `elem`, the `unsafe_` ones, `fill`, `copy`, `foldl`
   and the rest. `size` and `bounds` read only the header, which the host keeps,
   so they are not.
-- **Other modules.** The module loader reads an imported module's interface
-  from its source, so a procedure of another module has no summary. Until
-  interface files carry one (design document, Modules and interface files), a
-  mapped array passed to another module's procedure is an error, unless the
-  procedure is declared not to touch it on the host. The declaration is a
-  comment directive beside the predicate's declaration, as `%$omp` directives
-  are, so that it costs mmc nothing; `no_host_access` says what it promises
-  (`device_only` would read as "callable only on the device"). It is checked
-  when its own module is compiled, so the promise moves to where the code is.
-  The sentinel is open: `%$omp` is OpenMP's, and this is not an OpenMP
-  directive. A `:- pragma` was rejected, as mmc rejects pragmas it does not
-  know, and a module would stop compiling with mmc for a promise alone.
+- **Other modules and foreign code.** Two kinds of code are not seen: a
+  `foreign_proc`'s C, never, and another module's procedures, until summaries
+  cross modules. **Decided 2026-12-05:** a `foreign_proc` promises with the
+  attribute `no_host_access` in its attribute list, as `promise_pure`
+  promises purity of code the compiler cannot see (built, step 2); other
+  modules' procedures are to be inferred, not declared (step 6), once it is
+  sure that the inference covers what programs need. `no_host_access` says
+  what it promises (`device_only` would read as "callable only on the
+  device"). Rejected: a comment directive beside the declaration, with a
+  sentinel of its own, as a promise that is part of the language should not
+  be a comment; a `:- pragma`, which mmc rejects as unknown; and an attribute
+  list in the declaration, `:- pred [no_host_access] p(...)`, which needs new
+  syntax in `:- pred` and `:- func` and, for a procedure of the module,
+  restates what inference finds and can go stale. mmc rejects an attribute it
+  does not know, as it does Merkurius's process declarations.
 - **Higher-order calls.** A mapped array passed to a closure call is an error,
   as the callee is not known. After specialization a known closure is an
   ordinary call.
@@ -11361,24 +11364,21 @@ the row "Independent iterations" that the backup slide marks as not checked.
 
 ### Steps
 
-Step 2 is the one decided; 3 to 5 wait (above). Step 0, the region's end on
-the exception path, and step 1, the host-touch analysis, are built (design
-document, Target regions, "Data regions"). What step 1 left to step 2:
+Step 6 is the one decided, if the inference proves strong enough; 3 to 5
+wait (above). Step 0, the region's end on the exception path, step 1, the
+host-touch analysis, and step 2, the `no_host_access` attribute of
+`foreign_proc`s, are built (design document, Target regions, "Data regions").
 
-- The run-time check that a state variable leaves as the array that came in
-  is reached only through a broken `no_host_access` promise now, as every
-  other replacement is a host use. `CodeGen/omp-target-data-replaced.m`
-  expects the static error until step 2's test runs such a procedure.
-- `merkurius-llms/decode/src/matvec.m` passes its output to the
-  `foreign_proc` `seconds_since` in a data region, only as a dependency, which
-  the check reports; it needs the directive.
-
-2. The comment directive `no_host_access` for other modules' procedures and
-   foreign_procs, checked in their own module where it can be.
 3. The table of owned arrays, with its error, testable on one GPU with a
    target region on the initial device, `device(omp_get_initial_device())`,
    as the second device.
 4. The parallel loop's scope for sections. Cases 2 to 4 on two devices need
    the shared gfx90a system, on two dies, pinned.
-5. Later: summaries in interface files, which replace most of the pragmas,
-   and the static check of affine sections.
+5. Later: the static check of affine sections.
+6. Summaries across modules, so that a mapped array may be passed to another
+   module's procedure that does not use it. The module loader reads imported
+   modules from source, so it could analyse their implementations too, or
+   interface files could carry the summaries (design document, Modules and
+   interface files). Before building it, check that the inference covers what
+   programs need: the library's procedures, polymorphic ones whose type
+   variable is an array, those that take closures, and instance methods.

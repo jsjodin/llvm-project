@@ -69,8 +69,8 @@ bool IsTargetRegion(const Body &goal) {
   return !leaves.empty() && leaves.front() == llvm::omp::OMPD_target;
 }
 
-// The array operations of another module that read only an array's header,
-// which the host keeps.
+// The array operations, builtins, that read only an array's header, which
+// the host keeps.
 bool ReadsOnlyHeader(const Symbol &symbol) {
   if (symbol.module != "array") {
     return false;
@@ -97,7 +97,7 @@ public:
   HostAccessChecker(const parser::TokenSequence &tokens, ModeChecking &modes,
       const DeterminismChecking &determinism, bool mmcUniqueness,
       parser::Messages &messages)
-      : tokens_{tokens}, determinism_{determinism},
+      : tokens_{tokens}, modes_{modes}, determinism_{determinism},
         insts_{modes.insts(), modes.constructors()},
         mmcUniqueness_{mmcUniqueness}, messages_{messages} {}
 
@@ -132,6 +132,7 @@ private:
   }
 
   const parser::TokenSequence &tokens_;
+  const ModeChecking &modes_;
   const DeterminismChecking &determinism_;
   InstOps insts_;
   bool mmcUniqueness_;
@@ -228,7 +229,16 @@ void HostAccessChecker::Used(BodyVar var, const Body &goal, const Use &use) {
 
 void HostAccessChecker::WalkCall(const Body &goal, const Procedure *callee,
     llvm::ArrayRef<BodyVar> arguments) {
-  const ProcedureBody *called{callee ? determinism_.BodyOf(*callee) : nullptr};
+  // A foreign_proc of the module, which code generation uses instead of
+  // any clauses: its C is not seen, so it uses the elements of the arrays
+  // it is given, unless it promises not to.
+  const parser::ForeignProcPragma *foreign{
+      callee ? modes_.ForeignProcOf(*callee) : nullptr};
+  bool promised{foreign &&
+      llvm::is_contained(
+          foreign->attributes, parser::ForeignProcAttribute::NoHostAccess)};
+  const ProcedureBody *called{
+      callee && !foreign ? determinism_.BodyOf(*callee) : nullptr};
   // Whether a version was given as an argument that the call clobbers, a
   // di one, whose versions are then the call's array outputs.
   std::optional<BodyVar> clobbered;
@@ -260,14 +270,12 @@ void HostAccessChecker::WalkCall(const Body &goal, const Procedure *callee,
       }
       continue;
     }
-    if (ReadsOnlyHeader(*callee->symbol)) {
+    if (promised || ReadsOnlyHeader(*callee->symbol)) {
       continue;
     }
-    // A procedure of the module without a body is a foreign_proc's.
     Used(var, goal,
-        Here(callee->symbol->tokens == &tokens_
-                ? "the foreign_proc of " + Name(*callee->symbol, true)
-                : Name(*callee->symbol),
+        Here(foreign ? "the foreign_proc of " + Name(*callee->symbol, true)
+                     : Name(*callee->symbol),
             goal, writes));
   }
   for (auto [i, var] : llvm::enumerate(arguments)) {
