@@ -1,6 +1,7 @@
 add_merkurius_unittest(MerkuriusRuntimeTests
   EncodeTest.cpp
   Float16Test.cpp
+  MachineTest.cpp
   MailboxTest.cpp
   OpenTest.cpp
   ProcessTest.cpp

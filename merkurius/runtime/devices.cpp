@@ -180,6 +180,56 @@ void *DeviceAllocateFine(int device, std::size_t bytes) {
   return memory;
 }
 
+void *DeviceAllocateShareable(int device, std::size_t bytes, bool fine) {
+  const Gpu *gpu{GpuOf(device)};
+  void *memory{nullptr};
+  if (!gpu || !olMemAllocShareable ||
+      olMemAllocShareable(gpu->context, gpu->device,
+          fine ? kOlAllocTypeDeviceFineGrained : kOlAllocTypeDevice, bytes,
+          &memory) != nullptr) {
+    return nullptr;
+  }
+  return memory;
+}
+
+void DeviceFreeShareable(int device, void *memory) {
+  if (const Gpu *gpu{GpuOf(device)}) {
+    olMemFree(gpu->context, memory);
+  }
+}
+
+bool DeviceExport(
+    int device, void *memory, unsigned char (&handle)[kShareHandleBytes]) {
+  const Gpu *gpu{GpuOf(device)};
+  return gpu && olMemExport &&
+      olMemExport(gpu->context, memory, handle) == nullptr;
+}
+
+void *DeviceImport(int device,
+    const unsigned char (&handle)[kShareHandleBytes], std::size_t bytes) {
+  const Gpu *gpu{GpuOf(device)};
+  void *mapping{nullptr};
+  if (!gpu || !olMemImport ||
+      olMemImport(gpu->context, gpu->device, handle, bytes, &mapping) !=
+          nullptr) {
+    return nullptr;
+  }
+  return mapping;
+}
+
+void DeviceImportRelease(int device, void *mapping) {
+  if (const Gpu *gpu{GpuOf(device)}; gpu && olMemImportRelease) {
+    olMemImportRelease(gpu->context, mapping);
+  }
+}
+
+bool DevicePciAddress(int device, char (&address)[32]) {
+  const Gpu *gpu{GpuOf(device)};
+  return gpu && olGetDeviceInfo &&
+      olGetDeviceInfo(gpu->device, kOlDeviceInfoPciAddress, sizeof address,
+          address) == nullptr;
+}
+
 void DeviceFreeFine(int device, void *memory) {
   if (const Gpu *gpu{GpuOf(device)}) {
     olMemFree(gpu->context, memory);

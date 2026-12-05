@@ -12,6 +12,7 @@ add_library(merkrt STATIC
   frame-info.cpp
   gpu-processes.cpp
   heap.cpp
+  machine.cpp
   roots.cpp
   mailbox.cpp
   process.cpp

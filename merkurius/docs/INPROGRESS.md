@@ -11934,8 +11934,13 @@ sender. The handshake carries nothing new.
   send then goes the host route, and so does every later one of that
   sender to that mailbox.
 - The GPU's RPC waits for the answer, a TCP round trip once per sender and
-  mailbox. The answer for a mailbox is kept by the sending host, so a
-  second sender on that node does not ask again.
+  mailbox. The sending host keeps the answer, keyed by the sending GPU as
+  well as the mailbox, so that a second sender on the same GPU does not ask
+  again. The key must hold the GPU: the answer's addresses (the queue's
+  mapping, the pool difference, the return ring) are those of one sending
+  GPU, and a sender on another GPU of the node given them would write
+  through the wrong mapping. The gfx1030, with one GPU, cannot catch that;
+  a unit test of the cache, and r11, must.
 
 **3. Addresses translated by the sender.** The two processes have
 different address spaces. A peer queue slot holds addresses: `message`,
@@ -11957,7 +11962,10 @@ program ends, on purpose, so that a stale sender finds a closed queue
 rather than freed memory. Across nodes the same: a node attaches another's
 memory once and never detaches before it ends. The memory is bounded by
 the nodes on the machine. Memory to export must be a whole allocation of
-its own, not a piece of the plugin's memory manager.
+its own, not a piece of the plugin's memory manager: liboffload gets an
+allocation path that bypasses the manager (step 1), tested with an
+allocation below the manager's size threshold, which would otherwise be
+carved from a larger block.
 
 **5. Failure.** TCP keeps liveness and the fence, as now; the direct path
 must not get around the fence.
@@ -11975,6 +11983,22 @@ must not get around the fence.
   closed hop is dropped, as a send to a lost node is now. This is the
   route state word of Failure, "Later: when GPUs message each other
   directly", for nodes.
+- *Stopping before exit.* Every GPU kernel that holds direct routes is
+  stopped, its processes ended or the kernel waited for, before its node
+  exits, and a node waits for the kernels of nodes that route to it to
+  stop before its own memory goes. Otherwise a normal end runs experiment
+  2's case on the display's GPU. So until experiment 2 says otherwise,
+  `end`, `stop_node` and `EndStartedNodes` first close each direct hop
+  (the hop state word), wait until no kernel of the node is in a direct
+  send, and only then exit. This must hold before step 2's tests run.
+- *A down waits for the direct sends.* A process's `down` is sent once
+  its direct sends to other nodes have been returned (the receiver put the
+  copy back on the return ring), not when it ends. Otherwise a watcher can
+  see the `down` of a server that answered, before the answer: a
+  `request` that waits for a reply or a `down` would report a failure for
+  a reply that was sent. Within a node the same holds today only because
+  `down` goes through the host after the queue's message; over the direct
+  path the host must count the process's copies in flight.
 - *Memory after its owner dies.* A receiver may be pulling from a send
   pool, or a sender writing into a peer queue, of a node that has just
   died. If the kernel driver keeps imported memory alive while it is
@@ -12047,8 +12071,47 @@ units, share memory through `hipIpcGetMemHandle`, which is ROCr's
    document's Measurements.
 1. liboffload: PCI address, export and import, with a unit or lit test of
    each. The runtime: machine id and binary id.
+   *Built 2026-12-05:*
+   - liboffload (`Memory.td`, `Device.td`): `olMemAllocShareable`, device
+     memory, ordinary or fine-grained, as an allocation of its own that the
+     plugin context serves directly and remembers (`allocateShareable`,
+     `ShareableAllocations`), whatever its size, so a small one is never a
+     piece of the memory manager's block; `olMemFree` frees it.
+     `olMemExport` writes `OL_MEM_IPC_HANDLE_SIZE` (64) bytes for the start
+     of such an allocation and refuses anything else; `olMemImport` maps a
+     handle for one device's kernels, `olMemImportRelease` unmaps it.
+     `OL_DEVICE_INFO_PCI_ADDRESS` is "0000:03:00.0". The AMDGPU plugin
+     serves them with `hsa_amd_ipc_memory_create`, `_attach` (for the
+     device's agent alone) and `_detach`, and `HSA_AMD_AGENT_INFO_DOMAIN`
+     and `_BDFID`; the other plugins answer unsupported. A struct member
+     cannot be an array in the API's TableGen, so the handle is a pointer
+     to that many bytes.
+   - Unit tests (`offload/unittests/OffloadAPI/memory/olMemShare.cpp`):
+     allocation, a 64-byte allocation that is its own base and size and
+     exports, fine-grained export, refusals (memory of `olMemAlloc`, a
+     pointer into an allocation, a mapping that is not one), and the PCI
+     address's form. Importing needs a second process:
+     `test/Runtime/share-memory-gpu.test` forks two, each with its own
+     liboffload on four units, which play 1000 round trips of ping-pong
+     through each other's 64-byte fine-grained words and copy 1 MiB into
+     each other's buffer, and see one PCI address. The offload unit tests
+     run only on GPUs, and this build's level_zero device code cannot be
+     built (no SPIR-V target), so they were built by hand and run on the
+     gfx1030 filtered to the memory tests, which launch no kernels.
+   - The runtime: `DeviceAllocateShareable`, `DeviceFreeShareable`,
+     `DeviceExport`, `DeviceImport`, `DeviceImportRelease` and
+     `DevicePciAddress` (devices.h); `runtime/machine.cpp`'s `MachineId`
+     (boot_id), `BinaryId` (the GNU build id, or a hash of the executable
+     where there is none) and `GpuIdentity`, `SameGpu`
+     (`unittests/Runtime/MachineTest.cpp`). merkc now links with
+     `--build-id=sha1`.
+   - The peer path's send pool, return ring and peer-queue blocks are made
+     shareable. Nothing exports them yet; step 2 will.
 2. Route and routed frames, the remote `PlaceRoute`, attaching on demand,
-   and the sender's translation; the route stats. Tests:
+   and the sender's translation, with the route cache keyed by sending GPU
+   and mailbox; the route stats; stopping direct-route kernels before a
+   node exits, before any of the step's tests run on a GPU; a `down` after
+   the process's direct sends have been returned. Tests:
    `process-gpu-two-nodes-gpu.test` with `MERK_GPU_PEER=1` checks a direct
    route; with different binaries, or `MERK_GPU_PEER=0`, the host route.
 3. Failure: the sending node in each slot, the fenced bitmap, the hop

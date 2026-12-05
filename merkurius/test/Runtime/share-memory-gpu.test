@@ -1,0 +1,17 @@
+Memory shared between two processes of one machine through liboffload
+(olMemAllocShareable, olMemExport, olMemImport, olMemImportRelease and the
+PCI address, this fork's), as two nodes share it (docs/INPROGRESS.md, Direct
+sends between the nodes of one machine, step 1). The program forks; each
+process has its own liboffload and four compute units of the GPU, 0-3 and
+4-7. Their kernels play ping-pong through fine-grained words of 64 bytes,
+below the memory manager's size threshold, each written by the other
+through its mapping; and one copies into the other's buffer through its
+mapping. Both see the GPU at one PCI address.
+REQUIRES: amdgpu-gpu
+
+RUN: clang++ --target=amdgcn-amd-amdhsa -mcpu=%offload-arch -nogpulib -O2 %S/Inputs/fine-memory-kernel.cpp -o %t.elf
+RUN: clang++ -O2 -std=c++17 %S/Inputs/share-memory-host.cpp %libomp-flags -lLLVMOffload -o %t
+RUN: %libomp-env timeout 60 %t %t.elf 1000 | FileCheck %s
+CHECK: same PCI address: yes
+CHECK-NEXT: 1000 round trips through each other's words: done
+CHECK-NEXT: 1048576 bytes copied into the other's buffer: right

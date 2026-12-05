@@ -51,6 +51,27 @@ void DeviceFree(int device, void *memory);
 void *DeviceAllocateFine(int device, std::size_t bytes);
 void DeviceFreeFine(int device, void *memory);
 
+// Memory that another node of this machine maps (docs/INPROGRESS.md, Direct
+// sends between the nodes of one machine). DeviceAllocateShareable makes
+// `bytes` of the device's memory, fine-grained if `fine`, as an allocation
+// of its own, never a piece of the memory manager's; DeviceFreeShareable
+// frees it. DeviceExport writes the handle by which another
+// process maps it; DeviceImport maps another's for this device's kernels,
+// and DeviceImportRelease releases that. liboffload's GPUs only: null or
+// false elsewhere, and where liboffload cannot share memory.
+constexpr std::size_t kShareHandleBytes{kOlMemIpcHandleSize};
+void *DeviceAllocateShareable(int device, std::size_t bytes, bool fine);
+void DeviceFreeShareable(int device, void *memory);
+bool DeviceExport(
+    int device, void *memory, unsigned char (&handle)[kShareHandleBytes]);
+void *DeviceImport(int device,
+    const unsigned char (&handle)[kShareHandleBytes], std::size_t bytes);
+void DeviceImportRelease(int device, void *mapping);
+
+// The device's PCI address, "0000:03:00.0", which names it on this machine:
+// false if it is not known.
+bool DevicePciAddress(int device, char (&address)[32]);
+
 // `bytes` of host memory that the device reads and writes directly, or null.
 void *DeviceAllocateHost(int device, std::size_t bytes);
 void DeviceFreeHost(int device, void *memory);

@@ -334,8 +334,11 @@ bool ReadyPeer(const Gpu &gpu) {
   std::uint64_t slots{ReturnRingSlots(bytes)};
   std::size_t ringBytes{sizeof(ReturnRing) + slots * sizeof(ReturnRingSlot)};
   ringBytes = (ringBytes + 63) & ~std::size_t{63};
+  // The three are shareable, whole allocations of their own, so that
+  // another node of the machine can map them (docs/INPROGRESS.md, Direct
+  // sends between the nodes of one machine, point 4).
   auto *returns{static_cast<ReturnRing *>(
-      DeviceAllocateFine(gpu.number, ringBytes))};
+      DeviceAllocateShareable(gpu.number, ringBytes, /*fine=*/true))};
   if (!returns) {
     return false;
   }
@@ -348,12 +351,14 @@ bool ReadyPeer(const Gpu &gpu) {
   }
   bool made{ring && CopyToDevice(gpu.number, returns, ring, ringBytes)};
   std::free(ring);
-  void *pool{made ? DeviceAllocate(gpu.number, bytes) : nullptr};
+  void *pool{
+      made ? DeviceAllocateShareable(gpu.number, bytes, /*fine=*/false)
+           : nullptr};
   if (!pool || !ZeroDevice(gpu.number, pool, SendPoolClearBytes(bytes))) {
     if (pool) {
-      DeviceFree(gpu.number, pool);
+      DeviceFreeShareable(gpu.number, pool);
     }
-    DeviceFreeFine(gpu.number, returns);
+    DeviceFreeShareable(gpu.number, returns);
     return false;
   }
   peer.sendPool = pool;
@@ -382,11 +387,11 @@ PeerBlock *TakePeerBlock(const Gpu &gpu, std::uint64_t slots) {
     }
   }
   std::size_t bytes{slots * sizeof(PeerQueue)};
-  void *queues{DeviceAllocateFine(gpu.number, bytes)};
+  void *queues{DeviceAllocateShareable(gpu.number, bytes, /*fine=*/true)};
   auto *empty{static_cast<PeerQueue *>(ZeroedAligned(bytes))};
   if (!queues || !empty) {
     if (queues) {
-      DeviceFreeFine(gpu.number, queues);
+      DeviceFreeShareable(gpu.number, queues);
     }
     std::free(empty);
     return nullptr;
@@ -399,7 +404,7 @@ PeerBlock *TakePeerBlock(const Gpu &gpu, std::uint64_t slots) {
   bool copied{CopyToDevice(gpu.number, queues, empty, bytes)};
   std::free(empty);
   if (!copied) {
-    DeviceFreeFine(gpu.number, queues);
+    DeviceFreeShareable(gpu.number, queues);
     return nullptr;
   }
   auto *block{static_cast<PeerBlock *>(Malloc(sizeof(PeerBlock)))};

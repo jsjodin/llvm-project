@@ -719,6 +719,10 @@ static bool buildJobs(const InputArgList &args, llvm::StringRef executable,
     // The stack maps hold code addresses in a read-only section, which a
     // position-independent executable could only relocate at startup.
     job.push_back("-no-pie");
+    // A build id names the binary, which nodes compare before they share
+    // memory directly (runtime/machine.cpp; docs/INPROGRESS.md, Direct sends
+    // between the nodes of one machine).
+    job.push_back("-Wl,--build-id=sha1");
     job.push_back("-lmerkstd");
     job.push_back("-lmerkrt");
     // The runtime loads and launches GPU processes' kernels through LLVM's

@@ -48,6 +48,10 @@ constexpr std::uint32_t kOlDeviceInfoUid{4};
 constexpr std::uint32_t kOlDeviceInfoNumComputeUnits{12};
 constexpr std::uint32_t kOlDeviceInfoWorkGroupLocalMemSize{18};
 constexpr std::uint32_t kOlDeviceInfoNumLanes{19};
+// This fork's: "0000:03:00.0" (Device.td).
+constexpr std::uint32_t kOlDeviceInfoPciAddress{46};
+// This fork's: OL_MEM_IPC_HANDLE_SIZE (Memory.td).
+constexpr std::size_t kOlMemIpcHandleSize{64};
 // ol_platform_info_t
 constexpr std::uint32_t kOlPlatformInfoBackend{3};
 // ol_platform_backend_t
@@ -133,6 +137,18 @@ ol_result_t olMemAllocHost(ol_context_handle_t context,
     ol_device_handle_t device, std::size_t size, void **memory)
     __attribute__((weak));
 ol_result_t olMemFree(ol_context_handle_t context, void *memory)
+    __attribute__((weak));
+// Memory shared between processes of one machine, for direct sends between
+// nodes (this fork's).
+ol_result_t olMemAllocShareable(ol_context_handle_t context,
+    ol_device_handle_t device, std::uint32_t type, std::size_t size,
+    void **memory) __attribute__((weak));
+ol_result_t olMemExport(ol_context_handle_t context, void *memory,
+    void *handle) __attribute__((weak));
+ol_result_t olMemImport(ol_context_handle_t context, ol_device_handle_t device,
+    const void *handle, std::size_t size, void **mapping)
+    __attribute__((weak));
+ol_result_t olMemImportRelease(ol_context_handle_t context, void *mapping)
     __attribute__((weak));
 ol_result_t olMemcpy(ol_queue_handle_t queue, void *to, ol_device_handle_t toDevice,
     const void *from, ol_device_handle_t fromDevice, std::size_t size)
