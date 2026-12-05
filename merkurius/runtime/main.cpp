@@ -27,6 +27,10 @@ extern "C" void merk_main(void);
 extern "C" void merk_save_environment(void);
 extern "C" void merk_offload_start(void);
 extern "C" void merk_node_start(void);
+extern "C" void merk_node_meet(void);
+extern "C" std::int32_t merk_node_is_worker(void);
+extern "C" std::int32_t merk_node_serve(void);
+extern "C" void merk_node_end_job(void);
 extern "C" void merk_process_run_main(void (*entry)(void));
 extern "C" void merk_process_stop(void);
 
@@ -82,9 +86,28 @@ extern "C" std::int64_t merk_argument_count(void) { return argumentCount; }
 extern "C" char *merk_argument(std::int64_t index) { return arguments[index]; }
 
 // The program ends with main, on whichever thread it then runs.
+// A job's nodes run their initialisers before they meet, so that what the
+// initialisers set up on any node is there when node 0's main starts
+// (runtime/node.cpp, docs/INPROGRESS.md, Nodes, step 2).
 static void EndWithMain(void) {
   RunAll(initialisers);
+  merk_node_meet();
   merk_main();
+  merk_node_end_job();
+  RunAll(finalisers);
+  merk_process_stop();
+  merkurius::runtime::CheckFreedAtEnd();
+  merkurius::runtime::ExitProgram(exitStatus);
+}
+
+// A worker of a job runs no main: it serves what is sent and spawned to it
+// until node 0 ends the job, or is lost, which is a failure.
+static void EndAsWorker(void) {
+  RunAll(initialisers);
+  merk_node_meet();
+  if (merk_node_serve() != 0 && exitStatus == 0) {
+    exitStatus = 1;
+  }
   RunAll(finalisers);
   merk_process_stop();
   merkurius::runtime::CheckFreedAtEnd();
@@ -104,8 +127,14 @@ int main(int argc, char **argv) {
   arguments = argv;
   merk_save_environment();
   merk_offload_start();
-  // A job's nodes meet before main (node.cpp).
+  // A job's variables are read before any process runs (node.cpp).
   merk_node_start();
-  merk_process_run_main(EndWithMain);
+  if (merk_node_is_worker()) {
+    // A worker has no command-line arguments but its name.
+    argumentCount = argc > 0 ? 1 : 0;
+    merk_process_run_main(EndAsWorker);
+  } else {
+    merk_process_run_main(EndWithMain);
+  }
   return exitStatus;
 }

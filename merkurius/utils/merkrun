@@ -3,11 +3,13 @@
 
 Usage: merkrun -n N [options] [--] PROGRAM [ARGUMENTS...]
 
-Each of the N nodes is a copy of PROGRAM with the same arguments, and its
-rank, from 0, in MERK_RANK, the job's size in MERK_SIZE, and node 0's
-address in MERK_ROOT. The nodes meet before main (runtime/node.cpp,
-merk_node_start), so that each knows every other's id and address, and
-connects to it on first use (docs/INPROGRESS.md, Nodes, step 1).
+Each of the N nodes is a copy of PROGRAM, with its rank, from 0, in
+MERK_RANK, the job's size in MERK_SIZE, and node 0's address in MERK_ROOT.
+The nodes meet before main (runtime/node.cpp, merk_node_start), so that
+each knows every other's id and address, and connects to it on first use
+(docs/INPROGRESS.md, Nodes, step 1). Node 0 runs main, with the arguments;
+the others are workers, which run their initialisers and serve until node 0
+ends (step 2). With --spmd every node runs main, with the arguments.
 
 Options:
   -n N                  the number of nodes
@@ -30,12 +32,14 @@ Options:
   --timeout S           kill the job after S seconds
   --keep-environment    do not set a new cookie: use MERK_COOKIE or
                         ~/.merkurius.cookie, which every host must have
+  --spmd                every node runs main (MERK_SPMD=1), as MPI's ranks
+                        do; each ends on its own
 
 The job's cookie is new and random unless --keep-environment is given. It is
 passed in the environment, never in an argument, which anyone on the host
 could read; over ssh it goes on ssh's standard input, which is encrypted.
-Every node runs main, until workers that end with node 0 (step 2). When a
-node fails, merkrun kills the others after five seconds. It exits with node
+When a node fails, or node 0 ends without --spmd, merkrun kills the nodes
+left after five seconds; a worker ends by itself once node 0 has. It exits with node
 0's status if node 0 failed, else with the first node's that failed, as a
 shell gives 128 plus the signal for one killed by a signal, else with 124 if
 the job did not end within --timeout. The nodes it killed do not count.
@@ -68,6 +72,7 @@ def arguments():
     parser.add_argument("--output", choices=["lines", "ranks"], default="lines")
     parser.add_argument("--timeout", type=float)
     parser.add_argument("--keep-environment", action="store_true")
+    parser.add_argument("--spmd", action="store_true")
     parser.add_argument("program", nargs=argparse.REMAINDER)
     options = parser.parse_args()
     if options.program and options.program[0] == "--":
@@ -131,6 +136,8 @@ def node_environments(options):
         }
         if host is None:
             environment["MERK_HOST"] = "127.0.0.1"
+        if options.spmd:
+            environment["MERK_SPMD"] = "1"
         index = on_host[host].index(r)
         if options.gpus_per_node:
             k = options.gpus_per_node
@@ -219,9 +226,10 @@ def main():
                         failed_at = time.monotonic()
         now = time.monotonic()
         # A failed node ends the job after a grace period, so that no node
-        # outlives it holding a GPU. Every node runs main, so the others are
-        # waited for when node 0 ends well: Temporary (docs/INPROGRESS.md,
-        # Nodes, step 2): until workers end with node 0.
+        # outlives it holding a GPU, as does node 0's end, unless every node
+        # runs main.
+        if failed_at is None and statuses[0] is not None and not options.spmd:
+            failed_at = now
         if (failed_at is not None and now - failed_at > GRACE) or (
                 deadline is not None and now > deadline):
             timed_out = deadline is not None and now > deadline

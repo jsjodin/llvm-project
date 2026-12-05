@@ -116,6 +116,7 @@ enum Kind : std::uint32_t {
   kStop = 10,
   kJoin = 11,
   kTable = 12,
+  kEnd = 13,
 };
 
 // 0 had no cookie; 1 has the challenges; 2 has monitors and stops; 3 has
@@ -271,9 +272,18 @@ Member *members{nullptr};
 std::int64_t memberCount{0};
 std::int64_t thisRank{-1};
 bool tableKnown{false};
-// Node 0's id, on the others, while they wait for the table.
+// Every node runs main (MERK_SPMD=1), else only node 0 does, and the others
+// are workers, which end when node 0 ends (docs/INPROGRESS.md, Nodes, step
+// 2). Set before the nodes meet.
+bool spmd{false};
+// On a worker: node 0 has said that the job ends.
+bool ended{false};
+// Node 0's id, on the others.
 Word rootHigh{0};
 Word rootLow{0};
+// MERK_ROOT and MERK_START_SECONDS, from merk_node_start to merk_node_meet.
+char rootAddress[kAddressBytes];
+std::int64_t startSeconds{60};
 // Held while a node of the table is connected to on first use, so that
 // threads sending to it at once make one connection.
 pthread_mutex_t dialLock = PTHREAD_MUTEX_INITIALIZER;
@@ -1031,6 +1041,19 @@ bool JoinFrame(Connection *c, const std::uint8_t *frame, std::size_t size) {
   return valid;
 }
 
+// The job's end, from node 0, on a worker.
+bool EndFrame(Connection *c, std::size_t size) {
+  pthread_mutex_lock(&lock);
+  bool valid{size == 0 && thisRank > 0 && !spmd && tableKnown &&
+      IsPeer(c, rootHigh, rootLow)};
+  if (valid) {
+    ended = true;
+    pthread_cond_broadcast(&changed);
+  }
+  pthread_mutex_unlock(&lock);
+  return valid;
+}
+
 // The job's table, from node 0, once: each rank's id and address.
 bool TableFrame(Connection *c, const std::uint8_t *frame, std::size_t size) {
   if (size < 8) {
@@ -1148,6 +1171,9 @@ void Read(Connection *c) {
       break;
     case kTable:
       valid = TableFrame(c, buffer, size);
+      break;
+    case kEnd:
+      valid = EndFrame(c, size);
       break;
     }
     if (!valid) {
@@ -1750,15 +1776,21 @@ extern "C" std::int64_t merk_node_connection_count() {
   return count;
 }
 
-// The job's start-up, before main (docs/INPROGRESS.md, Nodes, step 1). A
+// The job's start-up (docs/INPROGRESS.md, Nodes, steps 1 and 2). A
 // launcher starts the job's nodes, each with MERK_ROOT, node 0's address,
 // and its rank and the job's size: MERK_RANK and MERK_SIZE, as merkrun
 // gives them, or else Slurm's, Open MPI's or a PMI launcher's. Every node
 // listens; each other node connects to node 0 and says its rank and address;
 // node 0 sends them all the table once every rank has joined; and main
 // starts only then, so that no node sends to one that is not listening, and
-// every node can connect to every other on first use. Without MERK_ROOT the
-// program is not a job, and nothing happens.
+// every node can connect to every other on first use. Each node runs its
+// initialisers before it meets the others (merk_node_meet), so that what
+// they register on any node is there when node 0's main starts. Without
+// MERK_ROOT the program is not a job, and nothing happens.
+//
+// Only node 0 runs main, and the others are workers, which serve what is
+// sent and spawned to them and end when node 0 ends, or when node 0 is
+// lost; MERK_SPMD=1 has every node run main instead, as MPI's ranks do.
 //
 // A node other than 0 listens on MERK_HOST, else on the address of the
 // network interface MERK_SOCKET_IFNAME, else on node 0's host if that is a
@@ -1979,6 +2011,8 @@ void StartAsOther(const char *root, std::int64_t deadline,
 
 } // namespace
 
+// Reads the job's variables and checks them, before any process runs; the
+// nodes meet later, in merk_node_meet.
 extern "C" void merk_node_start(void) {
   const char *root{std::getenv("MERK_ROOT")};
   if (!root) {
@@ -2000,6 +2034,7 @@ extern "C" void merk_node_start(void) {
   std::int64_t seconds{secondsText
           ? StartNumber("MERK_START_SECONDS", secondsText, 1, 86400)
           : 60};
+  const char *spmdText{std::getenv("MERK_SPMD")};
   pthread_once(&once, Initialize);
   if (const char *missing{CookieError()}) {
     Fail("the job did not start: no cookie: ", missing);
@@ -2007,6 +2042,10 @@ extern "C" void merk_node_start(void) {
   Word high, low;
   ThisNode(high, low);
   pthread_mutex_lock(&lock);
+  spmd = spmdText && std::strcmp(spmdText, "1") == 0;
+  rootHigh = rank == 0 ? high : 0;
+  rootLow = rank == 0 ? low : 0;
+  startSeconds = seconds;
   members = static_cast<Member *>(Malloc(sizeof(Member) * size));
   std::memset(members, 0, sizeof(Member) * size);
   memberCount = size;
@@ -2018,16 +2057,72 @@ extern "C" void merk_node_start(void) {
     std::snprintf(members[0].address, kAddressBytes, "%s", root);
   }
   tableKnown = size == 1;
+  std::snprintf(rootAddress, sizeof rootAddress, "%s", root);
   pthread_mutex_unlock(&lock);
-  if (size == 1) {
+}
+
+// The nodes meet: a process that waits for the network pins its thread.
+extern "C" void merk_node_meet(void) {
+  if (tableKnown || memberCount == 0) {
     return;
   }
-  std::int64_t deadline{Now() + seconds * 1000000000};
-  if (rank == 0) {
-    StartAsRoot(root, deadline, seconds);
+  merkurius::runtime::Pin();
+  std::int64_t deadline{Now() + startSeconds * 1000000000};
+  if (thisRank == 0) {
+    StartAsRoot(rootAddress, deadline, startSeconds);
   } else {
-    StartAsOther(root, deadline, seconds);
+    StartAsOther(rootAddress, deadline, startSeconds);
   }
+  merkurius::runtime::Unpin();
+}
+
+// Whether this node is a worker: a node of a job but node 0, without
+// MERK_SPMD.
+extern "C" std::int32_t merk_node_is_worker(void) {
+  return memberCount > 1 && thisRank > 0 && !spmd;
+}
+
+// A worker serves until node 0 ends the job: 0, or 1 if node 0 was lost
+// first, which is said on the standard error.
+extern "C" std::int32_t merk_node_serve(void) {
+  merkurius::runtime::Pin();
+  pthread_mutex_lock(&lock);
+  while (!ended && !IsLost(rootHigh, rootLow)) {
+    WaitUntil(-1);
+  }
+  bool lost{!ended};
+  pthread_mutex_unlock(&lock);
+  merkurius::runtime::Unpin();
+  if (lost) {
+    std::fflush(stdout);
+    std::fprintf(stderr, "Merkurius runtime: node 0 was lost; this worker "
+                         "ends\n");
+  }
+  return lost ? 1 : 0;
+}
+
+// Node 0, as its main has ended: tells every worker that the job ends, and
+// waits, up to the tick time, for each to close its connection, so that
+// node 0's end resets no connection before a worker has read the frame.
+extern "C" void merk_node_end_job(void) {
+  if (memberCount <= 1 || thisRank != 0 || spmd || !tableKnown) {
+    return;
+  }
+  merkurius::runtime::Pin();
+  for (std::int64_t r{1}; r < memberCount; ++r) {
+    SendToPeer(members[r].high, members[r].low, kEnd, nullptr, 0, nullptr, 0);
+  }
+  std::int64_t deadline{Now() + tickTime};
+  pthread_mutex_lock(&lock);
+  for (std::int64_t r{1}; r < memberCount; ++r) {
+    while ((CurrentOf(members[r].high, members[r].low) ||
+               OtherOf(nullptr, members[r].high, members[r].low, false)) &&
+        Now() < deadline) {
+      WaitUntil(deadline);
+    }
+  }
+  pthread_mutex_unlock(&lock);
+  merkurius::runtime::Unpin();
 }
 
 // For the library: the job's size, 1 for a program not started as one.

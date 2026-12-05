@@ -11658,6 +11658,33 @@ option (`merkrun --spmd`) for ports such as SERGHEI.
   the reason it ended; `merkrun` exits with node 0's status, or the first
   failure's.
 
+**Built 2026-12-05** (design document, Remote mailboxes, "Jobs"):
+
+- `runtime/main.cpp`: a worker runs its initialisers, meets the others,
+  serves (`merk_node_serve`) until node 0 ends the job, runs its
+  finalisers, stops its processes and exits. Its command line is its name
+  alone. Node 0 runs `main`, then `merk_node_end_job`: an `end` frame to
+  every worker, and a wait, up to the tick time, for each to close its
+  connection, so that node 0's exit resets no connection before a worker
+  has read the frame.
+- A worker that loses node 0 before the `end` says "node 0 was lost; this
+  worker ends" and exits with 1.
+- **Changed from the design: every node runs its initialisers before the
+  nodes meet** (`merk_node_start` reads the variables before any process;
+  `merk_node_meet` meets, after the initialisers). Node 0's `main` starts
+  only once every node has joined, so what an initialiser registers on a
+  worker is there to look up without waiting; before step 3 that is how a
+  worker gets work at all. An initialiser sees a job of one node.
+- `MERK_SPMD=1`, `merkrun --spmd`: every node runs `main` and ends on its
+  own. Without it merkrun takes node 0's end as the job's, and kills workers
+  left after five seconds.
+- **Not built:** node 0 stopping a worker, which comes with `start_node`'s
+  stop (step 4); a worker's exit status reported to node 0, as merkrun sees
+  every node's status itself; that is needed for nodes `start_node` starts.
+- Tests: `CodeGen/process-job-workers.m`, echoes that initialisers register on
+  the workers, node 0's end and its failure; `process-job.m` runs its ring
+  with `--spmd`.
+
 ### Step 3: remote spawn by kind, node and place as one value
 
 - **One value.** `place` gains a constructor: `host ; gpu(int) ;

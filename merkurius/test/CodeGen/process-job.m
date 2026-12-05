@@ -1,5 +1,5 @@
-% A job of several nodes started by utils/merkrun (docs/INPROGRESS.md,
-% Nodes, step 1), for which mmc cannot be the oracle, as it has no process
+% A job of several nodes started by utils/merkrun with --spmd, every node
+% running main (docs/INPROGRESS.md, Nodes, steps 1 and 2), for which mmc cannot be the oracle, as it has no process
 % module. Each node registers a mailbox and looks up those of the nodes
 % before and after it by rank, with no connect: the nodes met before main,
 % so each connects to another on first use. A token goes round the ring,
@@ -15,8 +15,8 @@
 % RUN: merkc -O0 -fprocess-declarations %s -o %t0
 % RUN: merkc -O2 -fprocess-declarations %s -o %t2
 % RUN: rm -rf %t.merkrun-home && mkdir %t.merkrun-home
-% RUN: %merkrun -n 4 --output ranks --timeout 120 %t0 ring | FileCheck %s --check-prefix=RING --match-full-lines --strict-whitespace
-% RUN: %merkrun -n 4 --output ranks --timeout 120 %t2 ring | FileCheck %s --check-prefix=RING --match-full-lines --strict-whitespace
+% RUN: %merkrun -n 4 --spmd --output ranks --timeout 120 %t0 ring | FileCheck %s --check-prefix=RING --match-full-lines --strict-whitespace
+% RUN: %merkrun -n 4 --spmd --output ranks --timeout 120 %t2 ring | FileCheck %s --check-prefix=RING --match-full-lines --strict-whitespace
 % RUN: %t2 alone | FileCheck %s --check-prefix=ALONE --match-full-lines --strict-whitespace
 % RUN: env MERK_ROOT=127.0.0.1:1 MERK_RANK=x MERK_SIZE=2 not %t2 alone 2>&1 | FileCheck %s --check-prefix=RANK --match-full-lines
 % RUN: env -u SLURM_PROCID -u OMPI_COMM_WORLD_RANK -u PMI_RANK MERK_ROOT=127.0.0.1:1 not %t2 alone 2>&1 | FileCheck %s --check-prefix=NO-RANK --match-full-lines
