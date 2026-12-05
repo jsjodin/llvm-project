@@ -12019,6 +12019,27 @@ eight units of the gfx1030 (0-3 and 4-7), the ones merkrun gives:
 3. On r11: export on one GCD, attach in a process to which only another
    GCD is visible.
 
+**Experiment 1, results (2026-12-05, gfx1030, `benchmarks/gpu-ipc/ipc.hip`,
+untimed runs of 20 to 100 rounds with the desktop running).** Two forked
+processes, each with its own HIP runtime and one wave on its own four
+units, share memory through `hipIpcGetMemHandle`, which is ROCr's
+`hsa_amd_ipc_memory_create`:
+
+- Fine- and coarse-grained device memory both export and attach.
+- A flag ping-pong through each other's fine-grained memory: about 0.34 µs
+  a round trip.
+- 512 and 65536 words pushed into the other's buffer (coarse or fine), or
+  pulled from the writer's own coarse buffer, after a system-scope release
+  and acquire: no wrong word in any round, though the reader had cached
+  the old contents. About 0.9 µs a round trip at 512 words and 55 µs at
+  65536, by one team of 256 lanes.
+- Both processes are on one GPU, which shares its L2, so this shows that
+  the IPC mapping and the memory kinds work, not the coherence between two
+  GPUs; that was measured within a node, and is experiment 3's for nodes.
+- Not tried: exporting a piece of an allocation. ROCr's documentation
+  says `hsa_amd_ipc_memory_create` refuses anything but a whole
+  allocation, which point 4 already assumes.
+
 ### Steps
 
 0. The experiments, and a baseline: `pingpong processes gpu gpu` and
