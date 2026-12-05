@@ -2012,12 +2012,15 @@ struct ForeignProcArg {
 // The attributes of a foreign_proc (reference manual, "Foreign code
 // attributes"). may_call_merkurius and will_not_call_merkurius may also be
 // written as mmc writes them, may_call_mercury and will_not_call_mercury.
+// no_host_access is Merkurius's: the promise that the code does not use the
+// elements of the arrays it is given, so that a target data region may pass
+// it an array it maps (design document, Target regions, "Data regions").
 ENUM_CLASS(ForeignProcAttribute, MayCallMerkurius, WillNotCallMerkurius,
     PromisePure, PromiseSemipure, ThreadSafe, NotThreadSafe, MaybeThreadSafe,
     TabledForIo, Terminates, DoesNotTerminate, WillNotThrowException,
     MayModifyTrail, WillNotModifyTrail, MayCallMmTabled, WillNotCallMmTabled,
     AffectsLiveness, DoesNotAffectLiveness, MayDuplicate, MayNotDuplicate,
-    MayExportBody, MayNotExportBody)
+    MayExportBody, MayNotExportBody, NoHostAccess)
 
 // :- pragma foreign_proc("Lang", p(X::in, Y::out), [Attributes], "Code"),
 // or with f(X::in) = (Y::out).
