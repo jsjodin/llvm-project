@@ -5057,6 +5057,27 @@ the spin:
 | GPU and a thread of its node | 28 to 32 | 24 to 26 |
 | GPU and node 2 | 45 to 53 | 49 to 65 |
 
+Between GPU processes of two nodes on one machine, with and without the
+direct path between them (docs/INPROGRESS.md, Direct sends between the
+nodes of one machine, step 2): `benchmarks/pingpong/run.sh`'s `processes`
+runs, 10000 rounds, three runs each, 2026-12-05, at 91d652eece15, on the
+gfx1030 with the desktop running, each node's kernel on four units (0-3,
+4-7). The direct path is `MERK_GPU_PEER=1`. Only the echo's answers, ints,
+go directly: the pinger's pings are terms, `ping(N, Self)`, which go
+through the hosts, so a round is one direct message and one through the
+hosts. Microseconds a round:
+
+| Run | Through the hosts | With the direct path |
+| --- | --- | --- |
+| `processes gpu gpu` | 88.6, 88.1, 86.6 | 65.4, 65.4, 65.4 |
+| `processes gpu host` | 51.5, 52.6, 52.4 | 55.2, 55.2, 53.3 |
+| `processes host host` | 19.4, 20.4, 20.5 | 17.3, 19.8, 18.8 |
+
+The direct answer saves about 22 µs a round, nearly half of the round
+through the hosts. `gpu host` cannot go directly, as its partner is a host
+process; its 1 to 3 µs more with the peer path is the look at the peer
+queue in every poll of the receive, which the in-node peer path pays too.
+
 ### Receive goals on the host
 
 2026-11-27, on a263b380e95c with the host's receive goals compiled as a loop

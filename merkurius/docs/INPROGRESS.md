@@ -12069,7 +12069,10 @@ units, share memory through `hipIpcGetMemHandle`, which is ROCr's
 
 0. The experiments, and a baseline: `pingpong processes gpu gpu` and
    `gpu host` under merkrun, on the gfx1030 and r11, in the design
-   document's Measurements.
+   document's Measurements. *gfx1030 done 2026-12-05, after step 2, as
+   `MERK_GPU_PEER=0` against `=1` (Measurements, Message latency): `gpu
+   gpu` 87 to 89 µs a round through the hosts, 65 with the echo's answers
+   direct; r11 waits.*
 1. liboffload: PCI address, export and import, with a unit or lit test of
    each. The runtime: machine id and binary id.
    *Built 2026-12-05:*
