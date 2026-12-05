@@ -1,0 +1,13 @@
+The program of omp-target-data-throw.m on the machine's GPU: each of its eight
+target data regions ends, the four that a throw leaves too, so each mapping
+made is released. Before the runtime released them, four regions exited and
+four mappings leaked.
+REQUIRES: amdgpu-gpu
+
+RUN: merkc -O2 -fopenmp -fdo-loops --offload-arch=%offload-arch %libomp-flags %S/omp-target-data-throw.m -o %t
+RUN: %libomp-env OMP_TARGET_OFFLOAD=MANDATORY LIBOMPTARGET_INFO=1 %t 2> %t.info \
+RUN:   | FileCheck %S/omp-target-data-throw.m --check-prefix=OUTPUT --match-full-lines
+RUN: grep -c "Entering OpenMP data region" %t.info | FileCheck %s --check-prefix=ENTERED
+RUN: grep -c "Exiting OpenMP data region" %t.info | FileCheck %s --check-prefix=EXITED
+ENTERED: 8
+EXITED: 8

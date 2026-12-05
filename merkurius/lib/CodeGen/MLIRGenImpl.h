@@ -1126,6 +1126,11 @@ private:
   // A stack slot of the procedure for a value of `type`, as a generic
   // pointer, which omp.map.info maps.
   mlir::Value Slot(mlir::Type type, mlir::Location);
+  mlir::Value DataRegionRecord(
+      std::size_t arrays, mlir::Value device, mlir::Location loc);
+  void StoreRecordWord(mlir::Value record, std::size_t index, mlir::Value word,
+      mlir::Location loc);
+  void CallRuntime(llvm::StringRef name, mlir::Value pointer, mlir::Location loc);
   // The variables bound in a branch, after `before`, in order.
   using Values = llvm::DenseMap<BodyVar, mlir::Value>;
   static std::optional<BodyVar> VarWithValue(const Values &,
