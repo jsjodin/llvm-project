@@ -165,6 +165,10 @@ bool Pass(Stream &s, const char *name) {
   return true;
 }
 
+// Closes this end of its input, which ends a node that runs. Called with
+// startLock held.
+void CloseInput(Child *child);
+
 // A node's output, until both of its streams end, then its exit.
 void *Pump(void *argument) {
   auto *child{static_cast<Child *>(argument)};
@@ -205,6 +209,7 @@ void *Pump(void *argument) {
   pthread_mutex_lock(&startLock);
   child->exited = true;
   child->status = code;
+  CloseInput(child);
   // One that never connected back is start_node's error.
   bool said{child->killed || code == 0 || !child->connected};
   pthread_cond_broadcast(&startChanged);
@@ -463,10 +468,13 @@ void StopNode(Word high, Word low) {
   if (!found) {
     return;
   }
-  SendEndToNode(high, low);
-  pthread_mutex_lock(&startLock);
-  CloseInput(found);
-  pthread_mutex_unlock(&startLock);
+  // Its input stays open while it can get `end`, as its end would
+  // otherwise race with the frame, and it would end as for a lost starter.
+  if (!SendEndToNode(high, low)) {
+    pthread_mutex_lock(&startLock);
+    CloseInput(found);
+    pthread_mutex_unlock(&startLock);
+  }
 }
 
 // As this node ends: each node it started that runs gets `end`, and its
@@ -482,19 +490,21 @@ void EndStartedNodes(std::int64_t seconds) {
   }
   // It waits for the nodes, holding up no worker.
   Pin();
+  // A node that gets `end` keeps its input until it exits, as in StopNode;
+  // the others' inputs close, which ends them.
   for (Child *c{all}; c; c = c->next) {
     pthread_mutex_lock(&startLock);
     bool tell{c->connected && !c->exited};
     pthread_mutex_unlock(&startLock);
-    if (tell) {
-      SendEndToNode(c->high, c->low);
+    bool told{tell && SendEndToNode(c->high, c->low)};
+    if (!told) {
+      pthread_mutex_lock(&startLock);
+      CloseInput(c);
+      pthread_mutex_unlock(&startLock);
     }
   }
   std::int64_t deadline{Now() + seconds * 1000000000};
   pthread_mutex_lock(&startLock);
-  for (Child *c{all}; c; c = c->next) {
-    CloseInput(c);
-  }
   for (Child *c{all}; c; c = c->next) {
     while (!c->exited && Now() < deadline) {
       WaitUntil(deadline);
