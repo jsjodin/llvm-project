@@ -79,6 +79,7 @@
 #include "fragment.h"
 #include "heap.h"
 #include "sha256.h"
+#include "start.h"
 #include <cerrno>
 #include <initializer_list>
 #include <fcntl.h>
@@ -117,11 +118,12 @@ enum Kind : std::uint32_t {
   kJoin = 11,
   kTable = 12,
   kEnd = 13,
+  kStarted = 14,
 };
 
 // 0 had no cookie; 1 has the challenges; 2 has monitors and stops; 3 has
-// the job's start-up.
-constexpr std::uint32_t kVersion{3};
+// the job's start-up; 4 has start_node's `started`.
+constexpr std::uint32_t kVersion{4};
 constexpr std::size_t kChallengeBytes{32};
 constexpr std::size_t kHelloBytes{24 + kChallengeBytes};
 // What an answer's HMAC covers first, so that it is for nothing else.
@@ -284,6 +286,18 @@ Word rootLow{0};
 // MERK_ROOT and MERK_START_SECONDS, from merk_node_start to merk_node_meet.
 char rootAddress[kAddressBytes];
 std::int64_t startSeconds{60};
+// A node that process.start_node started (start.cpp): its starter's address
+// and token, from the bootstrap. Its root is the starter, which it serves
+// as a worker does node 0, and its input's end is the starter's.
+bool startedNode{false};
+char starterAddress[kAddressBytes];
+std::uint8_t startToken[kStartTokenBytes];
+bool starterGone{false};
+// The first address this node listens on, for the nodes it starts: its
+// host as given, which may be empty for every address, and its port.
+bool listening{false};
+char listenHost[256];
+std::int64_t listenPort{0};
 // Held while a node of the table is connected to on first use, so that
 // threads sending to it at once make one connection.
 pthread_mutex_t dialLock = PTHREAD_MUTEX_INITIALIZER;
@@ -1044,14 +1058,20 @@ bool JoinFrame(Connection *c, const std::uint8_t *frame, std::size_t size) {
 // The job's end, from node 0, on a worker.
 bool EndFrame(Connection *c, std::size_t size) {
   pthread_mutex_lock(&lock);
-  bool valid{size == 0 && thisRank > 0 && !spmd && tableKnown &&
-      IsPeer(c, rootHigh, rootLow)};
+  bool valid{size == 0 && IsPeer(c, rootHigh, rootLow) &&
+      ((thisRank > 0 && !spmd && tableKnown) || startedNode)};
   if (valid) {
     ended = true;
     pthread_cond_broadcast(&changed);
   }
   pthread_mutex_unlock(&lock);
   return valid;
+}
+
+// A node that this one started has connected back with its token.
+bool StartedFrame(Connection *c, const std::uint8_t *frame, std::size_t size) {
+  return size == kStartTokenBytes &&
+      StartedWithToken(frame, c->peerHigh, c->peerLow);
 }
 
 // The job's table, from node 0, once: each rank's id and address.
@@ -1174,6 +1194,9 @@ void Read(Connection *c) {
       break;
     case kEnd:
       valid = EndFrame(c, size);
+      break;
+    case kStarted:
+      valid = StartedFrame(c, buffer, size);
       break;
     }
     if (!valid) {
@@ -1435,6 +1458,14 @@ bool Bind(const char *address, std::int64_t &port, Problem &problem) {
       ? ntohs(reinterpret_cast<sockaddr_in6 *>(&bound)->sin6_port)
       : ntohs(reinterpret_cast<sockaddr_in *>(&bound)->sin_port);
   StartThread(Accept, reinterpret_cast<void *>(std::intptr_t{listener}));
+  char host[256], service[32];
+  pthread_mutex_lock(&lock);
+  if (!listening && SplitAddress(address, host, service)) {
+    std::snprintf(listenHost, sizeof listenHost, "%s", host);
+    listenPort = port;
+    listening = true;
+  }
+  pthread_mutex_unlock(&lock);
   return true;
 }
 
@@ -2009,13 +2040,122 @@ void StartAsOther(const char *root, std::int64_t deadline,
   pthread_mutex_unlock(&lock);
 }
 
+// A started node connects back to its starter with its token, which ends its
+// start_node; the starter is then its root, as node 0 is a worker's.
+void MeetStarter() {
+  pthread_once(&once, Initialize);
+  if (const char *missing{CookieError()}) {
+    Fail("this node cannot connect back to its starter: no cookie: ", missing);
+  }
+  Problem problem;
+  Word high, low;
+  std::int64_t deadline{Now() + std::int64_t{60} * 1000000000};
+  for (;;) {
+    bool refused{false};
+    if (Dial(starterAddress, high, low, problem, &refused)) {
+      break;
+    }
+    if (!refused || Now() >= deadline) {
+      Fail("this node cannot connect back to its starter: ", problem.text);
+    }
+    timespec pause{0, 100000000};
+    nanosleep(&pause, nullptr);
+  }
+  pthread_mutex_lock(&lock);
+  rootHigh = high;
+  rootLow = low;
+  pthread_mutex_unlock(&lock);
+  if (!SendToPeer(high, low, kStarted, startToken, kStartTokenBytes, nullptr,
+          0)) {
+    Fail("this node cannot connect back to its starter: the connection was "
+         "lost",
+        "");
+  }
+}
+
 } // namespace
+
+namespace merkurius::runtime {
+
+const char *CookieForNode(std::size_t &bytes, char *error, std::size_t room) {
+  if (const char *missing{CookieError()}) {
+    std::snprintf(error, room, "no cookie: %s", missing);
+    return nullptr;
+  }
+  bytes = cookieBytes;
+  return cookie;
+}
+
+bool StarterAddress(bool local, char *address, std::size_t room, char *error,
+    std::size_t errorRoom) {
+  pthread_once(&once, Initialize);
+  pthread_mutex_lock(&lock);
+  bool have{listening};
+  char host[256];
+  std::snprintf(host, sizeof host, "%s", listenHost);
+  std::int64_t port{listenPort};
+  pthread_mutex_unlock(&lock);
+  bool any{have &&
+      (!*host || std::strcmp(host, "0.0.0.0") == 0 ||
+          std::strcmp(host, "::") == 0)};
+  if (!have || any) {
+    if (local) {
+      std::snprintf(host, sizeof host, "127.0.0.1");
+    } else {
+      // As a job's node finds the address the others reach it by.
+      ListenHost("", host);
+    }
+  }
+  if (!local && IsLoopback(host)) {
+    std::snprintf(error, errorRoom,
+        "this node listens on %s, which another machine cannot reach; "
+        "listen on another address, or set MERK_HOST",
+        host);
+    return false;
+  }
+  if (!have) {
+    char wanted[kAddressBytes];
+    std::snprintf(wanted, sizeof wanted,
+        std::strchr(host, ':') ? "[%s]:0" : "%s:0", host);
+    Problem problem;
+    if (!Bind(wanted, port, problem)) {
+      std::snprintf(error, errorRoom, "this node cannot listen for it: %s",
+          problem.text);
+      return false;
+    }
+  }
+  std::snprintf(address, room,
+      std::strchr(host, ':') ? "[%s]:%lld" : "%s:%lld", host,
+      static_cast<long long>(port));
+  return true;
+}
+
+void BeStartedNode(
+    const char *starter, const std::uint8_t token[kStartTokenBytes]) {
+  std::snprintf(starterAddress, sizeof starterAddress, "%s", starter);
+  std::memcpy(startToken, token, kStartTokenBytes);
+  startedNode = true;
+}
+
+void StarterGone() {
+  pthread_once(&once, Initialize);
+  pthread_mutex_lock(&lock);
+  starterGone = true;
+  pthread_cond_broadcast(&changed);
+  pthread_mutex_unlock(&lock);
+}
+
+bool SendEndToNode(Word high, Word low) {
+  return SendToPeer(high, low, kEnd, nullptr, 0, nullptr, 0);
+}
+
+} // namespace merkurius::runtime
 
 // Reads the job's variables and checks them, before any process runs; the
 // nodes meet later, in merk_node_meet.
 extern "C" void merk_node_start(void) {
   const char *root{std::getenv("MERK_ROOT")};
-  if (!root) {
+  if (!root || startedNode) {
     return;
   }
   const char *rankText{FirstSet(
@@ -2063,6 +2203,12 @@ extern "C" void merk_node_start(void) {
 
 // The nodes meet: a process that waits for the network pins its thread.
 extern "C" void merk_node_meet(void) {
+  if (startedNode) {
+    merkurius::runtime::Pin();
+    MeetStarter();
+    merkurius::runtime::Unpin();
+    return;
+  }
   if (tableKnown || memberCount == 0) {
     return;
   }
@@ -2079,7 +2225,7 @@ extern "C" void merk_node_meet(void) {
 // Whether this node is a worker: a node of a job but node 0, without
 // MERK_SPMD.
 extern "C" std::int32_t merk_node_is_worker(void) {
-  return memberCount > 1 && thisRank > 0 && !spmd;
+  return (memberCount > 1 && thisRank > 0 && !spmd) || startedNode;
 }
 
 // A worker serves until node 0 ends the job: 0, or 1 if node 0 was lost
@@ -2087,7 +2233,7 @@ extern "C" std::int32_t merk_node_is_worker(void) {
 extern "C" std::int32_t merk_node_serve(void) {
   merkurius::runtime::Pin();
   pthread_mutex_lock(&lock);
-  while (!ended && !IsLost(rootHigh, rootLow)) {
+  while (!ended && !starterGone && !IsLost(rootHigh, rootLow)) {
     WaitUntil(-1);
   }
   bool lost{!ended};
@@ -2095,8 +2241,10 @@ extern "C" std::int32_t merk_node_serve(void) {
   merkurius::runtime::Unpin();
   if (lost) {
     std::fflush(stdout);
-    std::fprintf(stderr, "Merkurius runtime: node 0 was lost; this worker "
-                         "ends\n");
+    std::fprintf(stderr, startedNode
+            ? "Merkurius runtime: the node that started this one was lost; "
+              "this node ends\n"
+            : "Merkurius runtime: node 0 was lost; this worker ends\n");
   }
   return lost ? 1 : 0;
 }
@@ -2129,7 +2277,7 @@ extern "C" void merk_node_end_job(void) {
 // Whether this node is one of a job of several nodes, which is known from
 // the job's variables before the nodes meet, as initialisers run.
 extern "C" std::int64_t merk_node_in_job(void) {
-  return memberCount > 1;
+  return memberCount > 1 || startedNode;
 }
 
 extern "C" std::int64_t merk_node_job_size(void) {
@@ -2171,3 +2319,34 @@ extern "C" std::int64_t merk_node_job_rank(std::int64_t high, std::int64_t low) 
   pthread_mutex_unlock(&lock);
   return rank;
 }
+
+// process.start_node (start.cpp): 0 and the node's id, or 1 and why not.
+extern "C" std::int64_t merk_node_start_node(const char *command,
+    const char *program, const char *name, const char *environment,
+    std::int64_t milliseconds, std::int64_t *high, std::int64_t *low,
+    const char **error) {
+  merkurius::runtime::Pin();
+  Word nodeHigh, nodeLow;
+  char why[1024];
+  bool started{StartNode(command, program, name, environment, milliseconds,
+      nodeHigh, nodeLow, why, sizeof why)};
+  merkurius::runtime::Unpin();
+  if (!started) {
+    *error = HeapCopy(why);
+    return 1;
+  }
+  *high = static_cast<std::int64_t>(nodeHigh);
+  *low = static_cast<std::int64_t>(nodeLow);
+  return 0;
+}
+
+extern "C" void merk_node_stop_node(std::int64_t high, std::int64_t low) {
+  merkurius::runtime::Pin();
+  StopNode(static_cast<Word>(high), static_cast<Word>(low));
+  merkurius::runtime::Unpin();
+}
+
+// As the program ends, after main or a worker's serving: the nodes it
+// started end, given 10 seconds. A program that started none does not wait,
+// and stays on its worker.
+extern "C" void merk_node_end_started(void) { EndStartedNodes(10); }

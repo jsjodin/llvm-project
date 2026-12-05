@@ -11777,6 +11777,50 @@ A running program starts a new node, modelled on Erlang's `peer` module.
 - Start-up takes seconds (ssh, ROCm, code objects, persistent kernels):
   enough for set-up and recovery, not for scaling quickly.
 
+**Built 2026-12-05** (design document, Remote mailboxes, "Jobs"):
+
+- `process.start_node(Command, Options, Result, !IO)`, with options
+  `name`, `program`, `environment(Name, Value)` and `timeout`, and
+  `stop_node(Node, !IO)`. `runtime/start.cpp` runs the command, then `env
+  MERK_START=stdin` and the program (`/proc/self/exe` by default), in a
+  process group of its own. Its standard input is one end of a socket pair,
+  so a write to a node that died sends no SIGPIPE; its output and error
+  come back on pipes, each line after `[name]`.
+- **Bootstrap** on its standard input: `merk-start 1`, the starter's
+  address, the cookie, a 128-bit token in hexadecimal, `env NAME=VALUE`
+  lines, `end`. `merk_node_bootstrap` reads it first in `main`, before the
+  offload library reads the CU mask, a byte at a time, and drops the job's
+  variables a local starter would pass on.
+- **The node is a worker** whose root is its starter: initialisers, then
+  it connects back and sends `started` with the token (frame 14, protocol
+  version 4), then serves. So its kinds' spawn servers are registered
+  before `start_node` returns, and `spawn(at(Node, Place), ...)` works.
+- **The starter listens** if it does not yet: on 127.0.0.1 for an empty
+  command, else on the address a job's node would use (`MERK_HOST`,
+  `MERK_SOCKET_IFNAME`, the host name); a listener on loopback only is
+  refused for another machine.
+- **Lifetime.** It ends with 0 at `end`: from `stop_node`, or from the
+  starter's end, which waits up to 10 seconds for its nodes' exits and
+  their output, then kills them. It ends with 1 when its standard input
+  ends or the starter's connection is lost. A node that exits before it
+  connects back, or does not connect back within the timeout (it is then
+  killed), is `start_node`'s error.
+- A node's processes seen through a monitor end with `noconnection` when
+  the node is stopped, as Erlang's do when a node goes.
+- **Not built:** ssh to localhost and to the second machine: batch-mode ssh
+  to localhost fails host key verification here, and setting up keys is
+  the user's to decide; `sh -c 'exec "$@"'` stands in for the command,
+  which takes the same non-local path. `srun`. Sending the binary. A
+  "different binary on Host" check: needs the binary identity of step 5.
+  Started nodes are not in `nodes/3`, and third nodes cannot reach them
+  (step 6).
+- Tests: `CodeGen/process-start-node.m`: two local nodes with spawned
+  kinds, output prefixes, the environment option, `stop_node`, finalisers;
+  the command stand-in; the two errors; `Inputs/start-node-orphan.sh` kills
+  the starter with SIGKILL and checks its node ends.
+  `process-start-node-gpu.test`: a GPU kind on a started node given CU
+  units 0-7, and the SIGKILL case with its persistent kernel running.
+
 ### Order
 
 1. `merkrun` and the node table, with connect on first use.

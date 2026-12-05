@@ -58,7 +58,7 @@
 %
 % UNKNOWN:== rank 0
 % UNKNOWN-NEXT:Uncaught Merkurius exception:
-% UNKNOWN-NEXT:Software Error: process.spawn: process_job_spawn.ranker at node 1: the node does not have the process kind, or is not one of this node's job
+% UNKNOWN-NEXT:Software Error: process.spawn: process_job_spawn.ranker at node 1: the node does not have the process kind, or was not started as a node of a job or by start_node
 
 :- module process_job_spawn.
 :- interface.

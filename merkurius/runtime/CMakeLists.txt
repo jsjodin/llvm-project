@@ -22,6 +22,7 @@ add_library(merkrt STATIC
   process-images.cpp
   read.cpp
   sha256.cpp
+  start.cpp
   stack.cpp
   string.cpp
   trace.cpp

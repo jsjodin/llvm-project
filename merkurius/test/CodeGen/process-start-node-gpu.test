@@ -1,0 +1,15 @@
+process-start-node.m's GPU kind spawned at the GPU of a node that start_node
+started on this machine, with eight compute units, 0-7, whole work group
+processors, given by start_node's environment option. Then the starter is
+killed with SIGKILL while a persistent kernel runs on its node, which ends
+as its standard input does (Inputs/start-node-orphan.sh). It tests starting
+and lifetime, not throughput, so it takes a small part of the GPU, on a
+display's GPU and a server's alike.
+REQUIRES: amdgpu-gpu
+
+RUN: merkc -O2 -fprocess-declarations --offload-arch=%offload-arch %libomp-flags %S/process-start-node.m -o %t2
+RUN: rm -rf %t.home && mkdir %t.home
+RUN: %gpu-env HOME=%t.home timeout -k 1 120 %t2 gpu 0-7 2>&1 \
+RUN:   | FileCheck %S/process-start-node.m --check-prefix=GPU --match-full-lines --strict-whitespace
+RUN: %gpu-env HOME=%t.home timeout -k 1 120 sh %S/Inputs/start-node-orphan.sh %t2 0-7 \
+RUN:   | FileCheck %S/process-start-node.m --check-prefix=ORPHAN --match-full-lines --strict-whitespace

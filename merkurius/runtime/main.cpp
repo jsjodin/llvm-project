@@ -31,6 +31,8 @@ extern "C" void merk_node_meet(void);
 extern "C" std::int32_t merk_node_is_worker(void);
 extern "C" std::int32_t merk_node_serve(void);
 extern "C" void merk_node_end_job(void);
+extern "C" void merk_node_bootstrap(void);
+extern "C" void merk_node_end_started(void);
 extern "C" void merk_process_run_main(void (*entry)(void));
 extern "C" void merk_process_stop(void);
 
@@ -94,6 +96,7 @@ static void EndWithMain(void) {
   merk_node_meet();
   merk_main();
   merk_node_end_job();
+  merk_node_end_started();
   RunAll(finalisers);
   merk_process_stop();
   merkurius::runtime::CheckFreedAtEnd();
@@ -101,13 +104,15 @@ static void EndWithMain(void) {
 }
 
 // A worker of a job runs no main: it serves what is sent and spawned to it
-// until node 0 ends the job, or is lost, which is a failure.
+// until node 0 ends the job, or is lost, which is a failure; so does a node
+// that process.start_node started, for its starter.
 static void EndAsWorker(void) {
   RunAll(initialisers);
   merk_node_meet();
   if (merk_node_serve() != 0 && exitStatus == 0) {
     exitStatus = 1;
   }
+  merk_node_end_started();
   RunAll(finalisers);
   merk_process_stop();
   merkurius::runtime::CheckFreedAtEnd();
@@ -125,6 +130,9 @@ int main(int argc, char **argv) {
   mallopt(M_TRIM_THRESHOLD, 64 << 20);
   argumentCount = argc;
   arguments = argv;
+  // A node that process.start_node started reads its bootstrap first, as it
+  // sets variables that the offload library reads (start.cpp).
+  merk_node_bootstrap();
   merk_save_environment();
   merk_offload_start();
   // A job's variables are read before any process runs (node.cpp).

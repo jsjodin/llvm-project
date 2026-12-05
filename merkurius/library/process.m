@@ -221,6 +221,41 @@
     % A node's rank in the job, or no for a node outside it.
 :- pred node_rank(node::in, maybe(int)::out, io::di, io::uo) is det.
 
+    % start_node(Command, Options, Result, !IO) starts a new node, as
+    % Erlang's peer module does (docs/INPROGRESS.md, Nodes, step 4), and
+    % returns it once it has connected back to this node, or an error. The
+    % node runs the command, its words, then env MERK_START=stdin and the
+    % program: [] for this machine, ["ssh", "-o", "BatchMode=yes", "-T",
+    % Host] for another, or ["srun", "--overlap", "-N1", "-n1", "-w", Host]
+    % in a Slurm allocation. ssh joins the words for a shell there, so the
+    % program's path must need no quoting. The program must be at the same
+    % path there. The new node gets this node's cookie, address and a
+    % one-time token on its standard input, never on its command line, and
+    % connects back; this node listens for it if it does not listen yet, on
+    % loopback for this machine. Like a job's worker, the node runs its
+    % initialisers and no main, so the process kinds can be spawned there
+    % with at(Node, Place). Its standard output and error come to this
+    % node's, each line after its name in brackets. It ends when stop_node
+    % stops it, when this node ends, or when it loses this node or its
+    % standard input, and it has a new node id every time.
+:- type start_option
+            % The name before its lines of output, "node-N" by default.
+    --->    name(string)
+            % Its program, this one by default.
+    ;       program(string)
+            % A variable set on the node before it starts, such as
+            % LIBOMPTARGET_AMDGPU_CU_MASK for the GPU units it may use.
+    ;       environment(string, string)
+            % How long to wait for it to connect back, after(60000) by
+            % default; it is killed after that.
+    ;       timeout(timeout).
+:- pred start_node(list(string)::in, list(start_option)::in,
+    maybe_error(node)::out, io::di, io::uo) is det.
+
+    % Stops a node that this one started: it ends as a worker does at its
+    % job's end, running its finalisers. Nothing happens for another node.
+:- pred stop_node(node::in, io::di, io::uo) is det.
+
     % Listens for other nodes on "host:port", where port 0 picks a free
     % port, which is returned. An empty host listens on every address.
 :- pred listen(string::in, maybe_error(int)::out, io::di, io::uo) is det.
@@ -453,6 +488,11 @@
 extern void merk_node(MR_Integer *high, MR_Integer *low);
 extern MR_Integer merk_node_job_size(void);
 extern MR_Integer merk_node_in_job(void);
+extern MR_Integer merk_node_start_node(const char *command,
+    const char *program, const char *name, const char *environment,
+    MR_Integer milliseconds, MR_Integer *high, MR_Integer *low,
+    const char **error);
+extern void merk_node_stop_node(MR_Integer high, MR_Integer low);
 extern void merk_node_job_member(MR_Integer rank, MR_Integer *high,
     MR_Integer *low);
 extern MR_Integer merk_node_job_rank(MR_Integer high, MR_Integer low);
@@ -833,8 +873,8 @@ spawn_at_node(Node, Place, Spawn, Module, Kind, Arguments, SpawnHere,
                 error(Fail ++ "the node did not answer")
             )
         else if Status = 1 then
-            error(Fail ++ "the node does not have the process kind, or is " ++
-                "not one of this node's job")
+            error(Fail ++ "the node does not have the process kind, or " ++
+                "was not started as a node of a job or by start_node")
         else if Status = 2 then
             error(Fail ++ "the node's process kind has other argument or " ++
                 "message types")
@@ -1302,6 +1342,72 @@ job_nodes(Rank, !Nodes, !IO) :-
     else
         true
     ).
+
+start_node(Command, Options, Result, !IO) :-
+    list.foldl(start_option, Options,
+        start_settings("", "", [], after(60000)), Settings),
+    Settings = start_settings(Name, Program, Environment, Timeout),
+    ( if
+        list.member(Word, Command ++ [Name, Program | Environment]),
+        string.contains_char(Word, '\n')
+    then
+        Result = error("process.start_node: a word of the command, the " ++
+            "name, the program or a variable has a newline")
+    else
+        Milliseconds = ( if Timeout = after(M) then max(M, 0)
+            else int.max_int // 1000000 ),
+        start_node_c(string.join_list("\n", Command), Program, Name,
+            string.join_list("\n", list.reverse(Environment)), Milliseconds,
+            Status, High, Low, Error, !IO),
+        ( if Status = 0 then
+            Result = ok(node(High, Low))
+        else
+            Result = error(Error)
+        )
+    ).
+
+:- type start_settings
+    --->    start_settings(string, string, list(string), timeout).
+
+:- pred start_option(start_option::in, start_settings::in,
+    start_settings::out) is det.
+
+start_option(name(Name), start_settings(_, P, E, T),
+    start_settings(Name, P, E, T)).
+start_option(program(Program), start_settings(N, _, E, T),
+    start_settings(N, Program, E, T)).
+start_option(environment(Variable, Value), start_settings(N, P, E, T),
+    start_settings(N, P, [Variable ++ "=" ++ Value | E], T)).
+start_option(timeout(Timeout), start_settings(N, P, E, _),
+    start_settings(N, P, E, Timeout)).
+
+:- pred start_node_c(string::in, string::in, string::in, string::in, int::in,
+    int::out, int::out, int::out, string::out, io::di, io::uo) is det.
+:- pragma foreign_proc("C",
+    start_node_c(Command::in, Program::in, Name::in, Environment::in,
+        Milliseconds::in, Status::out, High::out, Low::out, Error::out,
+        _IO0::di, _IO::uo),
+    [will_not_call_merkurius, promise_pure, thread_safe],
+"
+    const char *error = 0;
+    MR_Integer high = 0, low = 0;
+    Status = merk_node_start_node(Command, Program, Name, Environment,
+        Milliseconds, &high, &low, &error);
+    High = high;
+    Low = low;
+    Error = (MR_String) (error ? error : \"\");
+").
+
+stop_node(node(High, Low), !IO) :-
+    stop_node_c(High, Low, !IO).
+
+:- pred stop_node_c(int::in, int::in, io::di, io::uo) is det.
+:- pragma foreign_proc("C",
+    stop_node_c(High::in, Low::in, _IO0::di, _IO::uo),
+    [will_not_call_merkurius, promise_pure, thread_safe],
+"
+    merk_node_stop_node(High, Low);
+").
 
 node_rank(node(High, Low), MaybeRank, !IO) :-
     job_rank(High, Low, Rank, !IO),
