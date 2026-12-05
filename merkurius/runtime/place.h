@@ -165,12 +165,16 @@ struct PlaceTable {
 // this node or that one exits, and waits until `inflight` is 0, so that
 // no kernel touches a node's memory after it is gone; it reads and writes
 // the words with the copy engine, as the host does not map the GPU's
-// memory.
+// memory. `remoteSent` counts the copies in the GPU's send pool that its
+// kernels have put in other nodes' peer queues: before this node exits, it
+// waits a little for them to come back (ReturnRing's `remoteReturns`), so
+// that messages it sent are received rather than dropped as it goes.
 constexpr uint64_t kMostHops{64};
 
 struct HopTable {
   alignas(64) uint64_t closed[kMostHops];
   alignas(64) uint64_t inflight[kMostHops];
+  alignas(64) uint64_t remoteSent;
 };
 
 // The queue through which the process of a slot receives from the other
@@ -239,12 +243,13 @@ struct ProcessQueue {
 // receiver copies by its type_info. `copy` is the sender's block in its
 // pool that holds the copy, or 0 for a word or a term with no cells, and
 // `returnTo` the sending GPU's return ring, onto which the receiver puts
-// `copy` when it is done with it, or closes with it still queued. `from`,
-// written and read only with a copy, is 0 for a sender of this node, and
-// for a sender on another node of the machine the receiving GPU's hop to
-// that node (HopTable), which the receiver holds while it reads the
-// sender's copy and returns it (docs/INPROGRESS.md, Direct sends between
-// the nodes of one machine).
+// `copy` when it is done with it, or closes with it still queued. `from` is
+// 0 for a sender of this node, and for a sender on another node of the
+// machine the receiving GPU's hop to that node (HopTable), which the
+// receiver holds while it reads the sender's copy and returns it; a
+// message of any kind from a node whose hop is closed is dropped, as that
+// node was lost and fenced, or is exiting (docs/INPROGRESS.md, Direct sends
+// between the nodes of one machine).
 // Such a sender writes `message` and `returnTo` as the receiver's process
 // maps them; `copy` stays the sender's own address, which only it frees.
 // The receiver knows the messages' kind, as a mailbox's are of one. A slot
@@ -323,7 +328,9 @@ constexpr uint64_t SendPoolClearBytes(uint64_t poolBytes) {
 // reader, one at a time under the pool's lock, which keeps the ring's head
 // in the pool (SendPool::returnHead). It has a slot for each block the pool
 // could hold, so a writer never finds it full (ReturnRingSlots), and
-// `slots` slots follow it.
+// `slots` slots follow it. `remoteReturns` counts the copies that
+// receivers on other nodes of the machine have put on it, which a node
+// that is about to exit compares with its HopTable's `remoteSent`.
 struct ReturnRingSlot {
   uint64_t sequence;
   uint64_t address;
@@ -332,6 +339,7 @@ struct ReturnRingSlot {
 struct ReturnRing {
   alignas(64) uint64_t tail;
   alignas(64) uint64_t slots;
+  alignas(64) uint64_t remoteReturns;
 };
 
 constexpr uint64_t ReturnRingSlots(uint64_t poolBytes) {

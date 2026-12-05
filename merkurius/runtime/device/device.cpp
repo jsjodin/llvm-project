@@ -4141,12 +4141,9 @@ bool PutPeer(PeerQueue *queue, const PeerCopy &peerCopy, const Route *route) {
   __scoped_atomic_store_n(&slot.copy, reinterpret_cast<uint64_t>(copy),
       __ATOMIC_RELAXED, kSystem);
   __scoped_atomic_store_n(&slot.returnTo, returnTo, __ATOMIC_RELAXED, kSystem);
-  // The receiver reads `from` only with a copy (TakePeer), so a word or an
-  // inline array pays no store for it.
-  if (copy) {
-    __scoped_atomic_store_n(
-        &slot.from, route->from, __ATOMIC_RELAXED, kSystem);
-  }
+  // Every message says its node, so that the receiver drops any from a node
+  // it has fenced, words and small arrays as well (DirectReceive).
+  __scoped_atomic_store_n(&slot.from, route->from, __ATOMIC_RELAXED, kSystem);
   PeerRelease(copy == nullptr);
   __scoped_atomic_store_n(
       &slot.sequence, position + 1, __ATOMIC_RELAXED, kSystem);
@@ -4199,21 +4196,18 @@ void PeerSend(Route *route, MakePeer makePeer) {
   }
   LeavePeerQueue(queue, copy.copy == nullptr);
   if (hop) {
+    if (copy.copy) {
+      __scoped_atomic_fetch_add(
+          &__atomic_load_n(&hopTable, __ATOMIC_RELAXED)->remoteSent, 1,
+          __ATOMIC_RELAXED, kSystem);
+    }
     LeaveHop(hop);
   }
   CountPeer(&PlaceTable::peerSends, 1);
 }
 
-// Puts a copy that a receiver is done with on its GPU's return ring. The
-// ring has a slot for each block its pool can hold, so it is never full;
-// every GPU's pool has the same bytes, so the receiver's own says how many.
-// The release orders the receiver's loads of the copy before the sender
-// can free it. A copy from another node was not counted (PeerSend), and its
-// receiver holds the hop to that node.
-void ReturnCopy(ReturnRing *ring, uint64_t copy, uint64_t from) {
-  if (!from) {
-    CountPeer(&PlaceTable::peerCopies, -1);
-  }
+// Puts the copy on the return ring (ReturnCopy).
+void ReturnCopyTo(ReturnRing *ring, uint64_t copy) {
   uint64_t slots{merkurius::runtime::ReturnRingSlots(
       __atomic_load_n(&sendPoolBytes, __ATOMIC_RELAXED))};
   uint64_t position{
@@ -4226,6 +4220,25 @@ void ReturnCopy(ReturnRing *ring, uint64_t copy, uint64_t from) {
   __scoped_atomic_store_n(&slot.address, copy, __ATOMIC_RELAXED, kSystem);
   __scoped_atomic_store_n(
       &slot.sequence, position + 1, __ATOMIC_RELEASE, kSystem);
+}
+
+// Puts a copy that a receiver is done with on its GPU's return ring. The
+// ring has a slot for each block its pool can hold, so it is never full;
+// every GPU's pool has the same bytes, so the receiver's own says how many.
+// The release orders the receiver's loads of the copy before the sender
+// can free it. A copy from another node was not counted (PeerSend), and its
+// receiver holds the hop to that node.
+void ReturnCopy(ReturnRing *ring, uint64_t copy, uint64_t from) {
+  if (!from) {
+    CountPeer(&PlaceTable::peerCopies, -1);
+  }
+  ReturnCopyTo(ring, copy);
+  // Counted for the sender's node, which waits for it before it exits
+  // (HopTable's `remoteSent`).
+  if (from) {
+    __scoped_atomic_fetch_add(
+        &ring->remoteReturns, 1, __ATOMIC_RELAXED, kSystem);
+  }
 }
 
 // A process returns the small copies it has received in batches (Arena,
@@ -4317,6 +4330,8 @@ void FlushReturns() {
     }
   }
   if (hop) {
+    __scoped_atomic_fetch_add(
+        &ring->remoteReturns, count, __ATOMIC_RELAXED, kSystem);
     LeaveHop(hop);
     return;
   }
@@ -4385,10 +4400,7 @@ PeerQueueSlot *TakePeer(PeerQueue *queue, uint64_t *message, uint64_t *copy,
   *copy = __scoped_atomic_load_n(&slot.copy, __ATOMIC_RELAXED, kSystem);
   *returnTo =
       __scoped_atomic_load_n(&slot.returnTo, __ATOMIC_RELAXED, kSystem);
-  // Only a message with a copy has its sender's node written (PutPeer).
-  *from = *copy
-      ? __scoped_atomic_load_n(&slot.from, __ATOMIC_RELAXED, kSystem)
-      : 0;
+  *from = __scoped_atomic_load_n(&slot.from, __ATOMIC_RELAXED, kSystem);
   if (*copy) {
     __scoped_atomic_thread_fence(__ATOMIC_ACQUIRE, kSystem);
   }
@@ -4604,10 +4616,15 @@ int DirectReceive(const uint64_t *handle, uint64_t kind, int64_t milliseconds,
     if (!slot) {
       return false;
     }
-    // A copy in the send pool of a node that is exiting is not there to
-    // read: the message is dropped, as one from a lost node is.
+    // A message from a node whose hop is closed is dropped: the node was
+    // lost, and fenced, or is exiting, and its copy is not there to read.
+    // A lost node whose host was only stopped may still run its kernels,
+    // and send; its messages taken after the loss are dropped, as the
+    // host drops a lost node's frames (docs/INPROGRESS.md, Direct sends
+    // between the nodes of one machine, point 5). Only a copy is read while
+    // the hop is held.
     bool holdsHop{copy && from};
-    if (holdsHop && !EnterHop(from)) {
+    if (holdsHop ? !EnterHop(from) : from && HopClosed(from)) {
       FreePeerSlot(peer, slot);
       return false;
     }

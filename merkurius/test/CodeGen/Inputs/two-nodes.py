@@ -39,6 +39,11 @@ the user's ~/.merkurius.cookie.
   driver kills b with SIGKILL.
 - partition: that server, and a client whose fault injector silences its
   connection to the server; the schedule is shown without its times.
+- gpu-fence: process-gpu-remote-fence.m's receiver and streamer, each on
+  half of eight compute units of the GPU, with MERK_GPU_PEER=1; the driver
+  stops the streamer with SIGSTOP once numbers come, which leaves its GPU's
+  kernel sending, and lets it run again once the receiver has ended.
+- gpu-in-flight: the same, but the driver kills the streamer with SIGKILL.
 The output is each node's, prefixed with its role, apart from the ports.
 """
 
@@ -321,6 +326,47 @@ def partition():
             print("schedule: " + re.sub(r"^[0-9]+ ", "MS ", line.rstrip("\n")))
 
 
+def gpu_environment(mask):
+    return dict(ENVIRONMENT, LIBOMPTARGET_AMDGPU_CU_MASK=mask,
+                MERK_GPU_PEER="1")
+
+
+def gpu_stream(kill):
+    receiver = start("receiver", environment=gpu_environment("0-3"))
+    port = port_of(receiver, "receiver")
+    streamer = start("streamer", port, environment=gpu_environment("4-7"))
+    print("receiver: " + receiver.stdout.readline().rstrip("\n"))
+    if kill:
+        streamer.kill()
+        streamer.communicate()
+    else:
+        streamer.send_signal(signal.SIGSTOP)
+        os.waitpid(streamer.pid, os.WUNTRACED)
+    receiver.stdin.write("go\n")
+    receiver.stdin.flush()
+    for line in finish(receiver, "receiver"):
+        print("receiver: " + line)
+    if kill:
+        print("streamer: killed" if streamer.returncode == -signal.SIGKILL
+              else f"streamer: exited with {streamer.returncode}")
+    else:
+        streamer.send_signal(signal.SIGCONT)
+        streamer.stdin.write("done\n")
+        streamer.stdin.flush()
+        for line in finish(streamer, "streamer"):
+            print("streamer: " + line)
+
+
+def gpu_fence():
+    print("gpu-fence:")
+    gpu_stream(False)
+
+
+def gpu_in_flight():
+    print("gpu-in-flight:")
+    gpu_stream(True)
+
+
 SCENARIOS = {
     "pingpong": pingpong,
     "stall": stall,
@@ -333,6 +379,8 @@ SCENARIOS = {
     "in-flight": in_flight,
     "three": three,
     "partition": partition,
+    "gpu-fence": gpu_fence,
+    "gpu-in-flight": gpu_in_flight,
 }
 
 try:

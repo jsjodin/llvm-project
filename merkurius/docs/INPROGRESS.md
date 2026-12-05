@@ -11871,7 +11871,7 @@ cookies and faults between hand-started programs, which is their subject.
 
 ## Direct sends between the nodes of one machine
 
-Proposed 2026-12-05; steps 1 and 2 built. On the path to GPU-to-GPU
+Proposed 2026-12-05; steps 1 to 3 built. On the path to GPU-to-GPU
 messaging between hosts, the goal decided 2026-11-07, as its first half:
 two nodes on one machine, so that the mapping, the route request and the
 failure rules can be built and
@@ -12199,6 +12199,43 @@ units, share memory through `hipIpcGetMemHandle`, which is ROCr's
 3. Failure: the sending node in each slot, the fenced bitmap, the hop
    state. Tests: two-nodes' `in-flight` and `fence` with GPU processes, a
    few runs only on the display's GPU.
+   *Built 2026-12-05:*
+   - The slot's `from` (step 2) is written and read for every message
+     again, as the fence needs it for words and small arrays too.
+   - The fenced bitmap is the hops' `closed` words of step 2. When a
+     node is lost (`node.cpp`, `Finish`), its host closes its hops to it
+     before the node's monitors fire. A receiver then drops every message
+     from that node, of any kind: once a watcher has seen noconnection, it
+     takes nothing more from the node, as the host drops a lost node's
+     frames. A node whose host was only stopped (SIGSTOP) still runs its
+     kernels, which go on sending into the receiver's queues; what they
+     put there after the loss is dropped as it is taken. Its own host
+     closes its hops once it runs again and finds the connection lost.
+   - The hop state is step 2's; a lost node closes it too.
+   - A leaving node drains: after closing its own hops, it waits up to a
+     second for the copies it sent to other nodes to come back
+     (`remoteSent` in the HopTable, `remoteReturns` on the return ring,
+     which receivers on other nodes add to), before it asks for the
+     release. A receiver that takes its messages within that time gets
+     them; what is left is dropped as the hops close. This is the case of
+     a sent message lost as its node leaves, which step 2 noted.
+   - Not covered: a node that exits by a failure (`ExitProgram(1)`) still
+     does not release; the others close their hops to it as they find the
+     connection lost, which follows its exit at once, as the kernel closes
+     its sockets, but not before. Whether that gap is safe is experiment
+     2's.
+   - Tests: `process-gpu-remote-fence.m` and its GPU test, with
+     `Inputs/two-nodes.py`'s `gpu-fence` and `gpu-in-flight`: a receiver
+     node's GPU collector counts the numbers that a streamer node's GPU
+     process sends it directly; the driver stops the streamer's node with
+     SIGSTOP, which leaves its kernel sending, or kills it with SIGKILL;
+     the receiver's monitor says noconnection, and the collector's count
+     does not grow after it. Three runs on the gfx1030 with the user's
+     go-ahead, as `gpu-in-flight` kills a node whose memory the other
+     maps, close to experiment 2: all passed, with no fault or reset in
+     the kernel's log. With the hops not closed on the loss, `gpu-fence`
+     took 354055 more numbers from the stopped node after its
+     noconnection, so the test tells.
 4. Measure on the gfx1030 (one GPU, two nodes) and r11 (two GCDs, two
    nodes, if experiment 3 allows), against step 0's baseline and the
    in-node peer path.

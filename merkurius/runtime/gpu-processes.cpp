@@ -1819,6 +1819,40 @@ void CloseNodeHops(Word high, Word low, bool all) {
   }
 }
 
+// Reads each GPU's counts by the copy engine, a millisecond apart. A GPU
+// that sent no copy to another node is not waited for.
+void DrainNodeCopies(int milliseconds) {
+  std::timespec start{};
+  clock_gettime(CLOCK_MONOTONIC, &start);
+  for (int gpu{0}; gpu < kMostGpus; ++gpu) {
+    GpuPeer &peer{gpuPeers[gpu]};
+    auto *ring{static_cast<ReturnRing *>(
+        __atomic_load_n(&peer.returns, __ATOMIC_ACQUIRE))};
+    if (!ring || !peer.hops) {
+      continue;
+    }
+    for (;;) {
+      std::uint64_t sent{0};
+      std::uint64_t returned{0};
+      if (!CopyFromDevice(gpu, &sent, &peer.hops->remoteSent, sizeof sent) ||
+          !CopyFromDevice(
+              gpu, &returned, &ring->remoteReturns, sizeof returned) ||
+          returned >= sent) {
+        break;
+      }
+      std::timespec now{};
+      clock_gettime(CLOCK_MONOTONIC, &now);
+      if ((now.tv_sec - start.tv_sec) * 1000 +
+              (now.tv_nsec - start.tv_nsec) / 1000000 >=
+          milliseconds) {
+        return;
+      }
+      std::timespec pause{0, 1000000};
+      nanosleep(&pause, nullptr);
+    }
+  }
+}
+
 int SharingNodes(Word (*nodes)[2], int most) {
   pthread_mutex_lock(&nodeRoutesLock);
   int count{0};

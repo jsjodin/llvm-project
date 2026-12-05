@@ -878,6 +878,10 @@ void Finish(Connection *c) {
   }
   pthread_mutex_unlock(&lock);
   if (down) {
+    // The lost node's GPU memory is let go before its monitors fire, so
+    // that a watcher that has seen noconnection takes no direct message
+    // from it after that (node-routes.h).
+    CloseNodeHops(c->peerHigh, c->peerLow, false);
     PeerDown(c->peerHigh, c->peerLow);
   }
 }
@@ -2705,7 +2709,8 @@ bool AskNodeRoute(Word high, Word low, const NodeRouteRequest &request,
 } // namespace merkurius::runtime
 
 // As the program ends, before it exits: this node's GPUs let go of the
-// memory of the nodes they share it with, and then each of those nodes is
+// memory of the nodes they share it with, the copies of its messages there
+// are given a moment to be received, and then each of those nodes is
 // asked to let go of this node's, and answers once its kernels have, or is
 // lost (node-routes.h). A node that shares no GPU memory sends nothing.
 // Given 30 seconds; a node that has not answered by then is reported, and
@@ -2722,7 +2727,11 @@ extern "C" void merk_node_release_shared(
   if (count == 0) {
     return;
   }
+  // This node's kernels send no more, and the receivers there return what
+  // they take of its messages, for a second at most: what is left is
+  // dropped as the hops close.
   CloseNodeHops(0, 0, true);
+  DrainNodeCopies(1000);
   Ask questions[kMostSharing];
   pthread_mutex_lock(&lock);
   for (int i{0}; i < count; ++i) {

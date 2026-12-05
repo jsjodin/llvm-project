@@ -1,0 +1,25 @@
+process-gpu-remote-fence.m's two nodes, a receiver and a streamer, each a
+process of its own with a persistent kernel on half of eight compute
+units, 0-3 and 4-7, whose GPU processes message each other directly
+(docs/INPROGRESS.md, Direct sends between the nodes of one machine, step
+3). The driver stops the streamer's node with SIGSTOP, which leaves its
+kernel sending, or kills it with SIGKILL. It tests the fence, not
+throughput; a few runs only, on a display's GPU.
+REQUIRES: amdgpu-gpu
+
+RUN: merkc -O2 -fprocess-declarations --offload-arch=%offload-arch %libomp-flags %S/process-gpu-remote-fence.m -o %t2
+RUN: %gpu-env %python %S/Inputs/two-nodes.py %t2 gpu-fence gpu-in-flight \
+RUN:   | FileCheck %s --match-full-lines --strict-whitespace
+
+CHECK:gpu-fence:
+CHECK-NEXT:receiver: receiving: yes
+CHECK-NEXT:receiver: streamer: noconnection
+CHECK-NEXT:receiver: in order: yes
+CHECK-NEXT:receiver: after the loss: nothing
+CHECK-NEXT:gpu-in-flight:
+CHECK-NEXT:receiver: receiving: yes
+CHECK-NEXT:receiver: streamer: noconnection
+CHECK-NEXT:receiver: in order: yes
+CHECK-NEXT:receiver: after the loss: nothing
+CHECK-NEXT:streamer: killed
+CHECK-NOT:{{.}}

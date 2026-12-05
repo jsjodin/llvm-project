@@ -115,6 +115,9 @@ void AnswerNodeRoute(Word high, Word low, const NodeRouteRequest &request,
 // Closes this node's GPUs' hops to the node, or to every node if `all`,
 // and waits until no kernel holds one.
 void CloseNodeHops(Word high, Word low, bool all);
+// Waits until the copies that this node's GPUs sent to other nodes have
+// come back, or `milliseconds` pass (place.h, HopTable's `remoteSent`).
+void DrainNodeCopies(int milliseconds);
 // The nodes that this node shares GPU memory with, at most `most`: how
 // many there are.
 int SharingNodes(Word (*nodes)[2], int most);
