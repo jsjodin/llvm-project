@@ -11532,3 +11532,165 @@ mapped array is a use.
 **To decide:** the extension. `.mint`, for Merkurius interface, is proposed:
 `.int` is Melbourne's, `.mod` Flang's, and `.mi` reads as LLVM's `.mir`.
 
+
+## Nodes: launching, workers and remote spawn
+
+Designed 2026-12-05, from a review of what makes programs on several nodes
+awkward. Today a script starts node 2, reads `listening PORT` from its
+output, passes the port to node 1 and sets the cookie and a temporary HOME
+(`test/CodeGen/Inputs/two-nodes.py`, `benchmarks/pingpong/pair.py`). Each
+program's `main` picks its role from argv. Node 2's `main` spawns and
+registers the processes itself, as no process can be spawned on another
+node. So a ping carries the pinger's mailbox (`pingpong`'s `-processes`
+runs), and a handle that arrives from a third node is dropped, as there is
+no address for its node.
+
+Three gaps, designed separately: how nodes start and find each other, what
+runs on each node, and how a process gets onto another node. Starting a node
+from a running program comes after them.
+
+### What a node is
+
+A `node` stays what it is: an abstract value holding the 128-bit random node
+id that handles carry (`library/process.m`, `node(int, int)`). It is neither
+a name nor an address. A program gets one from the launcher's table
+(`nodes`, `node_rank`), from `connect`, from `start_node`, from
+`node_of(Mailbox)` and from `this_node`. Addresses appear only where a
+connection is made: in the launcher's table, in `connect("host:port", ...)`
+and in a resolver (below). So a node keeps its identity if its address
+changes, a restarted node is a new node, as the fence requires (Failure),
+and a handle names the node however it was reached.
+
+### Step 1: the launcher and the node table
+
+HPC's convention, as MPI, NCCL, GASNet and Chapel follow: a launcher starts
+N copies of one binary, each reads its rank and the job's size, and they
+exchange addresses once, before `main`.
+
+- **`merkrun`**, in `merkurius/utils/`, generalising `pair.py` and
+  `two-nodes.py`. It starts N copies, locally or over ssh in batch mode, so
+  that a prompt fails rather than hangs. It makes a random cookie per job
+  and passes it, the rank, the size and node 0's address in the environment,
+  never in argv, which `ps` shows. It prefixes each node's output with its
+  rank, and gives each node its share of the GPUs: separate GPUs
+  (`ROCR_VISIBLE_DEVICES`) when there are enough, else halves of the CU
+  mask in whole WGPs, as `pair.py` does. It kills whatever is left when the
+  job ends.
+- **Under Slurm or an MPI launcher,** the runtime reads their rank
+  variables instead (`SLURM_PROCID`, `SLURM_NTASKS`, `OMPI_COMM_WORLD_*`),
+  or PMIx where it exists: no daemons, no ssh between compute nodes, and
+  the scheduler has bound GPUs and NUMA domains already.
+- **Start-up.** Every node listens, then sends node 0 its node id, its
+  address and its place table; node 0 sends everyone the whole table, and
+  only then does any `main` start, so that no node sends before its peer
+  listens.
+- **Connect on first use.** A send to, or a monitor of, a node in the table
+  with no connection connects first. A handle passed on by a third node then
+  works. Today a monitor of a node not connected gets `noconnection` at
+  once; with the table it connects first, and gets `noconnection` only if
+  that fails. The fence still refuses a node id that is in the table but was
+  lost.
+- **A resolver that can be swapped**, as Erlang's since OTP 21: node id to
+  address. Its sources are the launcher's table, then the starter acting as
+  a registry (step 4). A per-host daemon, as EPMD, only if programs started
+  separately ever need to find each other. **Rejected: EPMD now.** It is a
+  daemon per host, shared by every user and outliving the job, which lists
+  nodes without authentication and needs port 4369 open; it neither starts
+  nodes nor tracks membership, and the launcher already knows every node.
+- **Network interface.** `MERK_SOCKET_IFNAME`, as NCCL's
+  `NCCL_SOCKET_IFNAME`, chooses it on hosts with Ethernet and Slingshot or
+  IPoIB.
+- **Fault injection** names peers by rank when there is one, so that a
+  replay does not depend on connection order.
+
+### Step 2: main and workers
+
+**Decided:** main runs on node 0 only, and the other nodes are workers: they
+start with no `main`, serve spawns, and end when node 0 ends, as in Erlang,
+Chapel and Ray. Programs lose their argv dispatch, and `dist_array` wants
+this model. SPMD, every node running `main` as MPI ranks do, is a launcher
+option (`merkrun --spmd`) for ports such as SERGHEI.
+
+- **A worker ends** when node 0 ends or stops it, or when its connection to
+  node 0 is lost: it stops its processes, which ends its persistent kernels,
+  and exits, as `mandel-nodes`' workers do by hand today.
+- **`:- initialise` procedures run on every node,** as spawned processes
+  may depend on them; a program that wants them on node 0 only tests
+  `node_rank`.
+- **A worker has no command-line arguments.**
+- **Exit status.** A worker's `io.set_exit_status` goes to node 0 as part of
+  the reason it ended; `merkrun` exits with node 0's status, or the first
+  failure's.
+
+### Step 3: remote spawn by kind, node and place as one value
+
+- **One value.** `place` gains a constructor: `host ; gpu(int) ;
+  at(node, place)`, where the inner place is the node's host or one of its
+  GPUs. `at(this node, P)` is `P`. Handles already carry node and place
+  together, and the library then treats a GPU of another node as one of this
+  node's. `places(Node)` lists a node's places, from the place tables
+  exchanged at start-up.
+- **By kind, not closure.** `spawn(at(N, gpu(0)), counter(0), M, !IO)` is the
+  kind spawn the compiler already makes of a kind written out with its
+  arguments. The request carries the kind's module-qualified name, its
+  fingerprint (Remote spawn, in the design document) and the arguments,
+  encoded as messages are. The other node checks the fingerprint against its
+  own kind, spawns it at the place, and answers with the handle. It works
+  whether or not both nodes run the same binary, and a GPU process can only
+  be spawned by kind anyway, as a closure is the host's code. A closure
+  spawned at another node is a software error until step 5.
+- **Blocking, with errors.** A spawn at another node waits for the answer.
+  The design's `spawn_error` (`node_down`, `unknown_process`,
+  `version_mismatch`) gains `no_image`, for a GPU with no device image for
+  its architecture, and `no_slot`. The spawn that returns `maybe_error`
+  and the one that throws on error are to be decided with the library's
+  API; a remote spawn's failure must not be silent.
+- **Monitor in the same request.** An optional monitor is set up with the
+  spawn, so that no `down` is lost between the two, as Erlang's
+  `spawn_monitor` does.
+
+### Step 4: start_node
+
+A running program starts a new node, modelled on Erlang's `peer` module.
+
+- **`start_node(Command, Options, Result, !IO)`** returns a node once the
+  handshake is done, or an error after a timeout. `Command` is a template:
+  ssh in batch mode for workstations, `srun --overlap -N1 -n1 -w Host`
+  inside a Slurm allocation, a local fork for tests.
+- **Bootstrap over the new node's stdin:** the starter's address, the
+  cookie, a one-time token, the worker role, and the GPUs or CU mask the
+  node may use. stdin rides ssh's encrypted channel, where argv is visible
+  to everyone on the host and ssh passes almost no environment. The node
+  connects back with the token, so nobody parses a port from output.
+  stdout and stderr come back separately, prefixed with the node's name.
+- **Lifetime.** The node exits when its stdin closes or its connection to
+  the starter is lost: stdin closing is the reliable signal, as a TCP
+  connection can stay half open. Tested by killing the starter with
+  `kill -9` while the node has persistent kernels running.
+- **A new node id every time,** so replacing a failed node is calling
+  `start_node` again (Failure, recovery in place).
+- **The binary.** First it must be at the same path on the other host, and
+  a mismatch says "different binary on Host". Later the starter can send its
+  own executable over the ssh channel into a temporary file, as Open MPI's
+  `--preload-binary` does. The remote host still needs ROCm, libomptarget,
+  device images for its GPUs and an executable temporary directory.
+- Start-up takes seconds (ssh, ROCm, code objects, persistent kernels):
+  enough for set-up and recovery, not for scaling quickly.
+
+### Order
+
+1. `merkrun` and the node table, with connect on first use.
+2. Main and workers.
+3. Remote spawn by kind, with `at(Node, Place)`.
+4. `start_node`, with a local fork, then ssh to localhost, then to the
+   second machine, then `srun`.
+5. Closures across nodes: a binary identity in the handshake, code
+   addresses as procedure numbers, and the captured values by their types.
+   Today `runtime/encode.cpp` refuses closures both ways. Then spawn by
+   closure at another node, for the host's code.
+6. Address lookup through the starter, so that third nodes reach a node
+   that `start_node` made.
+
+The tests and benchmarks that use `two-nodes.py` and `pair.py` move to
+`merkrun` as steps 1 to 3 land; `pingpong`'s `-processes` runs then spawn
+the echo from node 0 and send plain ints.
