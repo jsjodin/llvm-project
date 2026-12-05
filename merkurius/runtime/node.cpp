@@ -2126,6 +2126,12 @@ extern "C" void merk_node_end_job(void) {
 }
 
 // For the library: the job's size, 1 for a program not started as one.
+// Whether this node is one of a job of several nodes, which is known from
+// the job's variables before the nodes meet, as initialisers run.
+extern "C" std::int64_t merk_node_in_job(void) {
+  return memberCount > 1;
+}
+
 extern "C" std::int64_t merk_node_job_size(void) {
   pthread_mutex_lock(&lock);
   std::int64_t size{tableKnown ? memberCount : 1};

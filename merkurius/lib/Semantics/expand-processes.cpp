@@ -76,8 +76,13 @@ const parser::ParseTree &ExpandProcesses(const parser::ParseTree &tree,
         items.push_back((*decl)->spawnAtDecl);
       }
       if (clauses && (*decl)->spawnClause) {
-        (inInterface ? waiting : items).push_back((*decl)->spawnClause);
-        (inInterface ? waiting : items).push_back((*decl)->spawnAtClause);
+        std::vector<parser::Item> &to{inInterface ? waiting : items};
+        to.push_back((*decl)->spawnClause);
+        to.push_back((*decl)->spawnAtClause);
+        // The server for spawns from other nodes is the module's own.
+        to.push_back((*decl)->serveDecl);
+        to.push_back((*decl)->serveClause);
+        to.push_back((*decl)->serveInitialise);
       }
     }
   }

@@ -1714,6 +1714,7 @@ struct MutableDecl {
 // of 'spawn_at$Kind'.
 inline constexpr llvm::StringLiteral kSpawnPrefix{"spawn$"};
 inline constexpr llvm::StringLiteral kSpawnAtPrefix{"spawn_at$"};
+inline constexpr llvm::StringLiteral kServePrefix{"serve$"};
 
 struct ProcessDecl {
   static constexpr llvm::StringLiteral kindName{"ProcessDecl"};
@@ -1735,6 +1736,13 @@ struct ProcessDecl {
   // omp target, step 4c); null unless the kind receives one message type.
   const PredDecl *spawnAtDecl;
   const FactOrRule *spawnAtClause;
+  // pred 'serve$Kind'(io::di, io::uo) is det, its clause, which starts the
+  // kind's server for spawns from other nodes of a job, and its initialise
+  // directive (docs/INPROGRESS.md, Nodes, step 3); null unless the kind
+  // receives one message type.
+  const PredDecl *serveDecl;
+  const FactOrRule *serveClause;
+  const InitialiseDecl *serveInitialise;
   template <typename F> void ForEachField(F &&f) const {
     f("name", name);
     f("arguments", arguments);

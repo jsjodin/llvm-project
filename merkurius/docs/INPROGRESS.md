@@ -11712,6 +11712,43 @@ option (`merkrun --spmd`) for ports such as SERGHEI.
   spawn, so that no `down` is lost between the two, as Erlang's
   `spawn_monitor` does.
 
+**Built 2026-12-05** (design document, Remote mailboxes, "Jobs"):
+
+- `place` is `host ; gpu(int) ; at(node, place)`. `spawn(at(N, P), kind(...),
+  M, !IO)` is the kind's own spawn, as before: `'spawn_at$Kind'` gains the
+  branch for `at`, which spawns at `P` if `N` is this node, else calls
+  `process.spawn_at_node`. A closure at another node is a software error;
+  `set_gpu_units` and `set_worker_teams` take `at` for this node only.
+- **Changed from the design: each kind has a spawn server on each node,**
+  not a spawn frame in the runtime. The declaration also makes
+  `'serve$Kind'` and `:- initialise 'serve$Kind'/2`, in the module with the
+  kind's clauses. In a job of several nodes it spawns a host process,
+  registered as `"$spawn:Module.Kind"`, whose messages are
+  `spawn_request(Place, Arguments, Reply)`, the arguments a tuple or
+  `no_arguments`. A remote spawn is a lookup of that name, then a request.
+  So the runtime gained nothing but `merk_node_in_job`, and:
+  - the lookup's fingerprint check of `spawn_request(Arguments, Message)` is
+    the kind's fingerprint: other argument or message types are an error,
+    as is a node without the kind (`unknown_process`, `version_mismatch`);
+  - the arguments go as a message does, so a mailbox among them works, and
+    a closure is refused by the encoder;
+  - the server runs the kind's `'spawn_at$Kind'` inside a `try`, so a spawn
+    that fails there (a host kind at a GPU, no image, no free team) comes
+    back as its text, and node 0's spawn raises it, naming the node;
+  - `at(N1, at(N2, P))` works: N1's server spawns at N2.
+  Initialisers run before the meet (step 2), so every server is registered
+  before node 0's `main` starts. Outside a job, `serve_kind` does nothing.
+- **Errors are software errors,** as for any spawn today; `spawn_error` and
+  a `maybe_error` spawn wait for the library's API decision.
+- **Not built:** the monitor in the same request; `places(Node)`; a cache of
+  the servers' handles, so a spawn costs a lookup and a request, two round
+  trips; spawns at a node that `connect` reached outside a job.
+- Tests: `CodeGen/process-job-spawn.m`, three nodes: host kinds at nodes 1
+  and 2, at this node, through node 1, without arguments, and the errors, two
+  of them against `Inputs/process-job-spawn-other.m` on node 1;
+  `process-job-spawn-gpu.test`, a GPU kind at nodes 1 and 2's GPUs, and node
+  1's GPU process sending to node 2's.
+
 ### Step 4: start_node
 
 A running program starts a new node, modelled on Erlang's `peer` module.

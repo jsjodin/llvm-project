@@ -570,7 +570,8 @@ bool Resolver::Duplicate(const ModuleSymbols &symbols, SymbolKind kind,
       // reports, also declares its spawn predicates twice, whose names no
       // program writes (parser::ProcessDecl).
       if (name.starts_with(parser::kSpawnPrefix) ||
-          name.starts_with(parser::kSpawnAtPrefix)) {
+          name.starts_with(parser::kSpawnAtPrefix) ||
+          name.starts_with(parser::kServePrefix)) {
         return true;
       }
       // mmc: "pred `m.p'/1 multiply defined".

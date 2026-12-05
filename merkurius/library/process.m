@@ -63,6 +63,15 @@
     % which on a GPU must be declared on gpu; the compiler makes such a call
     % one of the kind's own. Any other closure runs at the host, and at a
     % GPU is a software error, as a closure is the host's code.
+    %
+    % A kind spawned at another node's place, at(Node, Place), is spawned
+    % there by that node, which must be in this node's job (merkrun) and
+    % have the kind, of the same module, name, argument types and message
+    % type: the spawn waits for its answer. The arguments are sent as a
+    % message is. It is a software error, which says why, if the node does
+    % not have the kind, has it with other types, cannot spawn it at the
+    % place, or is lost. A closure at another node is a software error, as
+    % closures do not cross nodes yet.
 :- pred spawn(place::in,
     pred(mailbox(M), io, io)::in(pred(in, di, uo) is det),
     mailbox(M)::out, io::di, io::uo) is det.
@@ -299,12 +308,15 @@
 :- pred select_resolve(int::in, M::out, io::di, io::uo) is det.
 
     % Where a process runs: this node's host, or one of its GPUs, by its
-    % number (design document, Handles, routing and places). spawn/5
-    % spawns a process at a place; only a kind declared on gpu runs on a
-    % GPU.
+    % number, or a place of another node (design document, Handles, routing
+    % and places). spawn/5 spawns a process at a place; only a kind declared
+    % on gpu runs on a GPU. at(Node, Place) is the place of the node, which
+    % for this node is the place itself. Here, a GPU's number is this node's
+    % and in at(Node, gpu(N)) the node's.
 :- type place
     --->    host
-    ;       gpu(int).
+    ;       gpu(int)
+    ;       at(node, place).
 
     % How many GPUs this node has for processes: those that LLVM's offload
     % library finds. With OpenMP's offloading they have OpenMP's numbers
@@ -366,10 +378,41 @@
 :- pred spawn_host_kind_at_gpu(int::in, string::in, string::in,
     mailbox(M)::out, io::di, io::uo) is erroneous.
 
+    % A kind's spawn at another node (docs/INPROGRESS.md, Nodes, step 3).
+    % Each node of a job runs a server for each process kind, registered
+    % as "$spawn:Module.Kind", whose mailbox takes spawn requests: the
+    % place there, the arguments as a tuple, or no_arguments, and the
+    % mailbox for the reply. A lookup checks the fingerprint of that type,
+    % which is of the arguments' and messages' types.
+:- type no_arguments
+    --->    no_arguments.
+:- type spawn_request(A, M)
+    --->    spawn_request(place, A, mailbox(spawn_reply(M))).
+:- type spawn_reply(M)
+    --->    spawned(mailbox(M))
+    ;       not_spawned(string).
+
+    % serve_kind(Module, Kind, SpawnAt, !IO), the kind's initialiser,
+    % starts the kind's server, which spawns with SpawnAt, if this node is
+    % one of a job of several nodes; otherwise it does nothing.
+:- pred serve_kind(string::in, string::in,
+    pred(place, A, mailbox(M), io, io)::in(pred(in, in, out, di, uo) is det),
+    io::di, io::uo) is det.
+
+    % spawn_at_node(Node, Place, Spawn, Module, Kind, Arguments, SpawnHere,
+    % Mailbox, !IO) spawns the kind at the node's place: with SpawnHere if
+    % it is this node, otherwise by a request to the node's server for the
+    % kind. A failure is a software error, which names the predicate Spawn.
+:- pred spawn_at_node(node::in, place::in, string::in, string::in,
+    string::in, A::in,
+    pred(place, mailbox(M), io, io)::in(pred(in, out, di, uo) is det),
+    mailbox(M)::out, io::di, io::uo) is det.
+
 :- implementation.
 :- import_module array.
 :- import_module bool.
 :- import_module char.
+:- import_module exception.
 :- import_module int.
 :- import_module require.
 :- import_module string.
@@ -409,6 +452,7 @@
 :- pragma foreign_decl("C", local, "
 extern void merk_node(MR_Integer *high, MR_Integer *low);
 extern MR_Integer merk_node_job_size(void);
+extern MR_Integer merk_node_in_job(void);
 extern void merk_node_job_member(MR_Integer rank, MR_Integer *high,
     MR_Integer *low);
 extern MR_Integer merk_node_job_rank(MR_Integer high, MR_Integer low);
@@ -572,6 +616,17 @@ spawn(Place, Body, Mailbox, !IO) :-
             "gpu(%d): write the process kind with its arguments in the " ++
             "call, as in spawn(gpu(%d), kind(Arguments), Mailbox, !IO)",
             [i(GPU), i(GPU)]))
+    ;
+        Place = at(Node, Inner),
+        this_node(Self, !IO),
+        ( if Node = Self then
+            spawn(Inner, Body, Mailbox, !IO)
+        else
+            error("process.spawn: a closure cannot run at another node, " ++
+                "as closures do not cross nodes yet: write the process " ++
+                "kind with its arguments in the call, as in " ++
+                "spawn(at(Node, host), kind(Arguments), Mailbox, !IO)")
+        )
     ).
 
 spawn_with_stack(Bytes, Body, Mailbox, !IO) :-
@@ -702,10 +757,106 @@ spawn_host_kind_at_gpu(GPU, Spawn, Kind, _Mailbox, !IO) :-
         "gpu(%d): its declaration does not say on gpu", [s(Spawn), s(Kind),
         i(GPU)])).
 
+serve_kind(Module, Kind, SpawnAt, !IO) :-
+    in_job(InJob, !IO),
+    ( if InJob = 1 then
+        spawn(serve_requests(SpawnAt), Server, !IO),
+        register(server_name(Module, Kind), Server, Registered, !IO),
+        (
+            Registered = ok
+        ;
+            Registered = error(Error),
+            error("process.serve_kind: " ++ Error)
+        )
+    else
+        true
+    ).
+
+:- func server_name(string, string) = string.
+
+server_name(Module, Kind) = "$spawn:" ++ Module ++ "." ++ Kind.
+
+    % Answers each request until the mailbox closes, as the node ends.
+:- pred serve_requests(
+    pred(place, A, mailbox(M), io, io)::in(pred(in, in, out, di, uo) is det),
+    mailbox(spawn_request(A, M))::in, io::di, io::uo) is det.
+
+serve_requests(SpawnAt, Self, !IO) :-
+    receive(Self, any, infinity, R, !IO),
+    (
+        R = message(spawn_request(Place, Arguments, Reply)),
+        promise_equivalent_solutions [!:IO] (
+            try [io(!IO)] SpawnAt(Place, Arguments, Mailbox, !IO)
+            then
+                send(Reply, spawned(Mailbox), !IO)
+            catch software_error(Text) ->
+                send(Reply, not_spawned(Text), !IO)
+            catch_any Other ->
+                send(Reply, not_spawned(string.string(Other)), !IO)
+        ),
+        serve_requests(SpawnAt, Self, !IO)
+    ;
+        R = timeout
+    ).
+
+spawn_at_node(Node, Place, Spawn, Module, Kind, Arguments, SpawnHere,
+        Mailbox, !IO) :-
+    this_node(Self, !IO),
+    ( if Node = Self then
+        SpawnHere(Place, Mailbox, !IO)
+    else
+        Node = node(High, Low),
+        node_rank(Node, Rank, !IO),
+        Where = ( if Rank = yes(K) then "node " ++ int_to_string(K)
+            else "another node" ),
+        Fail = Spawn ++ ": " ++ Module ++ "." ++ Kind ++ " at " ++ Where ++
+            ": ",
+        lookup_remote(High, Low, server_name(Module, Kind),
+            witness : witness(spawn_request(A, M)), -1, Status, PlaceSlot,
+            Generation, Secret, !IO),
+        ( if Status = 0 then
+            Server = mailbox(High, Low, PlaceSlot, Generation, Secret)
+                : mailbox(spawn_request(A, M)),
+            request(Server, (func(R) = spawn_request(Place, Arguments, R)),
+                infinity, Reply, !IO),
+            (
+                Reply = reply(spawned(Mailbox))
+            ;
+                Reply = reply(not_spawned(Error)),
+                error(Fail ++ Error)
+            ;
+                Reply = down(Reason),
+                error(Fail ++ "the node did not answer: " ++
+                    reason_text(Reason))
+            ;
+                Reply = timeout,
+                error(Fail ++ "the node did not answer")
+            )
+        else if Status = 1 then
+            error(Fail ++ "the node does not have the process kind, or is " ++
+                "not one of this node's job")
+        else if Status = 2 then
+            error(Fail ++ "the node's process kind has other argument or " ++
+                "message types")
+        else if Status = 3 then
+            error(Fail ++ "not connected to the node")
+        else
+            error(Fail ++ "the connection to the node was lost")
+        )
+    ).
+
 set_gpu_units(Place, Percent, !IO) :-
     (
         Place = host,
         error("process.set_gpu_units: the host is not a GPU")
+    ;
+        Place = at(Node, Inner),
+        this_node(Self, !IO),
+        ( if Node = Self then
+            set_gpu_units(Inner, Percent, !IO)
+        else
+            error("process.set_gpu_units: the place is another node's")
+        )
     ;
         Place = gpu(GPU),
         set_units(GPU, Percent, Error, !IO),
@@ -740,6 +891,14 @@ set_worker_teams(Place, Teams, !IO) :-
     ),
     (
         Place = host
+    ;
+        Place = at(Node, Inner),
+        this_node(Self, !IO),
+        ( if Node = Self then
+            set_worker_teams(Inner, Teams, !IO)
+        else
+            error("process.set_worker_teams: the place is another node's")
+        )
     ;
         Place = gpu(GPU),
         set_worker_share(GPU, Share, Error, !IO),
@@ -1147,6 +1306,16 @@ job_nodes(Rank, !Nodes, !IO) :-
 node_rank(node(High, Low), MaybeRank, !IO) :-
     job_rank(High, Low, Rank, !IO),
     MaybeRank = ( if Rank >= 0 then yes(Rank) else no ).
+
+    % 1 if this node is one of a job of several nodes, before the nodes
+    % meet too, else 0.
+:- pred in_job(int::out, io::di, io::uo) is det.
+:- pragma foreign_proc("C",
+    in_job(InJob::out, _IO0::di, _IO::uo),
+    [will_not_call_merkurius, promise_pure, thread_safe],
+"
+    InJob = merk_node_in_job();
+").
 
 :- pred job_size(int::out, io::di, io::uo) is det.
 :- pragma foreign_proc("C",

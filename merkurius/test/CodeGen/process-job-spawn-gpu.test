@@ -1,0 +1,12 @@
+process-job-spawn.m's GPU kind spawned by node 0 on the GPUs of nodes 1 and
+2 of a job of three nodes, which share the machine's GPU, at(Node, gpu(0)):
+each answers node 0, and then node 1's GPU process sends to node 2's. merkrun
+gives each node a part of twelve compute units, whole work group processors.
+It tests spawns and messages, not throughput, so it takes a small part of
+the GPU, on a display's GPU and a server's alike.
+REQUIRES: amdgpu-gpu
+
+RUN: merkc -O2 -fprocess-declarations --offload-arch=%offload-arch %libomp-flags %S/process-job-spawn.m -o %t2
+RUN: rm -rf %t.merkrun-home && mkdir %t.merkrun-home
+RUN: %gpu-env %merkrun -n 3 --cu-mask 0-11 --output ranks --timeout 120 %t2 gpu \
+RUN:   | FileCheck %S/process-job-spawn.m --check-prefix=GPU --match-full-lines --strict-whitespace
