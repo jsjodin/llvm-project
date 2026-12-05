@@ -11869,6 +11869,174 @@ pinger's mailbox, as the echo is spawned before the pinger it would need.
 What stays on `two-nodes.py` and `pair.py` tests `listen`, `connect`,
 cookies and faults between hand-started programs, which is their subject.
 
+## Direct sends between the nodes of one machine
+
+Proposed 2026-12-05; not built. On the path to GPU-to-GPU messaging between
+hosts, the goal decided 2026-11-07, as its first half: two nodes on one machine, so that
+the mapping, the route request and the failure rules can be built and
+tested on the gfx1030 before a second machine is there. NUMA, one node per
+domain, is a reason for several nodes on a machine later; not the focus
+now.
+
+**Today.** A GPU process's send to another node's mailbox goes over the
+host route: an RPC to its host, the host's queue, a frame over TCP, the
+other host's mailbox, and a copy into the receiving GPU's ring. That holds
+even for two nodes sharing one GPU, as `process-gpu-two-nodes-gpu.test`
+and `pingpong processes gpu gpu` run them. Within a node, sends between
+GPUs are direct (Direct sends between the GPUs of a node, behind
+`MERK_GPU_PEER=1`): a peer queue in the receiver's fine-grained memory, a
+send pool in the sender's memory that the receiver pulls from, and a
+return ring on the sender's GPU. `PlaceRoute` finds the receiver by its
+whole handle among this node's processes, so another node's handle gets
+the host route.
+
+**The idea.** The handle names the destination, never the path (design
+document, Remote mailboxes, "Routing": the route table "is the only thing
+that changes when direct paths ... are added"). A node on the same machine
+is one more kind of hop. The in-node peer path is reused as it is, with its
+three pieces of memory shared between the two OS processes by GPU IPC, as
+UCX's `rocm_ipc` and NCCL's P2P transport do between ranks. The handle and
+the receiver's device code do not change.
+
+### The design
+
+**1. Same machine, same binary.** A node knows another is on its machine
+by comparing machine ids: `/proc/sys/kernel/random/boot_id`, which differs
+between machines and boots and is the same in every container of one
+host. A GPU's identity is its machine id with its PCI address, since PCI
+addresses repeat between machines and the gfx1030 has no UUID. Direct
+routes also need the same binary, as a route is chosen by message kind and
+kinds are numbers of the binary: nodes compare the executable's GNU build
+id, or a hash of it where there is none. merkrun's jobs are one binary;
+`start_node`'s `program(...)` may not be. This is the piece of step 5's
+binary identity that the GPU path needs, without step 5's closures.
+
+**2. Routes per sender, fixed at its first send, as within a node.** The
+in-node rule holds order already: a sender keeps the route it got at its
+first send to a mailbox for its life, so one sender's messages to one
+mailbox all take one path. So the direct hop is not set up at the
+handshake, and no switch from TCP to the direct path ever happens under a
+sender. The handshake carries nothing new.
+
+- A GPU process's first send to another node's mailbox asks its host, as
+  now (`PlaceRoute`). For a handle of another node, the host sends that
+  node a *route* frame: the handle, its own machine id, binary id, the
+  sending GPU's identity, and, if that node has not had them yet, IPC
+  handles for the sending GPU's send pool and return ring.
+- The receiving host checks the handle as its own `PlaceRoute` does, which
+  also checks its secret, so a forged handle gets no route; checks machine
+  id, binary id, and that its GPU can reach the sender's; attaches the
+  sender's pool and return ring, once per sending GPU; and answers *routed*
+  with the peer queue's offset in its block, the incarnation, the IPC
+  handle of the block if the sender's node has not attached it, and the
+  addresses at which it attached the sender's pool and return ring.
+- Anything else, including a timeout, answers "host route". The first
+  send then goes the host route, and so does every later one of that
+  sender to that mailbox.
+- The GPU's RPC waits for the answer, a TCP round trip once per sender and
+  mailbox. The answer for a mailbox is kept by the sending host, so a
+  second sender on that node does not ask again.
+
+**3. Addresses translated by the sender.** The two processes have
+different address spaces. A peer queue slot holds addresses: `message`,
+the copy in the sender's send pool that the receiver pulls; `returnTo`,
+the sender's return ring; and `copy`, which the receiver gives back. The
+route answer gives the sender the receiver's address of its pool (as a
+difference) and of its return ring, and the sender writes `message` and
+`returnTo` as the receiver sees them. `copy` stays the sender's own
+address, as only the sender frees it. Inline messages (`kPeerInline`)
+carry no addresses. So the receiver's `DirectReceive` does not change, and
+the route answer to the device grows by two words. To check first: that a
+flat message's copy holds no absolute addresses of its own, which in one
+address space would never have shown.
+
+**4. What is shared, and for how long.** Per GPU: its send pool, its
+return ring, and its blocks of peer queues, which are made per kernel
+(step 3 of the in-node steps). Within a node all of it lives until the
+program ends, on purpose, so that a stale sender finds a closed queue
+rather than freed memory. Across nodes the same: a node attaches another's
+memory once and never detaches before it ends. The memory is bounded by
+the nodes on the machine. Memory to export must be a whole allocation of
+its own, not a piece of the plugin's memory manager.
+
+**5. Failure.** TCP keeps liveness and the fence, as now; the direct path
+must not get around the fence.
+
+- *A slot says its sending node.* One of the peer queue slot's inline
+  words (12 to 11) becomes the sender's node, as a small number the
+  receiving host gave it in the route answer. The receiving host keeps a
+  bitmap of fenced nodes in its GPU's memory; a receive drops a slot from
+  a fenced node, as the host drops a lost node's frames. A node that stops
+  and resumes cannot deliver after its loss.
+- *A hop state word* in the sending GPU's fine-grained memory, one per
+  node it routes to directly. Its host closes it when the connection is
+  lost. A direct send reads it, and so does its wait for a free slot, so
+  a sender never waits for ever on a dead node's full queue; a send on a
+  closed hop is dropped, as a send to a lost node is now. This is the
+  route state word of Failure, "Later: when GPUs message each other
+  directly", for nodes.
+- *Memory after its owner dies.* A receiver may be pulling from a send
+  pool, or a sender writing into a peer queue, of a node that has just
+  died. If the kernel driver keeps imported memory alive while it is
+  mapped, a late access lands in memory nobody reads, and never detaching
+  is safe. If it does not, it is a GPU page fault in the survivor. That is
+  experiment 2 below, and decides whether a node must also stop its
+  senders before a peer's death can free memory.
+
+**6. What liboffload needs.** No IPC API exists there. Additions, as for
+the CU mask and `olGetDevicePeerAccess`: a device's PCI address as device
+info; and exporting a memory allocation as a handle and importing one on a
+device (`hsa_amd_ipc_memory_create` and `_attach` in the AMDGPU plugin,
+`cuIpcGetMemHandle` or `cuMemExportToShareableHandle` in CUDA's, for the
+NVPTX port). The runtime makes no vendor calls itself.
+
+**7. What it needs to be seen.** A counter of routes by kind, printed at
+exit when `MERK_ROUTE_STATS=1`, so that a test can check that a direct
+route was taken, not only that the answers were right. The in-node path
+was checked with a trace not kept; this keeps one.
+
+**Not covered.** GPUs hidden from each other by `ROCR_VISIBLE_DEVICES`,
+as merkrun's `--gpus-per-node` gives each node: whether a GPU can attach
+memory of a GPU its process does not see (experiment 3, on r11, which has
+several). Nodes on different machines: RDMA or a host proxy, later.
+Shared memory between the hosts of two nodes, in place of TCP on loopback,
+as NCCL's SHM transport: it would cut host-routed latency but is off the
+GPU path. One node per NUMA domain and its placement.
+
+### Experiments first (HSA probes, benchmarks/gpu-ipc)
+
+Two processes, as two nodes are, each with a persistent kernel on half of
+eight units of the gfx1030 (0-3 and 4-7), the ones merkrun gives:
+
+1. Export fine- and coarse-grained device memory from one, attach it in
+   the other; a flag one way, ping-pong through flags, and a payload read
+   by the peer's kernel after an acquire, as the in-node probes did. Does
+   the export of a piece of the memory manager fail?
+2. Kill the exporter with SIGKILL while the importer's kernel stores into
+   and loads from the memory. Does the memory stay, or does the importer
+   fault? This can fault a kernel on the display's GPU, so it is run only
+   after asking, and preferably on r11 first.
+3. On r11: export on one GCD, attach in a process to which only another
+   GCD is visible.
+
+### Steps
+
+0. The experiments, and a baseline: `pingpong processes gpu gpu` and
+   `gpu host` under merkrun, on the gfx1030 and r11, in the design
+   document's Measurements.
+1. liboffload: PCI address, export and import, with a unit or lit test of
+   each. The runtime: machine id and binary id.
+2. Route and routed frames, the remote `PlaceRoute`, attaching on demand,
+   and the sender's translation; the route stats. Tests:
+   `process-gpu-two-nodes-gpu.test` with `MERK_GPU_PEER=1` checks a direct
+   route; with different binaries, or `MERK_GPU_PEER=0`, the host route.
+3. Failure: the sending node in each slot, the fenced bitmap, the hop
+   state. Tests: two-nodes' `in-flight` and `fence` with GPU processes, a
+   few runs only on the display's GPU.
+4. Measure on the gfx1030 (one GPU, two nodes) and r11 (two GCDs, two
+   nodes, if experiment 3 allows), against step 0's baseline and the
+   in-node peer path.
+
 ## Nvidia GPUs: the NVPTX port
 
 Proposed 2026-12-05, for a second machine with an Nvidia GPU. Not decided:
