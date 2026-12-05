@@ -1,0 +1,10 @@
+process-gpu-two-nodes.m's process kinds spawned on the GPU of each of two
+nodes, two OS processes that share the machine's GPU, each with a persistent
+kernel on half of the compute units that %gpu-env gives (Inputs/two-nodes.py,
+gpu-processes): a pinger and a collector on node 1, a ponger and a summer on
+node 2, messaging each other through their hosts over TCP.
+REQUIRES: amdgpu-gpu
+
+RUN: merkc -O2 -fprocess-declarations --offload-arch=%offload-arch %libomp-flags %S/process-gpu-two-nodes.m -o %t2
+RUN: %gpu-env timeout -k 1 120 %python %S/Inputs/two-nodes.py %t2 gpu-processes \
+RUN:   | FileCheck %S/process-gpu-two-nodes.m --check-prefix=GPU --match-full-lines --strict-whitespace
