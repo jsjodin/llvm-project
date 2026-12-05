@@ -11603,6 +11603,42 @@ exchange addresses once, before `main`.
 - **Fault injection** names peers by rank when there is one, so that a
   replay does not depend on connection order.
 
+**Built 2026-12-05** (design document, Remote mailboxes, "Jobs"):
+
+- `runtime/node.cpp`, `merk_node_start`, called from `main` before the
+  main process: `join` and `table` frames, protocol version 3. Node 0
+  binds `MERK_ROOT`; the others bind their host's port 0, try node 0 every
+  100 ms until `MERK_START_SECONDS`, and send their rank and address.
+  Node 0 waits for every rank, naming those missing at the deadline, and
+  sends the table; two nodes with one rank end the job.
+- `SendToPeer` connects to a node of the table first when it has no
+  connection, so a send, a lookup, a monitor, a `down` and a stop all do.
+  One such connection is made at a time (`dialLock`); a fenced node is not
+  connected to.
+- Rank variables: `MERK_RANK`/`MERK_SIZE`, else Slurm's, Open MPI's and
+  PMI's, used only when `MERK_ROOT` is set, so a program that srun starts
+  is not a job unless asked. Under Slurm the batch script sets `MERK_ROOT`
+  to the first host of the allocation and a port.
+- `library/process.m`: `nodes/3`, by rank, and `node_rank/4`. A program not
+  started as a job is a job of one node.
+- `utils/merkrun`: `-n`, `--hosts` (ssh in batch mode, the cookie on its
+  standard input), `--port`, `--cu-mask` split in whole WGPs per host,
+  `--gpus-per-node`, `--output lines|ranks`, `--timeout`. A failed node ends
+  the job after five seconds; merkrun exits with node 0's own failure, else
+  the first one's, and not with those it killed. Every node runs `main`
+  until step 2.
+- The fault injector numbers a peer by its rank.
+- Tests: `CodeGen/process-job.m`, a ring of four nodes with no `connect`,
+  and a handle from a third node, plus the start-up's errors;
+  `Utils/merkrun.test`.
+
+Not built in step 1: the place tables in the start-up, which step 3 needs
+for `places(Node)`; PMIx; ssh and Slurm are written but not run, as this
+machine has neither a second host nor Slurm. A lesson from the ring test: a
+node that ends is lost to the others, and fenced, so a node that another
+still needs to reach must not end first. Node 0 tells the others to quit
+there, as workers will end with node 0 in step 2.
+
 ### Step 2: main and workers
 
 **Decided:** main runs on node 0 only, and the other nodes are workers: they
@@ -11694,3 +11730,113 @@ A running program starts a new node, modelled on Erlang's `peer` module.
 The tests and benchmarks that use `two-nodes.py` and `pair.py` move to
 `merkrun` as steps 1 to 3 land; `pingpong`'s `-processes` runs then spawn
 the echo from node 0 and send plain ints.
+
+## Nvidia GPUs: the NVPTX port
+
+Proposed 2026-12-05, for a second machine with an Nvidia GPU. Not decided:
+when it fits is the user's call, against the goal of GPU-to-GPU
+communication.
+
+**Why.** One typed program whose processes run on AMD and Nvidia GPUs of
+different hosts, and message each other, is something MPI with HIP and CUDA
+does only as two programs glued by hand. Messages between nodes are encoded
+on the host and travel over TCP, so routing needs nothing new: an AMD GPU's
+message reaches an Nvidia GPU's mailbox as any message reaches another
+node's. It also checks that the design's GPU parts are not AMD's by
+accident.
+
+**What exists.** `TargetInfo` and the device library accept NVPTX triples,
+and `runtime/copy.h` has `__NVPTX__` paths. Nothing else does: the LLVM
+build has X86, AMDGPU and AArch64; the GPU runtimes are built for
+`amdgcn-amd-amdhsa` only; `merkc` takes AMD `--offload-arch`es only.
+
+**What is AMD's today:**
+
+- *Device runtime* (`runtime/device/`): five builtins, `s_sleep` (20
+  uses), `wavefrontsize`, `read_exec`, `endpgm` and `callee_stack_size`, and
+  `wave.ll`, AMDGPU IR for the wave's copies (`mbcnt`, whole-wave
+  functions).
+- *Code generation*: the process kernel's calling convention and
+  attributes (`MLIRGenProcesses.cpp`: `amdgpu_kernel`,
+  `amdgpu-flat-work-group-size`, `amdgpu-waves-per-eu`), the attributes that
+  `Lowering.cpp` gives and clears (`amdgpu-no-*`, `amdgpu-single-lane`,
+  `amdgpu-agpr-alloc`), `llvm.amdgcn.callee.stack.size`, and the static
+  stack analysis, which reads the image's AMDGPU metadata note.
+- *Host runtime* (`gpu-processes.cpp`): the processes' queue made with
+  `olCreateQueueWithComputeUnitMask`, our own addition to liboffload, for AMD
+  only; `compute-units.h`; the shrinking relaunch, sized by ROCr's view of
+  resident teams; the direct sends' copy engine and system-scope release,
+  written for gfx90a.
+
+**The hard part: tail calls.** Merkurius relies on calls in tail position
+between procedures being jumps (design document, "tailcc"); AMDGPU makes a
+`musttail` call a jump. PTX has no jump between functions, and the NVPTX
+backend makes no tail calls, so mutual recursion between procedures, as a
+process's receive loop split over several predicates, would grow the
+stack until it overflows. Self-recursion is a loop after LLVM's
+tail-recursion elimination either way. The ways out:
+
+- (a) Merge a strongly connected component of procedures that call each
+  other in tail position into one function with a switch on which entry,
+  so their tail calls are branches, as some Scheme and Mercury's own
+  high-level C back end do within a module. Costs code size and register
+  pressure in big components; calls into the component from outside go
+  through a stub per entry.
+- (b) A trampoline: tail calls return the next procedure to the caller's
+  loop. Simple and general, but every tail call becomes an indirect call
+  and a return, which costs too much in inner loops (Performance is king).
+- (c) Reject at compile time, for NVPTX, a mutual tail recursion that the
+  compiler cannot bound, with an NYI error naming the cycle.
+
+(a) with (c) as the first step is proposed: (c) makes the port honest at
+once, and (a) removes most cases where the cycle is within a module. To be
+decided before step 3.
+
+**Other differences to design:**
+
+- *Splitting a GPU.* No CU masks. Green contexts (CUDA 12.4 and later) split
+  a GPU's SMs among contexts, which is the closest; MPS percentages are
+  coarser. Until then a node's processes take the whole GPU, so two nodes
+  must not share one; merkrun gives them separate GPUs.
+- *Co-residency.* Every team of a GPU's process kernel must run at once.
+  CUDA's cooperative launch checks that the grid fits, and the occupancy
+  API sizes it, so the shrinking relaunch may not be needed.
+- *Forward progress.* Volta and later schedule a warp's threads
+  independently, so a lane spinning on another lane's branch, which hung on
+  AMD (lanes must not spin), may not hang; the design stays as it is.
+- *Host memory from the device.* The rings and slots are in host memory,
+  which the device polls and writes. Nvidia GPUs reach pinned host memory
+  over PCIe, and system-scope atomics on it need hardware and platform
+  support; check on the machine before relying on it.
+- *Stack.* `cuFuncGetAttribute(CU_FUNC_ATTRIBUTE_LOCAL_SIZE_BYTES)` gives a
+  kernel's frame without recursion, and `cuCtxSetLimit(CU_LIMIT_STACK_SIZE)`
+  sets the stack; the static analysis reads that instead of the metadata
+  note.
+- *Images.* The PTX that LLVM writes needs ptxas, from the CUDA toolkit, or
+  the driver's JIT, which the CUDA plugin uses when it loads PTX. A binary
+  for both vendors carries an amdgcn and an nvptx image beside its x86 host
+  code.
+
+**Steps:**
+
+1. Build: NVPTX in `LLVM_TARGETS_TO_BUILD`, the GPU runtimes (libc, openmp)
+   for `nvptx64-nvidia-cuda`, liboffload's CUDA plugin. `merkc
+   --offload-arch=sm_XX`, with the CUDA toolkit found as Clang finds it.
+2. Target regions on the Nvidia GPU through libomptarget's CUDA plugin:
+   the smallest step that runs Merkurius code there. The omp tests that
+   need no GPU processes run with `--offload-arch=sm_XX`.
+3. The device runtime behind a small target layer: sleep (`__nanosleep`),
+   lane masks and counts (`__activemask`, the warp's lane id), the end of a
+   kernel, the stack size; `wave.ll`'s copies for NVPTX. The gfx1030's
+   32-lane waves are the model, as Nvidia's warps have 32 lanes. Tail calls
+   per (c), then (a).
+4. GPU processes: a persistent cooperative kernel on the whole GPU, its
+   queue, slots and rings as on AMD; the process tests on the Nvidia GPU.
+5. Splitting a GPU with green contexts, and liboffload's API for it beside
+   the CU mask.
+6. The demonstration: a job of two nodes, one with the gfx1030 and one with
+   the Nvidia GPU, whose GPU processes play ping-pong and pass arrays
+   (`process-gpu-two-nodes.m`, run by merkrun), and its measurement.
+
+Direct sends between Nvidia GPUs of one node (NVLink, CUDA IPC) are out of
+scope until there is such a node.

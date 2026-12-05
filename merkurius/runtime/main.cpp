@@ -26,6 +26,7 @@
 extern "C" void merk_main(void);
 extern "C" void merk_save_environment(void);
 extern "C" void merk_offload_start(void);
+extern "C" void merk_node_start(void);
 extern "C" void merk_process_run_main(void (*entry)(void));
 extern "C" void merk_process_stop(void);
 
@@ -103,6 +104,8 @@ int main(int argc, char **argv) {
   arguments = argv;
   merk_save_environment();
   merk_offload_start();
+  // A job's nodes meet before main (node.cpp).
+  merk_node_start();
   merk_process_run_main(EndWithMain);
   return exitStatus;
 }
