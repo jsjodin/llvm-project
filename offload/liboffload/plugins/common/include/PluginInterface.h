@@ -35,6 +35,7 @@
 #include "OffloadError.h"
 #include "RPC.h"
 
+#include "llvm/ADT/DenseSet.h"
 #include "llvm/ADT/SmallVector.h"
 #include "llvm/Frontend/OpenMP/OMPConstants.h"
 #include "llvm/Frontend/OpenMP/OMPGridValues.h"
@@ -790,6 +791,15 @@ struct PluginContextTy {
                                   ol_alloc_type_t Kind, size_t Alignment,
                                   GenericProfilerTy *ProfilerPtr = nullptr);
 
+  /// Allocate Size bytes of Kind device memory as an allocation of its own,
+  /// never served by a memory manager, so that the device can export it to
+  /// another process (GenericDeviceTy::exportMemory). Freed by deallocate.
+  llvm::Expected<void *> allocateShareable(GenericDeviceTy &Device,
+                                           int64_t Size, ol_alloc_type_t Kind);
+
+  /// Whether \p Ptr is the start of a live allocation of allocateShareable.
+  bool isShareable(const void *Ptr);
+
   /// Serve an allocation requested through allocate, which decides pooling.
   virtual llvm::Expected<void *>
   allocateImpl(GenericDeviceTy &Device, int64_t Size, ol_alloc_type_t Kind,
@@ -848,6 +858,11 @@ private:
 
   /// The live allocations of this context.
   AllocationRegistryTy AllocsRegistry;
+
+  /// The live allocations of allocateShareable, which deallocate frees
+  /// directly rather than through a memory manager.
+  llvm::DenseSet<const void *> ShareableAllocations;
+  std::mutex ShareableAllocationsMutex;
 };
 
 /// Class implementing common functionalities of offload devices. Each plugin
@@ -963,6 +978,37 @@ struct GenericDeviceTy : public DeviceAllocatorTy {
   /// write this device's memory directly: its device memory, and its
   /// fine-grained device memory if it has any. False unless the plugin knows.
   virtual bool canPeerAccessMemory(GenericDeviceTy &Peer) { return false; }
+
+  /// The device's PCI address, "domain:bus:device.function", which names it
+  /// within one machine.
+  virtual Expected<std::string> getPciAddress() {
+    return Plugin::error(error::ErrorCode::UNSUPPORTED,
+                         "the PCI address is not known");
+  }
+
+  /// The size of the handles of exportMemory and importMemory.
+  static constexpr size_t MemoryHandleSize = 64;
+
+  /// Writes into \p Handle a handle by which another process of the machine
+  /// maps \p Size bytes at \p Ptr, a whole allocation of this device's that
+  /// no memory manager served.
+  virtual Error exportMemory(void *Ptr, size_t Size, uint8_t *Handle) {
+    return Plugin::error(error::ErrorCode::UNSUPPORTED,
+                         "memory cannot be shared between processes");
+  }
+
+  /// Maps memory another process exported, of \p Size bytes, for this
+  /// device's kernels.
+  virtual Expected<void *> importMemory(const uint8_t *Handle, size_t Size) {
+    return Plugin::error(error::ErrorCode::UNSUPPORTED,
+                         "memory cannot be shared between processes");
+  }
+
+  /// Releases a mapping of importMemory.
+  virtual Error releaseImportedMemory(void *Mapping) {
+    return Plugin::error(error::ErrorCode::UNSUPPORTED,
+                         "memory cannot be shared between processes");
+  }
 
   /// Invokes any global constructors on the device if present and is required
   /// by the target.

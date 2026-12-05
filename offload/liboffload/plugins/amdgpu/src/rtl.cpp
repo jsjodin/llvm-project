@@ -3362,6 +3362,48 @@ struct AMDGPUDeviceTy : public GenericDeviceTy, AMDGenericDeviceTy {
   /// A peer's kernels reach this device's memory if ROCr lets the peer's
   /// agent access its coarse-grained pool and, if it has one, its
   /// fine-grained pool; allocate() then grants the access to each allocation.
+  /// The PCI address from ROCr's domain and bus-device-function number.
+  Expected<std::string> getPciAddress() override {
+    uint32_t Domain = 0, BDFID = 0;
+    if (auto Err = getDeviceAttr(HSA_AMD_AGENT_INFO_DOMAIN, Domain))
+      return std::move(Err);
+    if (auto Err = getDeviceAttr(HSA_AMD_AGENT_INFO_BDFID, BDFID))
+      return std::move(Err);
+    char Address[32];
+    std::snprintf(Address, sizeof(Address), "%04x:%02x:%02x.%x", Domain,
+                  (BDFID >> 8) & 0xff, (BDFID >> 3) & 0x1f, BDFID & 0x7);
+    return std::string(Address);
+  }
+
+  /// ROCr's IPC handle, which the plugin's allocations take as they are made
+  /// from ROCr's pools, whole.
+  Error exportMemory(void *Ptr, size_t Size, uint8_t *Handle) override {
+    static_assert(sizeof(hsa_amd_ipc_memory_t) <= MemoryHandleSize);
+    hsa_amd_ipc_memory_t IpcHandle;
+    hsa_status_t Status = hsa_amd_ipc_memory_create(Ptr, Size, &IpcHandle);
+    if (auto Err = Plugin::check(Status, "error in hsa_amd_ipc_memory_create: %s"))
+      return Err;
+    std::memcpy(Handle, &IpcHandle, sizeof(IpcHandle));
+    return Plugin::success();
+  }
+
+  /// Attaches the memory for this device's agent alone.
+  Expected<void *> importMemory(const uint8_t *Handle, size_t Size) override {
+    hsa_amd_ipc_memory_t IpcHandle;
+    std::memcpy(&IpcHandle, Handle, sizeof(IpcHandle));
+    void *Mapping = nullptr;
+    hsa_status_t Status =
+        hsa_amd_ipc_memory_attach(&IpcHandle, Size, 1, &Agent, &Mapping);
+    if (auto Err = Plugin::check(Status, "error in hsa_amd_ipc_memory_attach: %s"))
+      return std::move(Err);
+    return Mapping;
+  }
+
+  Error releaseImportedMemory(void *Mapping) override {
+    hsa_status_t Status = hsa_amd_ipc_memory_detach(Mapping);
+    return Plugin::check(Status, "error in hsa_amd_ipc_memory_detach: %s");
+  }
+
   bool canPeerAccessMemory(GenericDeviceTy &Peer) override {
     if (&Peer == this)
       return true;

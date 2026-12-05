@@ -20,6 +20,7 @@
 
 #include <cstdint>
 #include <cstdlib>
+#include <cstring>
 #include <mutex>
 
 using namespace llvm::offload;
@@ -243,6 +244,10 @@ struct ol_context_impl_t {
   }
 
   llvm::Error deallocate(void *Ptr) { return PluginCtx->deallocate(Ptr); }
+
+  /// The mappings of olMemImport, and the device each was made for.
+  llvm::DenseMap<void *, ol_device_handle_t> ImportedMappings;
+  std::mutex ImportedMappingsMutex;
 
   llvm::Expected<PluginAllocInfoTy> getAllocInfo(const void *Ptr) {
     return PluginCtx->getAllocInfo(Ptr);
@@ -699,6 +704,13 @@ Error olGetDeviceInfoImplDetail(ol_device_handle_t Device,
   case OL_DEVICE_INFO_PREFERRED_LOCATION_HOST:
     return Info.write<bool>(Device->Device->useAutoZeroCopy());
 
+  case OL_DEVICE_INFO_PCI_ADDRESS: {
+    auto AddressOrErr = Device->Device->getPciAddress();
+    if (!AddressOrErr)
+      return AddressOrErr.takeError();
+    return Info.writeString(*AddressOrErr);
+  }
+
   case OL_DEVICE_INFO_MAX_DIRECT_WRITE_SIZE:
     return Info.write<uint64_t>(Device->Device->getMaxDirectWriteSize());
 
@@ -995,6 +1007,73 @@ Error olMemAllocAlignedHost_impl(ol_context_handle_t Context,
 
 Error olMemFree_impl(ol_context_handle_t Context, void *Address) {
   return Context->deallocate(Address);
+}
+
+Error olMemAllocShareable_impl(ol_context_handle_t Context,
+                               ol_device_handle_t Device, ol_alloc_type_t Type,
+                               size_t Size, void **AllocationOut) {
+  if (Type != OL_ALLOC_TYPE_DEVICE && Type != OL_ALLOC_TYPE_DEVICE_FINE_GRAINED)
+    return createOffloadError(
+        ErrorCode::INVALID_ENUMERATION,
+        "shareable memory is device memory, ordinary or fine-grained");
+  if (auto Err = Context->requireDevice(Device))
+    return Err;
+  if (!Device->Device)
+    return createOffloadError(ErrorCode::UNSUPPORTED,
+                              "the host device has no shareable memory");
+  auto AllocOrErr = Context->PluginCtx->allocateShareable(
+      *Device->Device, static_cast<int64_t>(Size), Type);
+  if (!AllocOrErr)
+    return AllocOrErr.takeError();
+  *AllocationOut = *AllocOrErr;
+  return Error::success();
+}
+
+Error olMemExport_impl(ol_context_handle_t Context, void *Allocation,
+                       void *Handle) {
+  static_assert(OL_MEM_IPC_HANDLE_SIZE == GenericDeviceTy::MemoryHandleSize);
+  auto InfoOrErr = Context->getAllocInfo(Allocation);
+  if (!InfoOrErr)
+    return InfoOrErr.takeError();
+  if (InfoOrErr->Base != Allocation || !InfoOrErr->Device ||
+      !Context->PluginCtx->isShareable(Allocation))
+    return createOffloadError(ErrorCode::INVALID_ARGUMENT,
+                              "only the start of an allocation of "
+                              "olMemAllocShareable can be exported");
+  std::memset(Handle, 0, OL_MEM_IPC_HANDLE_SIZE);
+  return InfoOrErr->Device->exportMemory(Allocation, InfoOrErr->Size,
+                                         static_cast<uint8_t *>(Handle));
+}
+
+Error olMemImport_impl(ol_context_handle_t Context, ol_device_handle_t Device,
+                       const void *Handle, size_t Size, void **MappingOut) {
+  if (auto Err = Context->requireDevice(Device))
+    return Err;
+  if (!Device->Device)
+    return createOffloadError(ErrorCode::UNSUPPORTED,
+                              "the host device cannot import memory");
+  auto MappingOrErr = Device->Device->importMemory(
+      static_cast<const uint8_t *>(Handle), Size);
+  if (!MappingOrErr)
+    return MappingOrErr.takeError();
+  std::lock_guard<std::mutex> Lock(Context->ImportedMappingsMutex);
+  Context->ImportedMappings[*MappingOrErr] = Device;
+  *MappingOut = *MappingOrErr;
+  return Error::success();
+}
+
+Error olMemImportRelease_impl(ol_context_handle_t Context, void *Mapping) {
+  ol_device_handle_t Device;
+  {
+    std::lock_guard<std::mutex> Lock(Context->ImportedMappingsMutex);
+    auto It = Context->ImportedMappings.find(Mapping);
+    if (It == Context->ImportedMappings.end())
+      return createOffloadError(ErrorCode::INVALID_ARGUMENT,
+                                "not a mapping of olMemImport");
+    Device = It->second;
+    Context->ImportedMappings.erase(It);
+  }
+  return Device->Device->releaseImportedMemory(Mapping);
 }
 
 Error olGetMemInfoImplDetail(ol_context_handle_t Context, const void *Ptr,

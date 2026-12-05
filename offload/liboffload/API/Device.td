@@ -97,6 +97,10 @@ def ol_device_info_t : Enum {
                   "Maximum size, in bytes, of a synchronous host-to-device "
                   "copy that may be performed as a direct write, or zero if"
                   "not supported. This is a performance hint, not a guarantee">,
+       TaggedEtor<"PCI_ADDRESS", "char[]",
+                  "The device's PCI address, domain:bus:device.function, as "
+                  "`0000:03:00.0`. It names the device within one machine "
+                  "only. Unsupported where the backend does not give it">,
   ];
   let etors = !listconcat(basic_etors, fp_configs, native_vec_widths,
                           fp_support, basic_etors2);

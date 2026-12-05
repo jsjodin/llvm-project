@@ -43,6 +43,7 @@ add_offload_unittest("memory"
     memory/olGetMemInfo.cpp
     memory/olGetMemInfoSize.cpp
     memory/olMemRegister.cpp
+    memory/olMemShare.cpp
     memory/olMemIsAccessible.cpp)
 
 add_offload_unittest("platform"

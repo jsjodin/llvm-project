@@ -392,3 +392,96 @@ def olMemPrefetch : Function {
     ]>,
   ];
 }
+
+def OL_MEM_IPC_HANDLE_SIZE : Macro {
+  let desc = "The size in bytes of a handle of memory shared between processes of one machine, from `olMemExport`: process-independent and opaque.";
+  let value = "64";
+}
+
+def olMemAllocShareable : Function {
+  let desc = "Creates a device memory allocation that other processes of the machine can map.";
+  let details = [
+      "The allocation is scoped to `Context` and `Device` must belong to it.",
+      "Unlike `olMemAlloc`, the memory is an allocation of its own, never a piece of a larger block that the memory manager keeps, whatever its size, so that `olMemExport` can share exactly it.",
+      "It is freed with `olMemFree`, which the processes that imported it must have released first."
+  ];
+  let params = [
+    Param<"ol_context_handle_t", "Context", "handle of the context", PARAM_IN>,
+    Param<"ol_device_handle_t", "Device", "handle of the device to allocate on", PARAM_IN>,
+    Param<"ol_alloc_type_t", "Type", "type of the allocation. Must be `OL_ALLOC_TYPE_DEVICE` or `OL_ALLOC_TYPE_DEVICE_FINE_GRAINED`", PARAM_IN>,
+    Param<"size_t", "Size", "size of the allocation in bytes", PARAM_IN>,
+    Param<"void**", "AllocationOut", "output for the allocated pointer", PARAM_OUT>
+  ];
+  let returns = [
+    Return<"OL_ERRC_INVALID_SIZE", [
+      "`Size == 0`"
+    ]>,
+    Return<"OL_ERRC_INVALID_ENUMERATION", [
+      "`Type` is neither `OL_ALLOC_TYPE_DEVICE` nor `OL_ALLOC_TYPE_DEVICE_FINE_GRAINED`"
+    ]>,
+    Return<"OL_ERRC_INVALID_DEVICE", [
+      "Device does not belong to `Context`"
+    ]>
+  ];
+}
+
+def olMemExport : Function {
+  let desc = "Makes a handle by which another process of the machine maps an allocation.";
+  let details = [
+      "`Allocation` must be the start of an allocation made by `olMemAllocShareable` in `Context`.",
+      "The handle is valid while the allocation is. It means nothing on another machine."
+  ];
+  let params = [
+    Param<"ol_context_handle_t", "Context", "handle of the context", PARAM_IN>,
+    Param<"void*", "Allocation", "the allocation to share", PARAM_IN>,
+    Param<"void*", "Handle", "output for the handle, `OL_MEM_IPC_HANDLE_SIZE` bytes", PARAM_OUT>
+  ];
+  let returns = [
+    Return<"OL_ERRC_INVALID_ARGUMENT", [
+      "`Allocation` is not the start of an allocation of `olMemAllocShareable` in `Context`"
+    ]>,
+    Return<"OL_ERRC_UNSUPPORTED", [
+      "The device's backend cannot share memory between processes"
+    ]>
+  ];
+}
+
+def olMemImport : Function {
+  let desc = "Maps memory that another process of the machine exported with `olMemExport`.";
+  let details = [
+      "The memory is mapped for kernels on `Device`, which may be another device than the one it is on, if the two can reach each other's memory. Each import is a mapping of its own, at an address that need not be the exporting process's.",
+      "The mapping is released with `olMemImportRelease`, not `olMemFree`."
+  ];
+  let params = [
+    Param<"ol_context_handle_t", "Context", "handle of the context", PARAM_IN>,
+    Param<"ol_device_handle_t", "Device", "handle of the device whose kernels access the memory", PARAM_IN>,
+    Param<"const void*", "Handle", "the exporting process's handle, `OL_MEM_IPC_HANDLE_SIZE` bytes", PARAM_IN>,
+    Param<"size_t", "Size", "the allocation's whole size in bytes", PARAM_IN>,
+    Param<"void**", "MappingOut", "output for this process's address of the memory", PARAM_OUT>
+  ];
+  let returns = [
+    Return<"OL_ERRC_INVALID_SIZE", [
+      "`Size == 0`"
+    ]>,
+    Return<"OL_ERRC_INVALID_DEVICE", [
+      "Device does not belong to `Context`"
+    ]>,
+    Return<"OL_ERRC_UNSUPPORTED", [
+      "The device's backend cannot share memory between processes"
+    ]>
+  ];
+}
+
+def olMemImportRelease : Function {
+  let desc = "Releases a mapping that `olMemImport` made.";
+  let details = [];
+  let params = [
+    Param<"ol_context_handle_t", "Context", "handle of the context", PARAM_IN>,
+    Param<"void*", "Mapping", "the address `olMemImport` gave", PARAM_IN>
+  ];
+  let returns = [
+    Return<"OL_ERRC_INVALID_ARGUMENT", [
+      "`Mapping` is not a mapping of `olMemImport` in `Context`"
+    ]>
+  ];
+}

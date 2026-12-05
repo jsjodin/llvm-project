@@ -883,6 +883,28 @@ Expected<void *> PluginContextTy::allocate(GenericDeviceTy &Device,
   return AllocOrErr;
 }
 
+Expected<void *> PluginContextTy::allocateShareable(GenericDeviceTy &Device,
+                                                    int64_t Size,
+                                                    ol_alloc_type_t Kind) {
+  auto AllocOrErr = allocateImpl(Device, Size, Kind, /*Alignment=*/0);
+  if (!AllocOrErr)
+    return AllocOrErr.takeError();
+  if (*AllocOrErr) {
+    {
+      std::lock_guard<std::mutex> Lock(ShareableAllocationsMutex);
+      ShareableAllocations.insert(*AllocOrErr);
+    }
+    trackAllocation(Device, *AllocOrErr, Size, Kind);
+    Device.recordAllocation(*AllocOrErr, Size, Kind);
+  }
+  return AllocOrErr;
+}
+
+bool PluginContextTy::isShareable(const void *Ptr) {
+  std::lock_guard<std::mutex> Lock(ShareableAllocationsMutex);
+  return ShareableAllocations.contains(Ptr);
+}
+
 Expected<void *> PluginContextTy::allocateImpl(GenericDeviceTy &Device,
                                                int64_t Size,
                                                ol_alloc_type_t Kind,
@@ -909,6 +931,12 @@ Error PluginContextTy::deallocate(void *Ptr, GenericProfilerTy *ProfilerPtr) {
   // allocations included.
   GenericDeviceTy &Device = *InfoOrErr->Device;
   ol_alloc_type_t Kind = InfoOrErr->Kind;
+
+  {
+    std::lock_guard<std::mutex> Lock(ShareableAllocationsMutex);
+    if (ShareableAllocations.erase(Ptr))
+      return deallocateImpl(Device, Ptr, Kind, ProfilerPtr);
+  }
 
   if (MemoryManagerTy *Manager = getMemoryManagerFor(Device, Kind))
     return Manager->free(Ptr);
