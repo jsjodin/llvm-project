@@ -121,6 +121,8 @@ struct Process {
   void *gpuProcess{nullptr};
   // Its innermost try, or null (exception.cpp).
   TryFrame *tries{nullptr};
+  // Its innermost target data region, or null (exception.cpp).
+  void *dataRegions{nullptr};
   // Its receive goals' state, or null before its first (mailbox.cpp,
   // merk_select_begin).
   void *select{nullptr};

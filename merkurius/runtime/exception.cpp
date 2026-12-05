@@ -10,7 +10,9 @@
 // one of the entries below, which keeps a handler in its frame, on the
 // process's list, and calls the goal; a throw jumps to the innermost
 // handler, dropping the frames above it whole, as they hold nothing the
-// collector or anything else needs. An uncaught exception is reported as
+// collector needs. What else they hold is a target data region's device
+// mappings, which a throw releases on its way (merk_target_data_push). An
+// uncaught exception is reported as
 // mmc's programs report it, and ends the process, or the program in main.
 // The library's own errors, such as that of a division by zero, are not
 // thrown as values yet, and nothing catches them.
@@ -29,6 +31,9 @@
 #include <unistd.h>
 
 extern "C" int omp_get_level(void) __attribute__((weak));
+extern "C" void __tgt_target_data_end_mapper(void *, std::int64_t,
+    std::int32_t, void **, void **, std::int64_t *, std::int64_t *, void **,
+    void **) __attribute__((weak));
 
 namespace merkurius::runtime {
 
@@ -43,6 +48,24 @@ struct TryFrame {
   std::int64_t level;
   std::uint32_t mxcsr;
   std::uint16_t control;
+};
+
+// A target data region's record, in its procedure's frame, which code
+// generation fills (MLIRGenOpenMP.cpp, TargetData): its device, -1 for the
+// default one, and each array's pointer and bytes as the region mapped
+// them, by which libomptarget finds the mappings, even if the array has
+// moved since.
+struct DataRegion {
+  DataRegion *previous;
+  // The innermost try when the region started: a throw to it, or past it,
+  // leaves the region.
+  TryFrame *innermost;
+  std::int64_t device;
+  std::int64_t count;
+  struct {
+    void *pointer;
+    std::int64_t bytes;
+  } arrays[];
 };
 
 } // namespace merkurius::runtime
@@ -62,6 +85,54 @@ TryFrame *&Tries() {
 
 std::int64_t Level() { return omp_get_level ? omp_get_level() : 0; }
 
+// The target data regions of a thread that runs no process.
+thread_local DataRegion *threadDataRegions{nullptr};
+
+DataRegion *&DataRegions() {
+  Process *process{CurrentProcess()};
+  return process ? reinterpret_cast<DataRegion *&>(process->dataRegions)
+                 : threadDataRegions;
+}
+
+// Ends a region a throw leaves: each array's mapping is released, as the
+// region's end would, but nothing is copied back, since the goal's results
+// are dropped. Without libomptarget nothing was mapped.
+void Release(const DataRegion &region) {
+  if (!__tgt_target_data_end_mapper || region.count <= 0) {
+    return;
+  }
+  auto count{static_cast<std::size_t>(region.count)};
+  auto **pointers{static_cast<void **>(std::malloc(count * sizeof(void *)))};
+  auto *sizes{
+      static_cast<std::int64_t *>(std::malloc(count * sizeof(std::int64_t)))};
+  auto *types{static_cast<std::int64_t *>(
+      std::calloc(count, sizeof(std::int64_t)))};
+  if (!pointers || !sizes || !types) {
+    std::abort();
+  }
+  for (std::size_t i{0}; i < count; ++i) {
+    pointers[i] = region.arrays[i].pointer;
+    sizes[i] = region.arrays[i].bytes;
+  }
+  __tgt_target_data_end_mapper(nullptr, region.device,
+      static_cast<std::int32_t>(count), pointers, pointers, sizes, types,
+      nullptr, nullptr);
+  std::free(types);
+  std::free(sizes);
+  std::free(pointers);
+}
+
+// Releases the regions that started while `frame` was the innermost try,
+// which a throw to it, or past it, leaves.
+void LeaveDataRegions(TryFrame *frame) {
+  DataRegion *&regions{DataRegions()};
+  while (regions && regions->innermost == frame) {
+    DataRegion *region{regions};
+    regions = region->previous;
+    Release(*region);
+  }
+}
+
 } // namespace
 
 extern "C" [[noreturn]] void merk_uncaught_exception(const char *exception);
@@ -75,6 +146,19 @@ extern "C" void merk_try_push(TryFrame *frame) {
 
 extern "C" void merk_try_pop(TryFrame *frame) { Tries() = frame->previous; }
 
+// A target data region starts and ends: code generation calls these just
+// before and just after its omp.target_data.
+extern "C" void merk_target_data_push(DataRegion *region) {
+  DataRegion *&regions{DataRegions()};
+  region->previous = regions;
+  region->innermost = Tries();
+  regions = region;
+}
+
+extern "C" void merk_target_data_pop(DataRegion *region) {
+  DataRegions() = region->previous;
+}
+
 // The exception's value and its type_info are for the report if nothing
 // catches it: mmc writes a software_error's text after "Software Error: ",
 // and any other value as io.write does.
@@ -82,6 +166,7 @@ extern "C" [[noreturn]] void merk_throw(
     Word univ, Word typeInfo, Word value) {
   TryFrame *&tries{Tries()};
   TryFrame *frame{tries};
+  LeaveDataRegions(frame);
   if (!frame || frame->level != Level()) {
     // The text is also the reason a monitor of the process sees, failed(Text).
     char *text{nullptr};

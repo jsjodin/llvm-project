@@ -2251,6 +2251,48 @@ mlir::Value MerkGenerator::MapArray(mlir::Value array,
       builder_.getStringAttr(name), builder_.getBoolAttr(false));
 }
 
+// A target data region's record for the runtime (runtime/exception.cpp,
+// DataRegion), in the procedure's frame: two words the runtime fills, the
+// device, -1 for the default one, the number of arrays, and each array's
+// pointer and bytes, which code generation stores. A throw out of the goal
+// skips the region's end, so the runtime releases the mappings by these.
+mlir::Value MerkGenerator::DataRegionRecord(
+    std::size_t arrays, mlir::Value device, mlir::Location loc) {
+  auto i64{builder_.getI64Type()};
+  mlir::Value record{Slot(
+      mlir::LLVM::LLVMArrayType::get(i64, 4 + 2 * arrays), loc)};
+  StoreRecordWord(record, 2,
+      device ? Coerce(device, i64, loc) : IntegerConstant(i64, -1, loc), loc);
+  StoreRecordWord(record, 3,
+      IntegerConstant(i64, static_cast<std::int64_t>(arrays), loc), loc);
+  return record;
+}
+
+void MerkGenerator::StoreRecordWord(
+    mlir::Value record, std::size_t index, mlir::Value word, mlir::Location loc) {
+  auto i64{builder_.getI64Type()};
+  mlir::Value at{mlir::LLVM::GEPOp::create(builder_, loc,
+      mlir::LLVM::LLVMPointerType::get(&context_), i64, record,
+      llvm::ArrayRef<mlir::LLVM::GEPArg>{static_cast<std::int32_t>(index)})};
+  mlir::LLVM::StoreOp::create(builder_, loc, word, at);
+}
+
+// A call of a function of the runtime's that takes a pointer and gives
+// nothing, and calls nothing that could be a safepoint.
+void MerkGenerator::CallRuntime(
+    llvm::StringRef name, mlir::Value pointer, mlir::Location loc) {
+  auto function{module_.lookupSymbol<mlir::LLVM::LLVMFuncOp>(name)};
+  if (!function) {
+    mlir::OpBuilder::InsertionGuard guard{builder_};
+    builder_.setInsertionPointToEnd(module_.getBody());
+    function = mlir::LLVM::LLVMFuncOp::create(builder_, loc, name,
+        mlir::LLVM::LLVMFunctionType::get(
+            mlir::LLVM::LLVMVoidType::get(&context_),
+            {mlir::LLVM::LLVMPointerType::get(&context_)}));
+  }
+  mlir::LLVM::CallOp::create(builder_, loc, function, mlir::ValueRange{pointer});
+}
+
 // Whether a variable named `text` is a version of the state variable !`name`,
 // the variable of that name that has a value.
 static bool IsStateVariableVersion(llvm::StringRef text, llvm::StringRef name) {
@@ -2375,6 +2417,24 @@ void MerkGenerator::TargetData(const Body &goal, const ProcedureBody &body,
   if (!device) {
     return;
   }
+  // Only the host runs the region and keeps its record.
+  bool host{!target_.options().openMPIsTargetDevice};
+  mlir::Value record{
+      host ? DataRegionRecord(mapped.size(), *device, loc) : mlir::Value{}};
+  for (auto [i, m] : llvm::enumerate(host ? mapped : llvm::ArrayRef<Mapped>{})) {
+    mlir::Value array{before.lookup(m.var)};
+    StoreRecordWord(record, 4 + 2 * i, Coerce(array, builder_.getI64Type(), loc),
+        loc);
+    mlir::Value words{merk::ArrayWordsOp::create(
+        builder_, loc, builder_.getI64Type(), array)};
+    StoreRecordWord(record, 5 + 2 * i,
+        mlir::arith::MulIOp::create(builder_, loc, words,
+            IntegerConstant(builder_.getI64Type(), 8, loc)),
+        loc);
+  }
+  if (host) {
+    CallRuntime("merk_target_data_push", record, loc);
+  }
   mlir::omp::TargetDataOperands operands;
   operands.device = *device;
   operands.mapVars = maps;
@@ -2402,6 +2462,9 @@ void MerkGenerator::TargetData(const Body &goal, const ProcedureBody &body,
       }
     }
     mlir::omp::TerminatorOp::create(builder_, loc);
+  }
+  if (host) {
+    CallRuntime("merk_target_data_pop", record, loc);
   }
   values_ = before;
   for (auto [var, slot, type] : outputs) {
