@@ -10,13 +10,16 @@
 # build-dir is the Merkurius build, ../../../../build-merk by default;
 # offload-arch is the GPU's, this machine's by default, as amdgpu-arch finds
 # it, and without one the GPU's measurements are left out. PINGPONG_ROUNDS
-# sets the rounds, 10000 by default.
+# sets the rounds, 10000 by default. PINGPONG_PROCESS_MASK is the GPU's
+# compute units for the runs with a process on each node, 0-7 by default,
+# which they split, four each: they measure messages, not throughput.
 set -euo pipefail
 here="$(cd "$(dirname "$0")" && pwd)"
 build="$(cd "${1:-$here/../../../../build-merk}" && pwd)"
 arch="${2:-$("$build/bin/amdgpu-arch" 2>/dev/null | head -n1)}"
 rounds="${PINGPONG_ROUNDS:-10000}"
 out="${PINGPONG_OUT:-$(mktemp -d)}"
+process_mask="${PINGPONG_PROCESS_MASK:-0-7}"
 # libomp is built in the runtimes' tree, not installed into lib.
 omp="$build/runtimes/runtimes-bins/openmp/runtime/src"
 libs=("$omp" "$build/lib" "$build/lib/x86_64-unknown-linux-gnu")
@@ -29,8 +32,8 @@ llvm="$(cd "$here/../../.." && pwd)"
 "$build/bin/clang" -O2 "$here/condvar-floor.c" -lpthread -o "$out/condvar-floor"
 
 if [[ -n "$arch" ]]; then
-  "$build/bin/merkc" -O2 -fopenmp --offload-arch="$arch" "${flags[@]}" \
-    "$here/pingpong.m" -o "$out/pingpong"
+  "$build/bin/merkc" -O2 -fopenmp -fprocess-declarations \
+    --offload-arch="$arch" "${flags[@]}" "$here/pingpong.m" -o "$out/pingpong"
   "$build/bin/clang++" -O2 -std=c++17 -fopenmp --offload-arch="$arch" \
     -I"$llvm/libc" "${flags[@]}" "$here/rpc-floor.cpp" -o "$out/rpc-floor"
   export OMP_TARGET_OFFLOAD=MANDATORY
@@ -38,14 +41,22 @@ if [[ -n "$arch" ]]; then
   python3 -I "$here/pair.py" "$out/pingpong" gpu "$rounds"
   echo "gpu below: with node 2 also on the GPU, another process"
   python3 -I "$here/pair.py" "$out/pingpong" gpu "$rounds" partner-gpu
+  echo "a process on each node, at the host, then on the GPU"
+  python3 -I "$here/pair.py" "$out/pingpong" host-processes "$rounds"
+  LIBOMPTARGET_AMDGPU_CU_MASK="$process_mask" \
+    python3 -I "$here/pair.py" "$out/pingpong" gpu-processes "$rounds"
+  LIBOMPTARGET_AMDGPU_CU_MASK="$process_mask" \
+    python3 -I "$here/pair.py" "$out/pingpong" gpu-processes "$rounds" host
   "$out/pingpong" cpu-local "$rounds"
   "$out/pingpong" gpu-local "$rounds"
   "$out/tcp-floor" "$rounds"
   "$out/condvar-floor" "$rounds"
   "$out/rpc-floor" "$rounds"
 else
-  "$build/bin/merkc" -O2 "$here/pingpong.m" -o "$out/pingpong"
+  "$build/bin/merkc" -O2 -fprocess-declarations "$here/pingpong.m" \
+    -o "$out/pingpong"
   python3 -I "$here/pair.py" "$out/pingpong" cpu "$rounds"
+  python3 -I "$here/pair.py" "$out/pingpong" host-processes "$rounds"
   "$out/pingpong" cpu-local "$rounds"
   "$out/tcp-floor" "$rounds"
   "$out/condvar-floor" "$rounds"

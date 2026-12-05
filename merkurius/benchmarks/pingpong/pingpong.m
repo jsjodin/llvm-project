@@ -17,6 +17,11 @@
 %                                    region on the GPU
 %   pingpong gpu-local ROUNDS        node 1's target region, against its
 %                                    echo thread
+%   pingpong partner-processes PLACE node 2: a process at PLACE, host or
+%                                    gpu, answers until it is told done
+%   pingpong processes PLACE PORT ROUNDS
+%                                    node 1: a process at PLACE, against
+%                                    node 2's process
 
 :- module pingpong.
 :- interface.
@@ -52,10 +57,23 @@ main(!IO) :-
         string.to_int(RoundsString, Rounds)
     then
         with_process(Where, Rounds, !IO)
+    else if
+        Arguments = ["partner-processes", Where],
+        place_of(Where, Place)
+    then
+        partner_processes(Place, !IO)
+    else if
+        Arguments = ["processes", Where, Port, RoundsString],
+        place_of(Where, Place),
+        string.to_int(RoundsString, Rounds)
+    then
+        processes(Where, Place, Port, Rounds, !IO)
     else
         io.write_string("usage: partner | cpu PORT ROUNDS | gpu PORT ROUNDS" ++
             " | cpu-local ROUNDS | gpu-local ROUNDS" ++
-            " | cpu-process ROUNDS | gpu-process ROUNDS\n", !IO),
+            " | cpu-process ROUNDS | gpu-process ROUNDS" ++
+            " | partner-processes host|gpu" ++
+            " | processes host|gpu PORT ROUNDS\n", !IO),
         io.set_exit_status(2, !IO)
     ).
 
@@ -236,6 +254,129 @@ exchange(Partner, Mine, N, Rounds, !InOrder, !IO) :-
         ;
             Got = timeout
         )
+    ).
+
+%---------------------------------------------------------------------------%
+% A process on each node: node 2's echo and node 1's pinger, each at the
+% host or on its node's GPU. Only a mailbox's owner receives from it, and
+% a process cannot be spawned on another node yet, so each ping carries
+% the pinger's mailbox, as Erlang's {self(), N} does; the answers are
+% ints. A ping is a flat record, which a GPU process sends as a copy, and
+% an answer one word.
+
+:- type ping
+    --->    ping(int, mailbox(int))
+    ;       done.
+
+:- pred place_of(string::in, place::out) is semidet.
+place_of("host", host).
+place_of("gpu", gpu(0)).
+
+    % Answers each ping(N, Back) with N + 1 until done, or 20 seconds
+    % without a message, then tells Ended.
+:- process echo_kind(mailbox(int)) receives ping on gpu.
+
+echo_kind(Ended, Self, !IO) :-
+    receive(Self, any, after(20000), Got, !IO),
+    ( if Got = message(ping(N, Back)) then
+        send(Back, N + 1, !IO),
+        echo_kind(Ended, Self, !IO)
+    else
+        send(Ended, 0, !IO)
+    ).
+
+:- type pinger_report
+    --->    warmed
+    ;       finished(int).
+
+    % warm_up rounds, then tells Report, then Rounds rounds, then tells
+    % Report how many came back in order, and ends the echo.
+:- process pinger_kind(mailbox(ping), int, mailbox(pinger_report))
+    receives int on gpu.
+
+pinger_kind(Echo, Rounds, Report, Self, !IO) :-
+    ping_rounds(Echo, Self, 0, warm_up, 0, _, !IO),
+    send(Report, warmed, !IO),
+    ping_rounds(Echo, Self, 2 * warm_up, Rounds, 0, InOrder, !IO),
+    send(Report, finished(InOrder), !IO),
+    send(Echo, done, !IO).
+
+    % As exchange, with the pinger's mailbox in each ping.
+:- pred ping_rounds(mailbox(ping)::in, mailbox(int)::in, int::in, int::in,
+    int::in, int::out, io::di, io::uo) is det.
+ping_rounds(Echo, Self, N, Rounds, !InOrder, !IO) :-
+    ( if Rounds =< 0 then
+        true
+    else
+        send(Echo, ping(N, Self), !IO),
+        receive(Self, any, after(10000), Got, !IO),
+        (
+            Got = message(M),
+            ( if M = N + 1 then
+                !:InOrder = !.InOrder + 1
+            else
+                true
+            ),
+            ping_rounds(Echo, Self, M + 1, Rounds - 1, !InOrder, !IO)
+        ;
+            Got = timeout
+        )
+    ).
+
+    % Node 2: registers the echo, listens, and waits for it to end.
+:- pred partner_processes(place::in, io::di, io::uo) is det.
+partner_processes(Place, !IO) :-
+    new_mailbox(Ended, !IO),
+    spawn(Place, echo_kind(Ended), Echo, !IO),
+    register("echo", Echo, _, !IO),
+    listen("127.0.0.1:0", Listening, !IO),
+    (
+        Listening = ok(Port),
+        io.write_string("listening " ++ int_to_string(Port) ++ "\n", !IO),
+        io.flush_output(!IO),
+        receive(Ended, any, infinity, _, !IO)
+    ;
+        Listening = error(Error),
+        io.write_string("listen: " ++ Error ++ "\n", !IO),
+        io.set_exit_status(1, !IO)
+    ).
+
+    % Node 1: the pinger's rounds are timed on the host, from its report
+    % after the warm-up to its last, each a one-way trip to the host, so
+    % that the time holds Rounds rounds and one such trip.
+:- pred processes(string::in, place::in, string::in, int::in,
+    io::di, io::uo) is det.
+processes(Where, Place, Port, Rounds, !IO) :-
+    connect("127.0.0.1:" ++ Port, Connected, !IO),
+    (
+        Connected = ok(Node),
+        lookup(Node, "echo", after(10000), Found, !IO),
+        (
+            Found = ok(Echo),
+            new_mailbox(Reports, !IO),
+            spawn(Place, pinger_kind(Echo, Rounds, Reports), _, !IO),
+            receive(Reports, any, after(60000), Warmed, !IO),
+            now(T0, !IO),
+            receive(Reports, any, after(600000), Finished, !IO),
+            now(T1, !IO),
+            ( if
+                Warmed = message(warmed),
+                Finished = message(finished(InOrder))
+            then
+                report(Where ++ "-processes", Rounds, InOrder, T1 - T0, !IO)
+            else
+                io.write_string("the pinger did not report\n", !IO),
+                io.set_exit_status(1, !IO)
+            )
+        ;
+            Found = error(Error),
+            io.write_string("lookup: " ++ Error ++ "\n", !IO),
+            io.set_exit_status(1, !IO)
+        )
+    ;
+        Connected = error(Error),
+        io.write_string("connect: " ++ Error ++ "\n", !IO),
+        io.set_exit_status(1, !IO)
     ).
 
 %---------------------------------------------------------------------------%
