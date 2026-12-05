@@ -34,6 +34,11 @@ struct DataRegion {
   } arrays[];
 };
 
+// Releases the mappings of the regions a process is still in when it ends
+// without unwinding, stopped or failed (process.cpp, Finish).
+struct Process;
+void LeaveAllDataRegions(Process *process);
+
 } // namespace merkurius::runtime
 
 #endif // MERKURIUS_RUNTIME_DATA_REGION_H

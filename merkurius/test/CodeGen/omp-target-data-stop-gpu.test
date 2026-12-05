@@ -1,0 +1,12 @@
+The program of omp-target-data-stop.m on the machine's GPU: each of its three
+workers' regions ends, though none reaches its end, so each mapping made is
+released. Before the release, the region of the stopped worker never exited.
+REQUIRES: amdgpu-gpu
+
+RUN: merkc -O2 -fprocess-declarations -fopenmp -fdo-loops --offload-arch=%offload-arch %libomp-flags %S/omp-target-data-stop.m -o %t
+RUN: %libomp-env OMP_TARGET_OFFLOAD=MANDATORY LIBOMPTARGET_INFO=1 %t 2> %t.info \
+RUN:   | FileCheck %S/omp-target-data-stop.m --check-prefix=OUTPUT --match-full-lines
+RUN: grep -c "Entering OpenMP data region" %t.info | FileCheck %s --check-prefix=ENTERED
+RUN: grep -c "Exiting OpenMP data region" %t.info | FileCheck %s --check-prefix=EXITED
+ENTERED: 3
+EXITED: 3
