@@ -141,6 +141,12 @@ private:
   // By body, where it uses each argument's elements on the host, if it does.
   llvm::DenseMap<const ProcedureBody *, std::vector<std::optional<Use>>>
       summaries_;
+  // By body, for each output argument, the input arguments it may be a
+  // version of: the same array, returned through an `in` argument as well
+  // as a clobbered one.
+  llvm::DenseMap<const ProcedureBody *,
+      std::vector<llvm::SmallVector<unsigned, 1>>>
+      aliases_;
   bool changed_{false};
 
   // The walk of one body.
@@ -239,9 +245,9 @@ void HostAccessChecker::WalkCall(const Body &goal, const Procedure *callee,
           foreign->attributes, parser::ForeignProcAttribute::NoHostAccess)};
   const ProcedureBody *called{
       callee && !foreign ? determinism_.BodyOf(*callee) : nullptr};
-  // Whether a version was given as an argument that the call clobbers, a
-  // di one, whose versions are then the call's array outputs.
-  std::optional<BodyVar> clobbered;
+  // The inputs that are versions of something, which the call's outputs
+  // may be versions of in turn.
+  llvm::SmallVector<BodyVar, 2> given;
   for (auto [i, var] : llvm::enumerate(arguments)) {
     const ArgMode *mode{callee && i < callee->modes.size() ? &callee->modes[i]
                                                            : nullptr};
@@ -249,13 +255,13 @@ void HostAccessChecker::WalkCall(const Body &goal, const Procedure *callee,
     if (initial && insts_.IsFree(initial)) {
       continue; // an output
     }
+    if (versions_.contains(var)) {
+      given.push_back(var);
+    }
     const Inst *final{mode ? insts_.Plain(mode->final) : nullptr};
     bool writes{final &&
         (final->uniqueness == Uniqueness::Clobbered ||
             final->uniqueness == Uniqueness::MostlyClobbered)};
-    if (writes && versions_.contains(var)) {
-      clobbered = var;
-    }
     if (!callee) {
       Used(var, goal, Here("a call", goal, writes));
       continue;
@@ -278,16 +284,32 @@ void HostAccessChecker::WalkCall(const Body &goal, const Procedure *callee,
                      : Name(*callee->symbol),
             goal, writes));
   }
+  // The outputs: versions of the inputs that a procedure of the module may
+  // return, by its summary, and of every input that is a version for a
+  // callee whose code is not seen, as a foreign_proc's.
+  auto alias{called ? aliases_.find(called) : aliases_.end()};
   for (auto [i, var] : llvm::enumerate(arguments)) {
     const ArgMode *mode{callee && i < callee->modes.size() ? &callee->modes[i]
                                                            : nullptr};
-    bool output{mode && insts_.IsFree(insts_.Plain(mode->initial))};
-    if (output || !mode) {
-      if (clobbered && IsArray(body_->vars[var].type)) {
-        CopyVersions(*clobbered, var);
-      }
-      bound_.insert(var);
+    bool output{mode ? insts_.IsFree(insts_.Plain(mode->initial))
+                     : !bound_.contains(var)};
+    if (!output) {
+      continue;
     }
+    if (alias != aliases_.end()) {
+      if (i < alias->second.size()) {
+        for (unsigned input : alias->second[i]) {
+          if (input < arguments.size()) {
+            CopyVersions(arguments[input], var);
+          }
+        }
+      }
+    } else if (IsArray(body_->vars[var].type)) {
+      for (BodyVar input : given) {
+        CopyVersions(input, var);
+      }
+    }
+    bound_.insert(var);
   }
 }
 
@@ -380,12 +402,30 @@ void HostAccessChecker::Walk(const Body &goal) {
   case BodyKind::Call:
     WalkCall(goal, goal.modes ? goal.modes->callee : nullptr, goal.arguments);
     break;
-  case BodyKind::HOCall:
+  case BodyKind::HOCall: {
+    // The callee is not known: its array outputs may be versions of any
+    // input that is one.
+    llvm::SmallVector<BodyVar, 2> given;
     for (BodyVar var : goal.arguments) {
-      Used(var, goal, Here("a closure call", goal, false));
+      if (bound_.contains(var)) {
+        Used(var, goal, Here("a closure call", goal, false));
+        if (versions_.contains(var)) {
+          given.push_back(var);
+        }
+      }
+    }
+    for (BodyVar var : goal.arguments) {
+      if (!bound_.contains(var) && IsArray(body_->vars[var].type)) {
+        for (BodyVar input : given) {
+          CopyVersions(input, var);
+        }
+      }
+    }
+    for (BodyVar var : goal.arguments) {
       bound_.insert(var);
     }
     break;
+  }
   case BodyKind::Switch:
     for (const SwitchCase &arm : goal.cases) {
       Walk(*arm.goal);
@@ -438,15 +478,37 @@ void HostAccessChecker::WalkBody(const ProcedureBody &body, bool report) {
     bound_.insert(var);
   }
   Walk(*body.body);
+  if (report) {
+    return;
+  }
+  // The inputs each output may be a version of.
+  auto alias{aliases_.find(&body)};
+  if (alias == aliases_.end()) {
+    return;
+  }
+  for (auto [i, var] : llvm::enumerate(body.head)) {
+    auto it{versions_.find(var)};
+    if (i >= alias->second.size() || it == versions_.end()) {
+      continue;
+    }
+    for (Origin origin : it->second) {
+      if (!origin.region && origin.index != i &&
+          !llvm::is_contained(alias->second[i], origin.index)) {
+        alias->second[i].push_back(origin.index);
+        changed_ = true;
+      }
+    }
+  }
 }
 
 void HostAccessChecker::Check() {
   for (const ProcedureBody &body : determinism_.bodies()) {
     if (body.body && !body.method) {
       summaries_[&body].resize(body.head.size());
+      aliases_[&body].resize(body.head.size());
     }
   }
-  // The summaries only grow, from none, so this ends.
+  // The summaries and aliases only grow, from none, so this ends.
   do {
     changed_ = false;
     for (const ProcedureBody &body : determinism_.bodies()) {

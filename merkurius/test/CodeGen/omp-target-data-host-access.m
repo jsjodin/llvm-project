@@ -7,7 +7,9 @@
 % the module's whose host part uses the array, an escape into a term or a
 % closure, a closure call, a unification that tests the array, and the same
 % of a version of the array: a state variable's, an assignment's, a call's
-% that clobbered it, a target region's that was given it.
+% output that may be the array, by the callee's summary, or any array output
+% of a callee whose code is not seen, and a target region's that was given
+% it.
 % omp-target-data-host-write.m runs the corrected programs.
 %
 % RUN: not merkc -fc1 -fopenmp -fdo-loops -emit-merk -triple x86_64-unknown-linux-gnu %s 2>&1 | FileCheck %s --implicit-check-not=error:
@@ -208,6 +210,85 @@ fine(N, S, !A) :-
         add_one(N, !A)
     ),
     array.set(0, 100, !A).
+
+% An array returned through an `in` argument is a version of it, though it
+% is shared: the summary of a procedure says which inputs each output may
+% be a version of.
+:- pred id(array(int)::in, array(int)::out) is det.
+id(A, B) :- B = A.
+
+% CHECK: :[[@LINE+7]]:9: error: A is mapped to the device by a target data region, but array.lookup reads its elements on the host; use it in a target region, or end the data region before this goal
+:- pred alias_in(int::in, int::out, array(int)::array_di, array(int)::out) is det.
+alias_in(N, X, !A) :-
+    %$omp target data map(tofrom: A)
+    (
+        add_one(N, !A),
+        id(!.A, B),
+        array.lookup(B, 0, X)
+    ).
+
+% A call that clobbers two arrays: each output is a version of its own
+% input only, and the mapped one stays mapped.
+:- pred two(array(int)::array_di, array(int)::array_uo,
+    array(int)::array_di, array(int)::array_uo) is det.
+two(!A, !B).
+
+% CHECK: :[[@LINE+8]]:9: error: A is mapped to the device by a target data region, but array.lookup reads its elements on the host; use it in a target region, or end the data region before this goal
+:- pred two_clobbered(int::in, int::out, array(int)::array_di, array(int)::array_uo,
+    array(int)::array_di, array(int)::array_uo) is det.
+two_clobbered(N, X, !A, !B) :-
+    %$omp target data map(tofrom: A)
+    (
+        add_one(N, !A),
+        two(!A, !B),
+        array.lookup(!.A, 0, X)
+    ).
+
+% A foreign_proc's C is not seen, so an array it returns may be any array
+% it was given, though it promises not to use their elements.
+:- pred pass_promised(array(int)::in, array(int)::out) is det.
+:- pragma foreign_proc("C", pass_promised(A::in, B::out),
+    [will_not_call_merkurius, promise_pure, thread_safe, no_host_access],
+"
+    B = A;
+").
+
+% CHECK: :[[@LINE+7]]:9: error: A is mapped to the device by a target data region, but array.lookup reads its elements on the host; use it in a target region, or end the data region before this goal
+:- pred foreign_alias(int::in, int::out, array(int)::array_di, array(int)::out) is det.
+foreign_alias(N, X, !A) :-
+    %$omp target data map(tofrom: A)
+    (
+        add_one(N, !A),
+        pass_promised(!.A, B),
+        array.lookup(B, 0, X)
+    ).
+
+% A loop's body is host code, a parallel one's too.
+% CHECK: :[[@LINE+8]]:11: error: A is mapped to the device by a target data region, but host_loop__loop_[[@LINE+8]]_11 reads its elements on the host; use it in a target region, or end the data region before this goal
+% CHECK: array.elem reads them here
+:- pred host_loop(int::in, int::out, array(int)::array_di, array(int)::array_uo) is det.
+host_loop(N, S, !A) :-
+    %$omp target data map(tofrom: A)
+    (
+        add_one(N, !A),
+        %$omp parallel do reduction((+) : S)
+        ( for(I, 0, N - 1), fromto(0, S0, S1, S) do
+            S1 = S0 + !.A ^ elem(I)
+        )
+    ).
+
+% Not a version: an array the procedure makes, of the size of its input.
+:- pred fresh(array(int)::in, array(int)::out) is det.
+fresh(A, B) :- B = array.init(array.size(A), 0).
+
+:- pred fresh_use(int::in, int::out, array(int)::array_di, array(int)::out) is det.
+fresh_use(N, X, !A) :-
+    %$omp target data map(tofrom: A)
+    (
+        add_one(N, !A),
+        fresh(!.A, B),
+        array.lookup(B, 0, X)
+    ).
 
 main(!IO) :-
     io.write_string("not run\n", !IO).
