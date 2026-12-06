@@ -3885,11 +3885,18 @@ void DiscardCopy(PoolBlock *copy) {
 // is of another image, as another GPU loads its own.
 constexpr uint64_t kPoolChunkBytes{4096 - sizeof(PoolBlock)};
 
+// A term's copy for a receiver on another node of the machine holds the
+// addresses of its cells as that node maps this GPU's send pool, `delta`
+// away (Route; copy.h, Seen), so that the receiver reads it as it reads a
+// copy from its own node, and the sender, which only frees the copy's
+// blocks, never reads it.
 struct PoolMemory {
   static constexpr bool kOtherImage{true};
   PoolBlock *first{nullptr};
   char *next{nullptr};
   char *limit{nullptr};
+  uint64_t delta{0};
+  uint64_t Seen(uint64_t address) const { return address + delta; }
   void *Allocate(uint64_t bytes) {
     bytes = (bytes + 7) & ~uint64_t{7};
     if (static_cast<uint64_t>(limit - next) < bytes) {
@@ -3917,10 +3924,13 @@ struct PoolMemory {
 // A message as a peer queue's slot holds it: the message, and the block of
 // the send pool that holds its copy, or null; or for a small array,
 // kPeerInline and the array, whose words go in the slot (PutPeer).
+// `translated` says that `message` is already the receiver's address of the
+// copy, as a term's is (PoolMemory).
 struct PeerCopy {
   uint64_t message;
   PoolBlock *copy;
   const uint64_t *words{nullptr};
+  bool translated{false};
 };
 
 // From how many bytes an array goes into the send pool, and out of it, by
@@ -4002,12 +4012,15 @@ PeerCopy ArrayToPool(const uint64_t *array) {
   return {reinterpret_cast<uint64_t>(copy), block};
 }
 
-PeerCopy TermToPool(uint64_t message, const void *typeInfo) {
+// A term's copy, with its addresses as the receiver sees them, `delta` from
+// the sender's (PoolMemory).
+PeerCopy TermToPool(uint64_t message, const void *typeInfo, uint64_t delta) {
   PoolMemory memory;
+  memory.delta = delta;
   uint64_t copy{merkurius::runtime::CopyTyped(message,
       merkurius::runtime::Resolve(reinterpret_cast<uint64_t>(typeInfo), nullptr),
       memory)};
-  return {copy, memory.first};
+  return {copy, memory.first, nullptr, true};
 }
 
 // Counts a sender into the peer queue if the process it wants runs there:
@@ -4131,7 +4144,9 @@ bool PutPeer(PeerQueue *queue, const PeerCopy &peerCopy, const Route *route) {
   }
   uint64_t returnTo{0};
   if (copy) {
-    message += route->delta;
+    if (!peerCopy.translated) {
+      message += route->delta;
+    }
     returnTo = route->returnTo
         ? route->returnTo
         : reinterpret_cast<uint64_t>(
@@ -4159,7 +4174,7 @@ bool PutPeer(PeerQueue *queue, const PeerCopy &peerCopy, const Route *route) {
 template <typename MakePeer>
 void PeerSend(Route *route, MakePeer makePeer) {
   PeerQueue *queue{route->peer};
-  PeerCopy copy{makePeer()};
+  PeerCopy copy{makePeer(route->delta)};
   uint64_t hop{route->hop};
   if (copy.copy && !hop) {
     CountPeer(&PlaceTable::peerCopies, 1);
@@ -4535,8 +4550,9 @@ enum class Sent { kHost, kLocal, kPeer };
 // kernel's, or its peer queue if it runs on another GPU that the host gave
 // a route to, or else says to send through the host. `make` copies the
 // message for the queue, and `makePeer` into the send pool for the peer
-// queue, before the sender counts itself in, so that a process that ends
-// does not wait for a copy.
+// queue, given the route's `delta` for a term's addresses (PoolMemory),
+// before the sender counts itself in, so that a process that ends does not
+// wait for a copy.
 template <typename Make, typename MakePeer>
 Sent DirectSend(
     const uint64_t *handle, uint64_t kind, Make make, MakePeer makePeer) {
@@ -4575,7 +4591,8 @@ Sent DirectSend(
 
 bool DirectSendWord(const uint64_t *handle, uint64_t message) {
   return DirectSend(handle, kRingOfWords, [&]() { return message; },
-             [&]() { return PeerCopy{message, nullptr}; }) != Sent::kHost;
+             [&](uint64_t) { return PeerCopy{message, nullptr}; }) !=
+      Sent::kHost;
 }
 
 // Takes the oldest message of the process's own mailbox from its queue or
@@ -4830,7 +4847,7 @@ void SendArray(const uint64_t *handle, uint64_t key, const uint64_t *array) {
       [&]() {
         return kMoves ? MovedArrayForQueue(array) : ArrayForQueue(array);
       },
-      [&]() { return ArrayToPool(array); })};
+      [&](uint64_t) { return ArrayToPool(array); })};
   if (sent == Sent::kLocal) {
     return;
   }
@@ -4913,15 +4930,15 @@ void SendTerm(const uint64_t *handle, uint64_t key, uint64_t message,
       kMoves ? TermForQueue<MovingMemory> : TermForQueue<DetachedMemory>};
   Sent sent{DirectSend(
       handle, kRingOfTerms, [&]() { return forQueue(message, typeInfo); },
-      [&]() {
+      [&](uint64_t delta) {
         if (!kMoves) {
-          return TermToPool(message, typeInfo);
+          return TermToPool(message, typeInfo, delta);
         }
         // The moved arrays are copied from the group that they now are
         // in, which goes once they are, as through the host.
         auto *envelope{reinterpret_cast<uint64_t *>(
             TermForQueue<MovingMemory>(message, typeInfo))};
-        PeerCopy copy{TermToPool(*envelope, typeInfo)};
+        PeerCopy copy{TermToPool(*envelope, typeInfo, delta)};
         FreeDetached(BlockOf(envelope)->leader);
         return copy;
       })};

@@ -5078,6 +5078,27 @@ through the hosts. `gpu host` cannot go directly, as its partner is a host
 process; its 1 to 3 µs more with the peer path is the look at the peer
 queue in every poll of the receive, which the in-node peer path pays too.
 
+With terms direct too (docs/INPROGRESS.md, Direct sends between the nodes
+of one machine, step 4): the sender writes a term's copy with its cells'
+addresses as the receiving node maps its pool, so the pings go directly as
+well, and a round is two direct messages. The same runs, 2026-12-05, on
+5dd694ec72cf with the change uncommitted, same machine and masks.
+Microseconds a round:
+
+| Run | Through the hosts | With the direct path |
+| --- | --- | --- |
+| `processes gpu gpu` | 90.9, 89.5, 87.7 | 28.4, 28.1, 28.3 |
+| `processes gpu host` | 50.2, 52.5, 53.7 | 52.5, 55.2, 55.8 |
+| `processes host host` | 19.0, 19.0, 18.9 | 18.1, 18.6, 19.6 |
+
+A round between GPU processes of two nodes is 3.1 times faster than
+through the hosts, and 37 µs faster than with only the answers direct: a
+message through the hosts costs about 30 µs more than a direct one here, a
+GPU-to-host RPC, two host threads and TCP on loopback, against about 14 µs
+a direct message, the remote stores and the receiver's polling at
+`s_sleep`. A round between two host processes over TCP is still faster,
+19 µs. `gpu host` and `host host` do not change.
+
 ### Receive goals on the host
 
 2026-11-27, on a263b380e95c with the host's receive goals compiled as a loop

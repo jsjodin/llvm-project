@@ -11871,7 +11871,7 @@ cookies and faults between hand-started programs, which is their subject.
 
 ## Direct sends between the nodes of one machine
 
-Proposed 2026-12-05; steps 1 to 3 built. On the path to GPU-to-GPU
+Proposed 2026-12-05; steps 1 to 3 built, step 4 on the gfx1030. On the path to GPU-to-GPU
 messaging between hosts, the goal decided 2026-11-07, as its first half:
 two nodes on one machine, so that the mapping, the route request and the
 failure rules can be built and
@@ -12123,9 +12123,9 @@ units, share memory through `hipIpcGetMemHandle`, which is ROCr's
      `released`, with `runtime/node-routes.h` between the connections and
      the GPU processes. `PlaceRoute` asks the other node for a handle that
      is not this node's, from a kernel with the peer path, for a send of
-     words or arrays; terms go through the hosts, as their copies hold the
-     sender's addresses (point 3), so the device now tells the host a
-     send's kind (`rpcRoute`'s word 7). The sending host waits up to 5
+     words or arrays; terms went through the hosts until step 4, as their
+     copies hold the sender's addresses (point 3), so the device tells
+     the host a send's kind (`rpcRoute`'s word 7). The sending host waits up to 5
      seconds on the RPC server; no answer is the host route. The answer is
      kept in a list keyed by sending GPU and mailbox (`NodeRoute`,
      `FindNodeRoute`, `unittests/Runtime/NodeRoutesTest.cpp`, which a
@@ -12239,6 +12239,24 @@ units, share memory through `hipIpcGetMemHandle`, which is ROCr's
 4. Measure on the gfx1030 (one GPU, two nodes) and r11 (two GCDs, two
    nodes, if experiment 3 allows), against step 0's baseline and the
    in-node peer path.
+   *gfx1030 done 2026-12-05; r11 and the in-node comparison wait (it needs
+   two GPUs):*
+   - A round that is direct both ways needed terms direct. A GPU process
+     can neither spawn nor make a mailbox, so the pinger's mailbox reaches
+     the echo in a message: a term. **Rejected: a pingpong variant with
+     ints both ways,** which no program could write.
+   - Terms now go direct (point 3's check): the sender's copy holds its
+     cells' addresses as the receiver maps its pool. `copy.h`'s `Memory`
+     may have `Seen(address)`, which the copy applies to each address it
+     stores, never to where it writes; the device's `PoolMemory` adds the
+     route's delta, and `PutPeer` does not add it again to a term's
+     message. The receiver copies the term out through those addresses as
+     before, while it holds the hop. A pool copy is for another image, so
+     it holds no type_info or closure, only cells, strings and arrays.
+     `process-gpu-two-nodes.m` sends a term of three cells directly.
+   - `pingpong processes gpu gpu`: 28 µs a round, against 88 to 91
+     through the hosts and step 2's 65 (design document, Measurements,
+     "Message latency").
 
 ## Nvidia GPUs: the NVPTX port
 

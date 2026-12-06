@@ -1898,9 +1898,8 @@ bool PeerPair(int a, int b) {
 //   another GPU of this node whose memory and the sender's GPU's each reach
 //   the other's, and both GPUs have their peer memory, 0 and the process's
 //   peer queue in `peerQueue`, with its incarnation (place.h, PeerQueue);
-// - or else, with the peer path, for a send of words or arrays to a process
-//   of another node of the machine, the route that node answers, with
-//   `remote` (RouteToNode);
+// - or else, with the peer path, for a send to a process of another node of
+//   the machine, the route that node answers, with `remote` (RouteToNode);
 // - or 0, for a send through the host.
 // A process's mailbox is made at its spawn, so a sender that asks after it
 // has the handle finds it, and keeps one route for its life. `sendKind` is
@@ -1937,12 +1936,12 @@ std::uint64_t PlaceRoute(const std::uint64_t *handle, int device,
     break;
   }
   pthread_mutex_unlock(&routesLock);
-  // A term's copy holds addresses of the sender's, so terms go through the
-  // hosts (docs/INPROGRESS.md, Direct sends between the nodes of one
-  // machine, point 3).
+  // A term's copy holds the addresses of its cells as the receiver maps the
+  // sender's pool (device/device.cpp, PoolMemory), so terms go direct as
+  // words and arrays do (docs/INPROGRESS.md, Direct sends between the nodes
+  // of one machine, step 4).
   bool toNode{false};
-  if (!here && sendKind != 0 && sendKind - 1 != kRingOfTerms &&
-      !IsThisNode(handle[0], handle[1])) {
+  if (!here && sendKind != 0 && !IsThisNode(handle[0], handle[1])) {
     toNode = RouteToNode(handle, device,
         reinterpret_cast<const PlaceTable *>(table), peerQueue, incarnation,
         remote);

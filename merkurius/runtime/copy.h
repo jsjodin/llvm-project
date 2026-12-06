@@ -23,7 +23,12 @@
 // (docs/INPROGRESS.md, GPU processes without omp target, step 4e). A
 // `Memory` may also have `Word *Move(const Word *array)`, which gives the
 // copy an array itself, as a send that moves its message does, or null for
-// a copy (device/device.cpp, MovingMemory). It uses no library, so that it
+// a copy (device/device.cpp, MovingMemory). A `Memory` may also have
+// `Word Seen(Word address)`, which gives the address that the copy holds of
+// a cell it allocated: a copy that another process reads, which maps this
+// memory elsewhere, holds its cells' addresses as that process sees them
+// (device/device.cpp, PoolMemory). Only the addresses it stores change; the
+// copy writes its cells where they are. It uses no library, so that it
 // builds for the GPU.
 //
 // An open term (design document, Runtime system, "Support for open terms")
@@ -135,6 +140,18 @@ template <typename Memory> Word *MovedArray(Memory &, const Word *, long) {
   return nullptr;
 }
 
+// The address that the copy holds of a cell it allocated (Seen): the cell's
+// own, unless `memory` says another.
+template <typename Memory>
+auto SeenAddress(Memory &memory, const void *cell, int)
+    -> decltype(memory.Seen(Word{})) {
+  return memory.Seen(reinterpret_cast<Word>(cell));
+}
+template <typename Memory>
+Word SeenAddress(Memory &, const void *cell, long) {
+  return reinterpret_cast<Word>(cell);
+}
+
 // Whether a value of the type is its word in a copy.
 inline bool CopiedAsItIs(const TypeCtor *ctor) {
   switch (ctor->kind) {
@@ -180,7 +197,7 @@ template <typename Memory> Word CopyTypeInfo(Word info, Memory &memory) {
   for (Word i{0}; i < arity; ++i) {
     copy[before + i] = CopyTypeInfo(cell[before + i], memory);
   }
-  return reinterpret_cast<Word>(copy) + 1;
+  return SeenAddress(memory, copy, 0) + 1;
 }
 
 // A typeclass_info, by its method table's shape. The table is static.
@@ -197,7 +214,7 @@ Word CopyDictionary(Word dictionary, Memory &memory) {
     copy[i] = isTypeInfo ? CopyTypeInfo(cell[i], memory)
                          : CopyDictionary(cell[i], memory);
   }
-  return reinterpret_cast<Word>(copy);
+  return SeenAddress(memory, copy, 0);
 }
 
 template <typename Memory>
@@ -264,7 +281,7 @@ Word CopyTerm(Word value, const Type &type, Memory &memory) {
         type.environment.arguments, type.environment.parent, hiddenFrom};
     const Environment *environment{
         hidden != 0 ? &existential : &type.environment};
-    *slot = reinterpret_cast<Word>(cell) + tag;
+    *slot = SeenAddress(memory, cell, 0) + tag;
     Word *copied{cell + before};
     if (arity == 0) {
       return result;
@@ -308,7 +325,7 @@ template <typename Memory> Word CopyClosure(Word value, Memory &memory) {
       copy[2 + i] = CopyValue(captured[i], capture, &environment, memory);
     }
   }
-  return reinterpret_cast<Word>(copy);
+  return SeenAddress(memory, copy, 0);
 }
 
 #if !defined(__AMDGPU__) && !defined(__NVPTX__)
@@ -491,7 +508,7 @@ Word CopyTyped(Word value, const Type &type, Memory &memory) {
     Word bytes{__builtin_strlen(text) + 1};
     char *copy{static_cast<char *>(memory.Allocate(bytes))};
     __builtin_memcpy(copy, text, bytes);
-    return reinterpret_cast<Word>(copy);
+    return SeenAddress(memory, copy, 0);
   }
   case Array: {
     const Word *array{reinterpret_cast<const Word *>(value)};
@@ -509,12 +526,12 @@ Word CopyTyped(Word value, const Type &type, Memory &memory) {
     if (!IsWordArray(array) ||
         (size != 0 && CopiedAsItIs(Resolve(element, &type.environment).ctor))) {
       CopyWords(copy + 1, array + 1, words - 1);
-      return reinterpret_cast<Word>(copy);
+      return SeenAddress(memory, copy, 0);
     }
     for (Word i{0}; i < size; ++i) {
       copy[1 + i] = CopyValue(array[1 + i], element, &type.environment, memory);
     }
-    return reinterpret_cast<Word>(copy);
+    return SeenAddress(memory, copy, 0);
   }
   case NoTag:
   case Tuple:
