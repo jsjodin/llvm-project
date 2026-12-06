@@ -1,0 +1,6 @@
+float-bits-processes.m's bitser spawned on the machine's GPU, where bits and
+from_bits are bit casts.
+REQUIRES: amdgpu-gpu
+
+RUN: merkc -O2 -fprocess-declarations --offload-arch=%offload-arch %libomp-flags %S/float-bits-processes.m -o %t2
+RUN: %gpu-env timeout -k 1 60 %t2 gpu | FileCheck %S/float-bits-processes.m --check-prefix=OUTPUT --match-full-lines --strict-whitespace

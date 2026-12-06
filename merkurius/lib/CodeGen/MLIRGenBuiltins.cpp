@@ -487,6 +487,31 @@ std::optional<mlir::Value> MerkGenerator::FloatConversion(llvm::StringRef name,
   return arith::ExtFOp::create(builder_, loc, to, x).getResult();
 }
 
+// bits and from_bits of each float module, a Merkurius extension: a float's
+// IEEE bits as the unsigned integer of its width, and back, unchanged, so
+// -0.0 is not 0.0 and each NaN keeps its payload.
+std::optional<mlir::Value> MerkGenerator::FloatBits(llvm::StringRef name,
+    llvm::ArrayRef<mlir::Value> in, BodyVar output, const ProcedureBody &body,
+    mlir::Location loc) {
+  if (in.size() != 1 || (name != "bits" && name != "from_bits")) {
+    return std::nullopt;
+  }
+  std::optional<Represented> represented{Represent(body.vars[output].type)};
+  if (!represented) {
+    return std::nullopt;
+  }
+  mlir::Type from{in[0].getType()}, to{represented->type};
+  bool forward{name == "bits" && mlir::isa<mlir::FloatType>(from) &&
+      mlir::isa<mlir::IntegerType>(to)};
+  bool backward{name == "from_bits" && mlir::isa<mlir::IntegerType>(from) &&
+      mlir::isa<mlir::FloatType>(to)};
+  if ((!forward && !backward) ||
+      from.getIntOrFloatBitWidth() != to.getIntOrFloatBitWidth()) {
+    return std::nullopt;
+  }
+  return mlir::arith::BitcastOp::create(builder_, loc, to, in[0]).getResult();
+}
+
 bool MerkGenerator::LibraryCallNotYet(
     const Body &goal, const semantics::Symbol &symbol) {
   NotYet(Where(goal.tokens),
@@ -1180,6 +1205,9 @@ bool MerkGenerator::Builtin(const Body &goal, const Procedure &callee,
         mlir::isa<mlir::IntegerType>(in[0].getType())) {
       result =
           arith::SIToFPOp::create(builder_, loc, builder_.getF64Type(), in[0]);
+    } else if (std::optional<mlir::Value> reinterpreted{
+                   FloatBits(name, in, output, body, loc)}) {
+      result = *reinterpreted;
     } else if (std::optional<mlir::Value> converted{
                    FloatConversion(name, in, output, body, loc)}) {
       result = *converted;

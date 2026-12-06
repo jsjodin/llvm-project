@@ -333,6 +333,10 @@ private:
   std::optional<mlir::Value> FloatConversion(llvm::StringRef name,
       llvm::ArrayRef<mlir::Value> in, BodyVar output, const ProcedureBody &body,
       mlir::Location loc);
+  // A float module's bits or from_bits, a reinterpretation.
+  std::optional<mlir::Value> FloatBits(llvm::StringRef name,
+      llvm::ArrayRef<mlir::Value> in, BodyVar output, const ProcedureBody &body,
+      mlir::Location loc);
   // A sized integer module's from_int, which fails, or det_from_int, which
   // throws, for an int outside the type's range.
   bool FromInt(const Body &, const semantics::Symbol &,

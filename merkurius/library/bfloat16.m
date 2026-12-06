@@ -69,6 +69,17 @@
 :- func min_exponent = int.
 :- func max_exponent = int.
 
+    % bits(X) = Bits and from_bits(Bits) = X:
+    %
+    % A Merkurius extension. The float's IEEE bits, as an unsigned integer
+    % of its width, and the float of those bits: neither changes them, so
+    % bits(-0.0) is not bits(0.0), and a NaN keeps its payload. A program
+    % that wants -0.0 as 0.0 adds 0.0 first. Both are built into code
+    % generation, as bit casts.
+    %
+:- func bits(bfloat16) = uint16.
+:- func from_bits(uint16) = bfloat16.
+
 :- implementation.
 
 :- pragma foreign_decl("C", local, "

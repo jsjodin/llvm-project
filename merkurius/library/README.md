@@ -106,7 +106,10 @@ an extension, with C's single-precision functions; `math_float32` has
 `math`'s names, which overload `math`'s by the argument's type.
 `float16.m`, `bfloat16.m`, `math_float16.m` and `math_bfloat16.m` are the
 same for `float16` and `bfloat16`, computing in C's float and rounding
-back, which is exact for these. The
+back, which is exact for these. Each float module also has `bits` and
+`from_bits`, a Merkurius extension: the float's IEEE bits as the unsigned
+integer of its width, and back, unchanged, which code generation makes
+bit casts, on the host as on a GPU. The
 arithmetic and comparisons of `int`, `uint`, the sized integers, `float`
 and the sized floats are built into code generation, so those modules need no
 implementation for them. The build compiles the modules that have an implementation into
