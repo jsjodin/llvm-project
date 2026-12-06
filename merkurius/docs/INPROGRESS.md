@@ -8220,6 +8220,43 @@ Sketched for a later stage:
         processes, not a policy of the runtime. But the program must know
         the condition: why its messages are not getting through, such as
         no memory for messages in flight, or copies failing.
+    - *Decided by the user, 2026-12-06: a send never fails its process.*
+      As in Erlang, where a send to a pid never fails and a message to a
+      dead process is dropped, a send whose copy fails drops the message,
+      and the sending process goes on. Today's `Fail` in
+      `SendArrayFromDevice`, which ends the program, goes, on every path,
+      not only the asynchronous one. Throttling is the program's, by
+      synchronising its processes, as acknowledgements or credits; the
+      runtime does none. Still to settle: whether a send with no memory for
+      a message in flight waits, as Erlang suspends a sender on a busy
+      distribution port (proposed), or drops; and how a drop is made
+      visible, a count printed with `MERK_ROUTE_STATS` (proposed), and
+      later, if a program needs it, reports to a process that subscribes,
+      as Erlang's `system_monitor` gives `busy_port` and `busy_dist_port`.
+      The proposal below is kept for that.
+    - *Decided 2026-12-06: a failed copy breaks the route.* A drop alone
+      would let a later message from the same sender to the same receiver
+      arrive without the earlier one, the surprise of distributed Erlang,
+      where "if B arrived, A arrived before it" fails when a connection
+      breaks and is made again (Svensson and Fredlund, "Programming
+      Distributed Erlang Applications: Pitfalls and Recipes", Erlang
+      Workshop 2007). So a failed copy closes the route from that sender to
+      that receiver: the message and every later one on it are dropped,
+      and both ends' monitors get a `down`, as for a node that is refused
+      once it is marked down (Decided 2026-11-22, above). Order then holds
+      for whatever arrives, and the sender still never fails: it learns of
+      the loss by its monitor, and may open a new route by spawning or
+      looking up the receiver again.
+    - *Erlang's experience, checked 2026-12-06:* nobody asked for a send
+      that fails. The complaints were unbounded mailboxes, met by flow
+      control in library code (RabbitMQ's `credit_flow`, PO Box), as here;
+      a large message holding back the small ones on the one connection
+      between two nodes, fixed by fragmenting distribution messages in
+      OTP 22, which this step is the counterpart of; and priority, added
+      opt-in by EEP 76 in OTP 28, a priority alias whose flagged messages go
+      ahead of the queue. Here priority needs no change to send: a process
+      gets it from separate mailboxes, one for urgent messages, which its
+      receive takes first (the user, 2026-12-06).
     - *Proposed, to decide with the user:* the runtime reports such
       conditions as typed messages into a mailbox the program chooses, as
       monitors report a `down`. A copy error is then fatal (today's
