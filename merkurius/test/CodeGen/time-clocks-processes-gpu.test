@@ -1,0 +1,6 @@
+time-clocks-processes.m's timer spawned on the machine's GPU, where it reads
+its GPU's clock.
+REQUIRES: amdgpu-gpu
+
+RUN: merkc -O2 -fprocess-declarations --offload-arch=%offload-arch %libomp-flags %S/time-clocks-processes.m -o %t2
+RUN: %gpu-env timeout -k 1 60 %t2 gpu | FileCheck %S/time-clocks-processes.m --check-prefix=OUTPUT --match-full-lines --strict-whitespace

@@ -129,6 +129,15 @@ were the float functions' rounding and edge cases: `round(X)` is
 multiplies by squaring, a float out of `int`'s range converts to
 `min_int`, and math's checks throw `domain_error("math.Name")`.
 
+`time.m` implements `clock`, `clocks_per_sec`, `time`, `times`, `clk_tck`
+and `difftime` with C's functions, throwing a `time_error` with a message
+of its own when one fails, as the manual gives none; `time_t` is C's,
+seconds in an `int`. `localtime`, `gmtime`, `mktime` and `asctime` are
+declared only. `monotonic_nanoseconds`, a Merkurius extension, reads C's
+`CLOCK_MONOTONIC` in nanoseconds; on a GPU it is LLVM libc's
+`clock_gettime`, which reads the GPU's own clock, so only readings in one
+place may be compared.
+
 The declarations are those of the Mercury 22.01 library reference manual,
 which the clean-room rules allow as the source of the library's
 behaviour and interface. The library's source and the files mmc derives
