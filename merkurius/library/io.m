@@ -1,6 +1,6 @@
 % A stub of the standard library module io, for name resolution until the
 % library is written, with its output predicates, reading lines from the
-% standard input, the exit status and the environment implemented. The
+% standard input, the exit status, the environment and streams implemented. The
 % declarations are those of the library reference manual (22.01), less
 % those that need modules not stubbed yet; see README.md.
 
@@ -161,13 +161,25 @@
 :- import_module uint32.
 :- import_module uint8.
 
-% The predicates implemented so far write to the standard output and read
-% from the standard input with C's stdio, which the runtime flushes when
-% the program exits.
+% The predicates implemented so far write and read with C's stdio, which
+% the runtime flushes when the program exits. A stream is a number: 0, 1
+% and 2 are the standard input, output and error, and any other is the
+% FILE * of a file that open_input or open_output opened. A form without a
+% stream is its form with the standard input or output, as there is no
+% set_input_stream or set_output_stream yet. Code running on a GPU has only
+% the standard streams, as files are the host's: it cannot call open_input
+% or open_output, whose result holds an error's string, which is not flat.
 
     % An error's message.
 :- type io.error
     --->    io_error(string).
+
+    % A stream is its number. It is an equivalence, which a module that
+    % imports io sees through after its types are checked, so that code
+    % running on a GPU can tell that a stream is flat; io.write writes it as
+    % the number. The manual does not say how a stream is written.
+:- type input_stream == int.
+:- type output_stream == int.
 
 :- pragma foreign_decl("C", local, "
 #include <stdio.h>
@@ -176,16 +188,42 @@
 #include <stdlib.h>
 #include <string.h>
 #include <math.h>
-extern void merk_write_float(double);
 extern void merk_write_float32(float);
 /* A 16-bit float goes to the runtime as its bits (runtime/float16.h). */
 extern void merk_write_float16(uint16_t);
 extern void merk_write_bfloat16(uint16_t);
-extern void merk_write(MR_Word, MR_Word, MR_Word);
 extern MR_Integer merk_argument_count(void);
 extern MR_String merk_argument(MR_Integer);
-extern MR_Integer merk_read_line(MR_String *);
+extern MR_Integer merk_read_line_from(FILE *, MR_String *);
+extern MR_Integer merk_read_file_from(FILE *, MR_String *, MR_String *);
+extern void merk_write_float_to(FILE *, double);
+extern void merk_write_to(FILE *, MR_Word, MR_Word, MR_Word);
 extern void merk_set_exit_status(MR_Integer);
+#ifdef __AMDGPU__
+void merk_device_uncaught_exception(const char *exception)
+    __attribute__((noreturn));
+#endif
+
+/* A stream's FILE (see the types input_stream and output_stream). */
+static inline FILE *merk_stream_file(MR_Integer stream)
+{
+    switch (stream) {
+    case 0:
+        return stdin;
+    case 1:
+        return stdout;
+    case 2:
+        return stderr;
+    default:
+#ifdef __AMDGPU__
+        merk_device_uncaught_exception(
+            \"software_error(\\\"io: code running on a GPU cannot use a file \"
+            \"stream, which is the host's\\\")\");
+#else
+        return (FILE *) stream;
+#endif
+    }
+}
 extern MR_String merk_string_new(MR_Integer bytes);
 ").
 
@@ -263,18 +301,84 @@ set_environment_var(Name, Value, Result, !IO) :-
 
 have_set_environment_var.
 
+flush_output(!IO) :- flush_stream(1, !IO).
+flush_output(N, !IO) :- flush_stream(N, !IO).
+
+:- pred flush_stream(int::in, io::di, io::uo) is det.
 :- pragma foreign_proc("C",
-    flush_output(_IO0::di, _IO::uo),
+    flush_stream(N::in, _IO0::di, _IO::uo),
     [will_not_call_merkurius, promise_pure, thread_safe],
 "
-    fflush(stdout);
+    fflush(merk_stream_file(N));
+").
+
+% The standard streams, and the files the host opens and closes.
+stdin_stream = 0.
+stdin_stream(stdin_stream, !IO).
+stdout_stream = 1.
+stdout_stream(stdout_stream, !IO).
+stderr_stream = 2.
+stderr_stream(stderr_stream, !IO).
+input_stream(stdin_stream, !IO).
+output_stream(stdout_stream, !IO).
+
+% An error's message is the C library's after what could not be done, as
+% mmc's is.
+open_input(Name, Result, !IO) :-
+    open_file(Name, "r", N, Error, !IO),
+    ( if N = 0 then
+        Result = error(io_error("can't open input file: " ++ Error))
+    else
+        Result = ok(N)
+    ).
+
+open_output(Name, Result, !IO) :-
+    open_file(Name, "w", N, Error, !IO),
+    ( if N = 0 then
+        Result = error(io_error("can't open output file: " ++ Error))
+    else
+        Result = ok(N)
+    ).
+
+close_input(N, !IO) :- close_file(N, !IO).
+close_output(N, !IO) :- close_file(N, !IO).
+
+    % The file's FILE *, or 0 and the C library's message.
+:- pred open_file(string::in, string::in, int::out, string::out,
+    io::di, io::uo) is det.
+:- pragma foreign_proc("C",
+    open_file(Name::in, Mode::in, N::out, Error::out, _IO0::di, _IO::uo),
+    [will_not_call_merkurius, promise_pure, thread_safe],
+"
+    FILE *file = fopen(Name, Mode);
+    if (file) {
+        N = (MR_Integer) file;
+        Error = (MR_String) \"\";
+    } else {
+        const char *message = strerror(errno);
+        size_t bytes = strlen(message);
+        N = 0;
+        Error = merk_string_new((MR_Integer) bytes);
+        memcpy(Error, message, bytes);
+    }
+").
+
+:- pred close_file(int::in, io::di, io::uo) is det.
+:- pragma foreign_proc("C",
+    close_file(N::in, _IO0::di, _IO::uo),
+    [will_not_call_merkurius, promise_pure, thread_safe],
+"
+    fclose(merk_stream_file(N));
 ").
 
     % A line's bytes, with its newline, which the last line may lack, as
     % they are even when they are not UTF-8; a NUL is an error, which drops
     % the line up to it, as in mmc.
 read_line_as_string(Result, !IO) :-
-    read_line_code(Code, Line, !IO),
+    read_line_as_string(stdin_stream, Result, !IO).
+
+read_line_as_string(N, Result, !IO) :-
+    read_line_code(N, Code, Line, !IO),
     ( if Code = 0 then
         Result = ok(Line)
     else if Code = 1 then
@@ -285,15 +389,44 @@ read_line_as_string(Result, !IO) :-
         Result = error(io_error(Line))
     ).
 
-    % merk_read_line's code: 0 for a line, 1 at the end of the input, 2 for
-    % a NUL and 3 for an error, whose message is the string.
-:- pred read_line_code(int::out, string::out, io::di, io::uo) is det.
+    % merk_read_line_from's code: 0 for a line, 1 at the end of the input, 2
+    % for a NUL and 3 for an error, whose message is the string.
+:- pred read_line_code(int::in, int::out, string::out, io::di, io::uo)
+    is det.
 :- pragma foreign_proc("C",
-    read_line_code(Code::out, Line::out, _IO0::di, _IO::uo),
+    read_line_code(N::in, Code::out, Line::out, _IO0::di, _IO::uo),
     [will_not_call_merkurius, promise_pure, thread_safe],
 "
     Line = (MR_String) \"\";
-    Code = merk_read_line(&Line);
+    Code = merk_read_line_from(merk_stream_file(N), &Line);
+").
+
+    % The rest of the stream; a NUL is an error, as in a line, with the
+    % text before it.
+read_file_as_string(Result, !IO) :-
+    read_file_as_string(stdin_stream, Result, !IO).
+
+read_file_as_string(N, Result, !IO) :-
+    read_file_code(N, Code, Text, Message, !IO),
+    ( if Code = 0 then
+        Result = ok(Text)
+    else if Code = 2 then
+        Result = error(Text, io_error("null character in input"))
+    else
+        Result = error(Text, io_error(Message))
+    ).
+
+    % merk_read_file_from's code, as merk_read_line_from's.
+:- pred read_file_code(int::in, int::out, string::out, string::out,
+    io::di, io::uo) is det.
+:- pragma foreign_proc("C",
+    read_file_code(N::in, Code::out, Text::out, Message::out,
+        _IO0::di, _IO::uo),
+    [will_not_call_merkurius, promise_pure, thread_safe],
+"
+    Text = (MR_String) \"\";
+    Message = (MR_String) \"\";
+    Code = merk_read_file_from(merk_stream_file(N), &Text, &Message);
 ").
 
 progname(Default, Name, !IO) :-
@@ -338,50 +471,75 @@ arguments_before(Index, Arguments0, Arguments, !IO) :-
     Argument = merk_argument(Index);
 ").
 
+write_string(S, !IO) :- put_string(1, S, !IO).
+write_string(N, S, !IO) :- put_string(N, S, !IO).
+nl(!IO) :- put_newline(1, !IO).
+nl(N, !IO) :- put_newline(N, !IO).
+write_int(I, !IO) :- put_int(1, I, !IO).
+write_int(N, I, !IO) :- put_int(N, I, !IO).
+write_uint(U, !IO) :- put_uint(1, U, !IO).
+write_uint(N, U, !IO) :- put_uint(N, U, !IO).
+write_uint64(U, !IO) :- put_uint64(1, U, !IO).
+write_uint64(N, U, !IO) :- put_uint64(N, U, !IO).
+write_char(C, !IO) :- put_char(1, C, !IO).
+write_char(N, C, !IO) :- put_char(N, C, !IO).
+write_float(F, !IO) :- put_float(1, F, !IO).
+write_float(N, F, !IO) :- put_float(N, F, !IO).
+
+:- pred put_string(int::in, string::in, io::di, io::uo) is det.
 :- pragma foreign_proc("C",
-    write_string(S::in, _IO0::di, _IO::uo),
+    put_string(N::in, S::in, _IO0::di, _IO::uo),
     [will_not_call_merkurius, promise_pure, thread_safe],
 "
-    fputs(S, stdout);
+    fputs(S, merk_stream_file(N));
 ").
 
+:- pred put_newline(int::in, io::di, io::uo) is det.
 :- pragma foreign_proc("C",
-    nl(_IO0::di, _IO::uo),
+    put_newline(N::in, _IO0::di, _IO::uo),
     [will_not_call_merkurius, promise_pure, thread_safe],
 "
-    putc('\\n', stdout);
+    putc('\\n', merk_stream_file(N));
 ").
 
+:- pred put_int(int::in, int::in, io::di, io::uo) is det.
 :- pragma foreign_proc("C",
-    write_int(N::in, _IO0::di, _IO::uo),
+    put_int(N::in, I::in, _IO0::di, _IO::uo),
     [will_not_call_merkurius, promise_pure, thread_safe],
 "
-    printf(\"%\" PRIdPTR, N);
+    fprintf(merk_stream_file(N), \"%\" PRIdPTR, I);
 ").
 
+:- pred put_uint(int::in, uint::in, io::di, io::uo) is det.
 :- pragma foreign_proc("C",
-    write_uint(N::in, _IO0::di, _IO::uo),
+    put_uint(N::in, U::in, _IO0::di, _IO::uo),
     [will_not_call_merkurius, promise_pure, thread_safe],
 "
-    printf(\"%\" PRIuPTR, N);
+    fprintf(merk_stream_file(N), \"%\" PRIuPTR, U);
 ").
 
+:- pred put_uint64(int::in, uint64::in, io::di, io::uo) is det.
 :- pragma foreign_proc("C",
-    write_uint64(N::in, _IO0::di, _IO::uo),
+    put_uint64(N::in, U::in, _IO0::di, _IO::uo),
     [will_not_call_merkurius, promise_pure, thread_safe],
 "
-    printf(\"%\" PRIu64, N);
+    fprintf(merk_stream_file(N), \"%\" PRIu64, U);
 ").
 
 % format writes what string.format makes of its arguments, which reports an
 % error in them as it does.
 format(Format, Arguments, !IO) :-
     write_string(string.format(Format, Arguments), !IO).
+format(Stream, Format, Arguments, !IO) :-
+    write_string(Stream, string.format(Format, Arguments), !IO).
 
-write_strings([], !IO).
-write_strings([S | Ss], !IO) :-
-    write_string(S, !IO),
-    write_strings(Ss, !IO).
+write_strings(Ss, !IO) :-
+    write_strings(stdout_stream, Ss, !IO).
+
+write_strings(_, [], !IO).
+write_strings(Stream, [S | Ss], !IO) :-
+    write_string(Stream, S, !IO),
+    write_strings(Stream, Ss, !IO).
 
 % The narrower integers are written as ints, and int64 as an int, which has
 % its width on the targets so far.
@@ -392,38 +550,48 @@ write_int64(N, !IO) :- write_int(int64.cast_to_int(N), !IO).
 write_uint8(N, !IO) :- write_int(uint8.to_int(N), !IO).
 write_uint16(N, !IO) :- write_int(uint16.to_int(N), !IO).
 write_uint32(N, !IO) :- write_uint(uint32.cast_to_uint(N), !IO).
+write_int8(S, N, !IO) :- write_int(S, int8.to_int(N), !IO).
+write_int16(S, N, !IO) :- write_int(S, int16.to_int(N), !IO).
+write_int32(S, N, !IO) :- write_int(S, int32.to_int(N), !IO).
+write_int64(S, N, !IO) :- write_int(S, int64.cast_to_int(N), !IO).
+write_uint8(S, N, !IO) :- write_int(S, uint8.to_int(N), !IO).
+write_uint16(S, N, !IO) :- write_int(S, uint16.to_int(N), !IO).
+write_uint32(S, N, !IO) :- write_uint(S, uint32.cast_to_uint(N), !IO).
 
 % A character is written in UTF-8.
+:- pred put_char(int::in, char::in, io::di, io::uo) is det.
 :- pragma foreign_proc("C",
-    write_char(C::in, _IO0::di, _IO::uo),
+    put_char(N::in, C::in, _IO0::di, _IO::uo),
     [will_not_call_merkurius, promise_pure, thread_safe],
 "
+    FILE *file = merk_stream_file(N);
     uint32_t c = (uint32_t) C;
     if (c < 0x80) {
-        putc((int) c, stdout);
+        putc((int) c, file);
     } else if (c < 0x800) {
-        putc(0xC0 | (c >> 6), stdout);
-        putc(0x80 | (c & 0x3F), stdout);
+        putc(0xC0 | (c >> 6), file);
+        putc(0x80 | (c & 0x3F), file);
     } else if (c < 0x10000) {
-        putc(0xE0 | (c >> 12), stdout);
-        putc(0x80 | ((c >> 6) & 0x3F), stdout);
-        putc(0x80 | (c & 0x3F), stdout);
+        putc(0xE0 | (c >> 12), file);
+        putc(0x80 | ((c >> 6) & 0x3F), file);
+        putc(0x80 | (c & 0x3F), file);
     } else {
-        putc(0xF0 | (c >> 18), stdout);
-        putc(0x80 | ((c >> 12) & 0x3F), stdout);
-        putc(0x80 | ((c >> 6) & 0x3F), stdout);
-        putc(0x80 | (c & 0x3F), stdout);
+        putc(0xF0 | (c >> 18), file);
+        putc(0x80 | ((c >> 12) & 0x3F), file);
+        putc(0x80 | ((c >> 6) & 0x3F), file);
+        putc(0x80 | (c & 0x3F), file);
     }
 ").
 
 % As mmc writes a float: with the fewest significant digits, from 15 to 17,
 % that read back as the same float, and with .0 if that has no fraction or
 % exponent.
+:- pred put_float(int::in, float::in, io::di, io::uo) is det.
 :- pragma foreign_proc("C",
-    write_float(F::in, _IO0::di, _IO::uo),
+    put_float(N::in, F::in, _IO0::di, _IO::uo),
     [will_not_call_merkurius, promise_pure, thread_safe],
 "
-    merk_write_float(F);
+    merk_write_float_to(merk_stream_file(N), F);
 ").
 
 :- pragma foreign_proc("C",
@@ -451,32 +619,23 @@ write_uint32(N, !IO) :- write_uint(uint32.cast_to_uint(N), !IO).
     merk_write_bfloat16(bits);
 ").
 
-% A value by its type_info, in runtime/write.cpp. Its third argument's bits
-% are 1 for print, which writes a whole string or character raw, and 2 for a
-% newline.
+% A value by its type_info, in runtime/write.cpp. The flags' bits are 1 for
+% print, which writes a whole string or character raw, and 2 for a newline.
+write(X, !IO) :- put_value(1, X, 0, !IO).
+write(N, X, !IO) :- put_value(N, X, 0, !IO).
+print(X, !IO) :- put_value(1, X, 1, !IO).
+print(N, X, !IO) :- put_value(N, X, 1, !IO).
+write_line(X, !IO) :- put_value(1, X, 2, !IO).
+write_line(N, X, !IO) :- put_value(N, X, 2, !IO).
+print_line(X, !IO) :- put_value(1, X, 3, !IO).
+print_line(N, X, !IO) :- put_value(N, X, 3, !IO).
+
+:- pred put_value(int::in, T::in, int::in, io::di, io::uo) is det.
 :- pragma foreign_proc("C",
-    write(X::in, _IO0::di, _IO::uo),
+    put_value(N::in, X::in, Flags::in, _IO0::di, _IO::uo),
     [will_not_call_merkurius, promise_pure, thread_safe],
 "
-    merk_write(TypeInfo_for_T, X, 0);
-").
-:- pragma foreign_proc("C",
-    print(X::in, _IO0::di, _IO::uo),
-    [will_not_call_merkurius, promise_pure, thread_safe],
-"
-    merk_write(TypeInfo_for_T, X, 1);
-").
-:- pragma foreign_proc("C",
-    write_line(X::in, _IO0::di, _IO::uo),
-    [will_not_call_merkurius, promise_pure, thread_safe],
-"
-    merk_write(TypeInfo_for_T, X, 2);
-").
-:- pragma foreign_proc("C",
-    print_line(X::in, _IO0::di, _IO::uo),
-    [will_not_call_merkurius, promise_pure, thread_safe],
-"
-    merk_write(TypeInfo_for_T, X, 3);
+    merk_write_to(merk_stream_file(N), TypeInfo_for_T, X, Flags);
 ").
 
 % Each element by the writer, with the separator between them; the last
@@ -491,4 +650,16 @@ write_list([E | Es], Separator, Writer, !IO) :-
         Writer(E, !IO),
         write_string(Separator, !IO),
         write_list(Es, Separator, Writer, !IO)
+    ).
+
+write_list(_, [], _, _, !IO).
+write_list(Stream, [E | Es], Separator, Writer, !IO) :-
+    (
+        Es = [],
+        Writer(E, !IO)
+    ;
+        Es = [_ | _],
+        Writer(E, !IO),
+        write_string(Stream, Separator, !IO),
+        write_list(Stream, Es, Separator, Writer, !IO)
     ).

@@ -14,5 +14,6 @@
 main(!IO) :-
     %$omp target
     io.write(1, !IO).
-% CHECK: io.m:{{[0-9]+}}:{{[0-9]+}}: error: cannot call io.write_3_0 on an OpenMP device yet: its foreign code calls merk_write, which is not on the device
+% CHECK: io.m:{{[0-9]+}}:{{[0-9]+}}: error: cannot call io.put_value_5_0 on an OpenMP device yet: its foreign code calls merk_write_to, which is not on the device
+% CHECK-NEXT: io.m:{{[0-9]+}}:{{[0-9]+}}: note: called by io.write_3_0 here: io.put_value_5_0
 % CHECK-NEXT: omp-target-write-errors.m:{{[0-9]+}}:5: note: called by omp_target_write_errors.main_2_0 here: io.write_3_0

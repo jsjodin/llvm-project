@@ -12,6 +12,7 @@
 #include "merkurius/Parser/lexer.h"
 #include "merkurius/Parser/source.h"
 #include "merkurius/Semantics/desugar.h"
+#include "merkurius/Semantics/symbols.h"
 #include "llvm/ADT/StringExtras.h"
 #include "llvm/Support/Path.h"
 #include <list>
@@ -177,6 +178,28 @@ static void AddDefinition(
       }
     }
   }
+}
+
+namespace {
+// Whether a type names a type that is not primitive, and so may be one of
+// the module's implementation imports.
+struct NonPrimitiveFinder {
+  bool found{false};
+  void Post(const parser::NamedType &type) {
+    const parser::SymName &name{*type.name};
+    found |= !name.qualifiers.empty() || !type.arguments.empty() ||
+        !llvm::is_contained(PrimitiveTypeNames(), name.name);
+  }
+};
+} // namespace
+
+// Whether a hidden equivalence's type names a type that is not primitive:
+// only then are the module's implementation imports loaded for it, as an
+// equivalence of a primitive type, as io's streams are of int, needs none.
+static bool NamesNonPrimitive(const parser::EquivalenceTypeDefn *defn) {
+  NonPrimitiveFinder finder;
+  parser::Walk(defn->type, finder);
+  return finder.found;
 }
 
 const ModuleInterface *ModuleLoader::Load(
@@ -353,7 +376,7 @@ const ModuleInterface *ModuleLoader::Load(
   Collect(tree, file.tokens, Directory(*source), true, imports);
   interface.imports = std::move(imports.imports);
   interface.uses = std::move(imports.uses);
-  if (!interface.hidden.empty()) {
+  if (llvm::any_of(interface.hidden, NamesNonPrimitive)) {
     Imports all;
     Collect(tree, file.tokens, Directory(*source), false, all);
     for (const auto *list : {&all.imports, &all.uses}) {

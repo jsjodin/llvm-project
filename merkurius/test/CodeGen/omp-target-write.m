@@ -20,7 +20,7 @@
 
 % DEVICE-DAG: define internal void @io.write_string_3_0(
 % DEVICE-DAG: call i32 @fputs(
-% DEVICE-DAG: call i32 (ptr, ...) @printf(
+% DEVICE-DAG: call i32 (ptr, ptr, ...) @fprintf(
 % DEVICE-DAG: call i32 @putc(i32 noundef 10,
 
 :- pred line(string::in, int::in, io::di, io::uo) is det.

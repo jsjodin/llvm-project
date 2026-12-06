@@ -6,23 +6,29 @@ names before the library is written (design document, "Standard library,
 compatibility and testing"). Each file has an interface section; most
 have no implementation yet.
 
-`io.m` implements its output predicates on the standard output,
-`write_string`, `write_int`, `write_uint`, the sized integers' writes,
-`write_char`, `write_float` and `nl`, with `foreign_proc`s for C, and
-the narrower integers' writes in Mercury. `write`, `print` and their
-`_line` forms are polymorphic `foreign_proc`s on `runtime/write.cpp`;
-`write_list` is in Mercury, calling its closure for each element, on the
-standard output only, as are `format`, which writes what `string.format`
-makes, and `write_strings`. Nothing takes a stream yet: the stream types
-are abstract, and the forms with a stream argument are declared only. A
+`io.m` implements its output predicates, `write_string`, `write_int`,
+`write_uint`, the sized integers' writes, `write_char`, `write_float` and
+`nl`, with `foreign_proc`s for C, and the narrower integers' writes in
+Mercury. `write`, `print` and their `_line` forms are polymorphic
+`foreign_proc`s on `runtime/write.cpp`; `write_list` is in Mercury,
+calling its closure for each element, as are `format`, which writes what
+`string.format` makes, and `write_strings`. Each has its form with a
+stream: a stream is a number, 0 to 2 for the standard input, output and
+error, and otherwise the `FILE *` that `open_input` or `open_output` gave,
+which `close_input` and `close_output` close. The forms without a stream
+use the standard input and output, as there is no `set_input_stream` or
+`set_output_stream` yet. Code running on a GPU uses the standard streams
+only, through LLVM libc's stdio; files are the host's. A
 call of a predicate or function that a library module declares but does
 not define is an error at compile time, "not yet implemented", at the
 call. `command_line_arguments` and `progname` read the
 command line that the runtime's `main` keeps, which returns the status
-`set_exit_status` sets. `flush_output` flushes the standard output, and
-`read_line_as_string` reads a line of the standard input, as mmc's does:
-its bytes, with its newline, kept even when they are not UTF-8, and a NUL
-an error, "null character in input", that drops the line up to it.
+`set_exit_status` sets. `flush_output` flushes a stream, and
+`read_line_as_string` reads a line of one, as mmc's does: its bytes, with
+its newline, kept even when they are not UTF-8, and a NUL an error, "null
+character in input", that drops the line up to it. `read_file_as_string`
+reads the rest of a stream, with the same error for a NUL, which gives the
+text before it.
 `make_io_error` and `error_message` are those of an `io.error`, which is
 its message. `get_environment_var` and `set_environment_var` are C's
 `getenv` and `setenv`, on the host only, a value copied as it is read;

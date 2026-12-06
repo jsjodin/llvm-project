@@ -21,7 +21,8 @@
 main(!IO) :-
     %$omp target
     io.write_float(1.5, !IO).
-% CHECK: io.m:{{[0-9]+}}:{{[0-9]+}}: error: cannot call io.write_float_3_0 on an OpenMP device yet: its foreign code calls merk_write_float, which is not on the device
-% CHECK-NEXT: omp-target-device-call.m:[[@LINE-2]]:5: note: called by omp_target_device_call.main_2_0 here: io.write_float_3_0
+% CHECK: io.m:{{[0-9]+}}:{{[0-9]+}}: error: cannot call io.put_float_4_0 on an OpenMP device yet: its foreign code calls merk_write_float_to, which is not on the device
+% CHECK-NEXT: io.m:{{[0-9]+}}:{{[0-9]+}}: note: called by io.write_float_3_0 here: io.put_float_4_0
+% CHECK-NEXT: omp-target-device-call.m:[[@LINE-3]]:5: note: called by omp_target_device_call.main_2_0 here: io.write_float_3_0
 
 % OUTPUT:1.5

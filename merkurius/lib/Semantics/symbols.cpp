@@ -11,6 +11,13 @@
 
 namespace merkurius::semantics {
 
+llvm::ArrayRef<const char *> PrimitiveTypeNames() {
+  static constexpr const char *names[]{"int", "int8", "int16", "int32",
+      "int64", "uint", "uint8", "uint16", "uint32", "uint64", "float",
+      "float32", "float16", "bfloat16", "character", "string"};
+  return names;
+}
+
 const Symbol &ModuleSymbols::Add(SymbolKind kind, llvm::StringRef name,
     unsigned arity, Declaration declaration, parser::CharBlock source,
     bool exported, const Symbol *owner) {

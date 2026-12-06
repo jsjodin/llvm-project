@@ -35,6 +35,13 @@ namespace merkurius::semantics {
 ENUM_CLASS(SymbolKind, Type, Constructor, Field, FieldUpdate, Predicate,
     Function, Inst, Mode, Typeclass)
 
+// The primitive types' names (reference manual, "Primitive types"), and
+// float32, float16 and bfloat16, a Merkurius extension (docs/INPROGRESS.md,
+// Sized floating point types). The character type is `character`, as in
+// mmc; `char` is the library's char module's name for it, a type only
+// where that module is imported (see the design document's register).
+llvm::ArrayRef<const char *> PrimitiveTypeNames();
+
 // What declares a symbol: for a type, its definition, a solver type's
 // included, or abstract declaration; for a constructor or field, the
 // constructor; for a predicate or function, its declaration, or its first

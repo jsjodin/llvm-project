@@ -760,10 +760,14 @@ extern "C" void merk_format_float(double number, char *buffer) {
   }
 }
 
-extern "C" void merk_write_float(double number) {
+extern "C" void merk_write_float_to(std::FILE *file, double number) {
   char buffer[64];
   merk_format_float(number, buffer);
-  std::fputs(buffer, stdout);
+  std::fputs(buffer, file);
+}
+
+extern "C" void merk_write_float(double number) {
+  merk_write_float_to(stdout, number);
 }
 
 // A float32 as merk_format_float gives a float: the shortest of 6 to 9
@@ -820,9 +824,10 @@ extern "C" void merk_write_bfloat16(std::uint16_t bits) {
 }
 
 // io.write and io.print, whose print writes a string or a character itself,
-// and their _line forms.
-extern "C" void merk_write(Word typeInfo, Word value, Word flags) {
-  Out out{stdout};
+// and their _line forms, to `file`.
+extern "C" void merk_write_to(
+    std::FILE *file, Word typeInfo, Word value, Word flags) {
+  Out out{file};
   OpenWrite write;
   callWrite = &write;
   Type type{Resolve(typeInfo, nullptr)};
@@ -838,6 +843,10 @@ extern "C" void merk_write(Word typeInfo, Word value, Word flags) {
   }
   callWrite = nullptr;
   write.Free();
+}
+
+extern "C" void merk_write(Word typeInfo, Word value, Word flags) {
+  merk_write_to(stdout, typeInfo, value, flags);
 }
 
 // What io.write writes, to a stream: the report of an uncaught exception

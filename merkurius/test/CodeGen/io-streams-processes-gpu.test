@@ -1,0 +1,8 @@
+io-streams-processes.m's writer spawned on the machine's GPU: it writes to
+the standard output and the standard error through LLVM libc's stdio.
+REQUIRES: amdgpu-gpu
+
+RUN: rm -rf %t.d && mkdir %t.d
+RUN: merkc -O2 -fprocess-declarations --offload-arch=%offload-arch %libomp-flags %S/io-streams-processes.m -o %t2
+RUN: %gpu-env timeout -k 1 60 %t2 gpu 2>%t.d/err | FileCheck %S/io-streams-processes.m --check-prefix=OUTPUT --match-full-lines --strict-whitespace
+RUN: FileCheck %S/io-streams-processes.m --check-prefix=ERROR --match-full-lines --strict-whitespace < %t.d/err
