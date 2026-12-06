@@ -185,20 +185,33 @@ const ModuleInterface *ModuleLoader::Load(
     return it->second;
   }
   // The importing module's directory first, then the search path, then
-  // the library.
-  std::list<std::string> path{directory.str()};
+  // the library. The sound stubs come before the library wherever it is,
+  // also as a library module's own directory: which file a module is must
+  // not depend on which module loaded it first, as array's did on whether
+  // int, which imports it, came before it.
+  llvm::SmallString<256> sound;
+  if (!libraryDirectory_.empty() && sound_) {
+    sound = libraryDirectory_;
+    llvm::sys::path::append(sound, "sound");
+  }
+  std::list<std::string> path;
+  if (!sound.empty() && directory == libraryDirectory_) {
+    path.push_back(std::string{sound});
+  }
+  path.push_back(directory.str());
   for (const std::string &dir : sources_.searchPath()) {
     path.push_back(dir);
   }
-  llvm::SmallString<256> sound;
   if (!libraryDirectory_.empty()) {
-    if (sound_) {
-      sound = libraryDirectory_;
-      llvm::sys::path::append(sound, "sound");
+    if (!sound.empty()) {
       path.push_back(std::string{sound});
     }
     path.push_back(libraryDirectory_);
   }
+  llvm::StringSet<> listed;
+  path.remove_if([&](const std::string &dir) {
+    return !listed.insert(dir).second;
+  });
   std::string fileName{name.str() + ".m"};
   std::optional<std::string> found{parser::LocateSourceFile(fileName, path)};
   if (!found) {
