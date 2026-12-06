@@ -1191,6 +1191,24 @@ void ModeChecker::Run(const parser::ParseTree &tree) {
   CheckHasClauses(tree);
 }
 
+// Whether a declaration without modes has an argument written Type : Mode,
+// which name resolution reported (IsColonForModes): the missing modes are
+// that slip, not to report again.
+static bool ColonForModes(const Symbol &symbol) {
+  const auto *decl{std::get_if<const parser::PredDecl *>(&symbol.declaration)};
+  if (!decl) {
+    return false;
+  }
+  auto colon{[](const parser::TypeAndMode *argument) {
+    const auto *named{
+        argument ? std::get_if<const parser::NamedType *>(&argument->type)
+                 : nullptr};
+    return named && IsColonForModes(**named) &&
+        (*named)->name->candidates.empty();
+  }};
+  return llvm::any_of((*decl)->arguments, colon) || colon((*decl)->result);
+}
+
 // A predicate or function of the module, not a method, needs clauses or a
 // foreign_proc for C (mmc: "Error: no clauses for predicate `p'/1."). After
 // an earlier error none is reported: a clause that did not desugar may have
@@ -1667,7 +1685,7 @@ void ModeChecker::BuildProcedures(
         procedures.push_back(Procedure{symbol, 0,
             result_.arena_.SaveArray(llvm::ArrayRef<ArgMode>{modes}),
             determinism, {}});
-      } else if (!own_) {
+      } else if (!own_ || ColonForModes(*symbol)) {
       } else if (symbol->exported) {
         // mmc: "no mode declaration for exported predicate `m.p'/1", even
         // with --infer-modes.

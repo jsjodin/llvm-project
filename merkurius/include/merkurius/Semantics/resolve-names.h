@@ -124,6 +124,11 @@ private:
 // manual, "Character type"; mmc accepts p(a) for p(char)).
 bool IsCharConstant(const parser::SymName &, unsigned arity);
 
+// Whether a type is ':'(T1, T2), as an argument written Type : Mode, for
+// Type :: Mode, is read; name resolution reports it, if no type ':'/2 is
+// visible, and leaves its name without candidates.
+bool IsColonForModes(const parser::NamedType &);
+
 // Resolves the names of a module, whose clauses are desugared into `form`,
 // and of the interfaces `loader` has loaded for it, with LoadImports. Undefined names are
 // reported, and resolve to no candidates.

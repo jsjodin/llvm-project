@@ -3,7 +3,9 @@
 % not ones, an equivalence type with attributes, a type class without
 % parameters, a function declaration without its result, a mode declaration
 % with a type, a declaration that is not one, a type that is not one, a mode
-% that is not one, and an instance method that is not a clause. mmc reports
+% that is not one, an instance method that is not a clause, and arguments
+% with and without modes, where those without are written Type : Mode, also
+% within a higher-order type, each noted at its colon. mmc reports
 % an error on each of these lines too: for the mode declaration with a type,
 % that its predicate ':'/2 is undeclared.
 %
@@ -41,3 +43,10 @@ eq2(_, _).
 % CHECK: declaration-errors.m:[[@LINE-1]]:17: error: expected a mode, but found '42'
 :- instance tc(int) where [ 42 ].
 % CHECK: declaration-errors.m:[[@LINE-1]]:29: error: expected a clause head, but found '42'
+:- pred mixed(int:in, int::out) is det.
+% CHECK: declaration-errors.m:[[@LINE-1]]:4: error: either every argument or none must have a mode
+% CHECK: declaration-errors.m:[[@LINE-2]]:18: because: this argument's type is ':'(T1, T2), with no mode: an argument's type and its mode are separated by '::', not ':'
+:- pred apply(pred(int:in, int:out) is det, int::in, int::out) is det.
+% CHECK: declaration-errors.m:[[@LINE-1]]:4: error: either every argument or none must have a mode
+% CHECK: declaration-errors.m:[[@LINE-2]]:23: because: this argument's type is ':'(T1, T2), with no mode: an argument's type and its mode are separated by '::', not ':'
+% CHECK: declaration-errors.m:[[@LINE-3]]:31: because: this argument's type is ':'(T1, T2), with no mode: an argument's type and its mode are separated by '::', not ':'

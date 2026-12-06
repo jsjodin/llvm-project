@@ -124,6 +124,8 @@ private:
   const Symbol *DeclareType(ModuleSymbols &, const parser::SymName &,
       std::size_t arity, Declaration, bool exported,
       const parser::TokenSequence &);
+  const parser::NamedType *ColonForModes(
+      const parser::TypeAndMode &, const Visibility &);
   void DeclarePredicate(ModuleSymbols &, const parser::PredDecl &,
       const Symbol *owner, bool exported, const parser::TokenSequence &);
   // Collects a module's symbols from its items.
@@ -1068,6 +1070,11 @@ bool IsCharConstant(const parser::SymName &name, unsigned arity) {
       }) == 1;
 }
 
+bool IsColonForModes(const parser::NamedType &type) {
+  return type.name->qualifiers.empty() && type.name->name == ":" &&
+      type.arguments.size() == 2;
+}
+
 bool Resolver::IsRemoteSpawn(const parser::SymName &name, NameUse use,
     unsigned arity, const Visibility &scope) const {
   llvm::StringRef kind{name.name};
@@ -1189,6 +1196,25 @@ void Resolver::Undefined(const parser::SymName &name, NameUse use,
   }
 }
 
+// An argument of a declaration written Type : Mode, which is the type
+// ':'(Type, Mode), when no type ':'/2 is visible: a slip for Type :: Mode.
+// Reported as that, at the colon, rather than as the undefined types ':'/2
+// and Mode, and as a predicate without modes (check-modes.cpp, which leaves
+// the colon's name without candidates to see it).
+const parser::NamedType *Resolver::ColonForModes(
+    const parser::TypeAndMode &argument, const Visibility &scope) {
+  const auto *named{std::get_if<const parser::NamedType *>(&argument.type)};
+  if (argument.mode || !named || !IsColonForModes(**named) ||
+      !Lookup(*(*named)->name, NameUse::Type, 2, scope).empty()) {
+    return nullptr;
+  }
+  if (reportUndefined_) {
+    messages_.Say(Source(*(*named)->name),
+        "undefined type ':'/2: an argument's type and its mode are separated by '::', not ':'"_err_en_US);
+  }
+  return *named;
+}
+
 template <typename T>
 void Resolver::ResolveBelow(const T &x, const Visibility &scope, const Visibility *outer) {
   struct Visitor {
@@ -1197,6 +1223,16 @@ void Resolver::ResolveBelow(const T &x, const Visibility &scope, const Visibilit
     const Visibility *outer;
     bool Pre(const parser::FactOrRule &) { return false; }
     bool Pre(const parser::DcgRule &) { return false; }
+    // An argument written Type : Mode, for Type :: Mode, is reported once,
+    // and only its Type is resolved (ColonForModes).
+    bool Pre(const parser::TypeAndMode &argument) {
+      const parser::NamedType *colon{resolver.ColonForModes(argument, scope)};
+      if (!colon) {
+        return true;
+      }
+      parser::Walk(colon->arguments[0], *this);
+      return false;
+    }
     void Post(const parser::NamedType &type) {
       resolver.Resolve(
           *type.name, NameUse::Type, type.arguments.size(), scope, outer);

@@ -683,6 +683,38 @@ static constexpr auto functionDeclHead{
 static constexpr auto functionModeHead{
     expect("a function name", functionHead(mode))};
 
+
+// Notes, for a declaration whose arguments mix those with modes and those
+// without, each argument without written Type : Mode, which is the type
+// ':'(Type, Mode), as likely a slip for Type :: Mode; also within a
+// higher-order type, which is the combined form with a mode only if its
+// own arguments have modes.
+void NoteColonsForModes(
+    const TypeAndMode &argument, Message &message, ConvertState &state) {
+  if (argument.mode) {
+    return;
+  }
+  if (const auto *higher{
+          std::get_if<const HigherOrderType *>(&argument.type)}) {
+    for (const TypeAndMode *inner : (*higher)->arguments) {
+      NoteColonsForModes(*inner, message, state);
+    }
+    if ((*higher)->result) {
+      NoteColonsForModes(*(*higher)->result, message, state);
+    }
+    return;
+  }
+  const auto *named{std::get_if<const NamedType *>(&argument.type)};
+  if (!named || !(*named)->name->qualifiers.empty() ||
+      (*named)->name->name != ":" || (*named)->arguments.size() != 2) {
+    return;
+  }
+  const TokenRange &at{(*named)->name->tokens};
+  message.Attach(CharBlock{state.tokens.tokens.at(at.first).spelling.begin(),
+                     state.tokens.tokens.at(at.last).spelling.end()},
+      "this argument's type is ':'(T1, T2), with no mode: an argument's type and its mode are separated by '::', not ':'"_because_en_US);
+}
+
 class PredDeclRule {
 public:
   using resultType = const PredDecl *;
@@ -740,9 +772,15 @@ public:
       ++all;
     }
     if (withModes != 0 && withModes != all) {
-      state.messages.Say(GetSource(t, state.tokens),
+      Message &message{state.messages.Say(GetSource(t, state.tokens),
           "either every argument%s or none must have a mode"_err_en_US,
-          isFunction ? " and the result" : "");
+          isFunction ? " and the result" : "")};
+      for (const TypeAndMode *argument : arguments) {
+        NoteColonsForModes(*argument, message, state);
+      }
+      if (result) {
+        NoteColonsForModes(*result, message, state);
+      }
       return std::nullopt;
     }
     return state.arena.Make<PredDecl>(t.tokens(), layers.kind,
