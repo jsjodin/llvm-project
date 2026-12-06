@@ -1872,7 +1872,14 @@ for_each_device(D, ...) :-
 
 **No run-time dispatch on the device.** After specialization, a generic `unify` or `compare`, or a closure call whose callee is not known, left in a target region's goal or in a procedure it calls, is an error that names the goal: device code does not depend on run-time type dispatch or function pointers. A polymorphic procedure called at known types is fine, since specialization gives it a clone for them (Optimizations, "What polymorphism costs"). Outside target regions the same goals in a `%$omp` loop are only a remark.
 
-**Offload is mandatory** (2026-12-06). A program built with `--offload-arch` runs its target regions on a GPU or stops: the runtime sets `OMP_TARGET_OFFLOAD=MANDATORY` before libomptarget starts, unless the variable is set (`runtime/offload.cpp`, `MakeOffloadMandatory`, `CodeGen/omp-offload-mandatory-gpu.test`). In OpenMP's default mode, libomptarget chooses once for the whole program: mandatory if it finds a device it has an image for, else every region on the host. So a program built for another GPU, or run where the GPU is missing, gives the right results on the CPU, many times slower, and says nothing. "Performance comes first" makes that a failure to report, not a fallback to take. `OMP_TARGET_OFFLOAD=DEFAULT` gives back the fallback, and `DISABLED` runs every region on the host. A program built without `--offload-arch` has no image and is not affected: its regions run on the host as they always did. Because the choice is made for the whole program, a single region does not fall back on its own, so data regions stay sound: a region never computes from the host's copy of an array that a data region keeps on the device. An `if` clause would make a single region fall back, and is not implemented; when it is, a region whose `if` is not constant counts as host code for the host-access check (Data regions).
+**Offload is mandatory** (2026-12-06). A program built with `--offload-arch` runs its target regions on a GPU or stops: the runtime sets `OMP_TARGET_OFFLOAD=MANDATORY` before libomptarget starts, unless the variable is set (`runtime/offload.cpp`, `MakeOffloadMandatory`, `CodeGen/omp-offload-mandatory-gpu.test`). In OpenMP's default mode, libomptarget chooses once for the whole program: mandatory if it finds a device it has an image for, else every region on the host. So a program built for another GPU, or run where the GPU is missing, gives the right results on the CPU, many times slower, and says nothing. "Performance comes first" makes that a failure to report, not a fallback to take. `OMP_TARGET_OFFLOAD=DEFAULT` gives back the fallback, and `DISABLED` runs every region on the host. A program built without `--offload-arch` has no image and is not affected: its regions run on the host as they always did. Because the choice is made for the whole program, a single region does not fall back on its own, so data regions stay sound: a region never computes from the host's copy of an array that a data region keeps on the device. The clauses that would let one region do so are not supported (below).
+
+**No if and no nowait** (decided 2026-12-06). A target construct's code and data go together: its goal runs on a GPU, and ends before the goal after it. So the host-access check of data regions has no per-region fallback and no timing to reason about, and the program can be trusted to run where it says. Three things of OpenMP's are therefore errors for good, not "not yet implemented" (`lib/CodeGen/MLIRGenOpenMP.cpp`, `LeafClauses` and `DeviceNumber`; `CodeGen/omp-target-host-errors.m`):
+- *`if` on a target construct,* `target`, its combined forms and `target data`, whose false condition runs the region on the host from the host's copies of arrays that a data region keeps on the device. An if-then-else between a target region and a host goal says the same in the language, where the check sees both. An `if` that names another leaf of a combined construct, `if(parallel: C)`, chooses only between parallel and sequential on the device, and an `if` on a host construct moves no data; both stay "not yet implemented".
+- *`nowait` on a target construct,* which lets the host go on while the device still uses the arrays. Work runs at the same time in GPU processes, which own their arrays and trade copies by messages (GPU processes).
+- *A device clause that names the host:* OpenMP 5.2's `omp_initial_device`, its value -1 or any negative number, and `omp_get_initial_device`, as written, at compile time; a variable that holds one of them, or, in a program with an image, the initial device's number, when the region starts, as a software error (`runtime/offload.cpp`, `merk_device_is_host`; `CodeGen/omp-target-device-host.m` and its GPU run). A program without an image runs every region on the host and takes the numbers as given, as the sequential build ignores the clause.
+
+Rejected: supporting them with the check in step: an `if` whose condition is not constant made host code for the check, and `nowait` regions joined before any host use. Both keep a guarantee only by making the check reason about which regions run where and when, which the language can say plainly with an if-then-else and with processes.
 
 **Open question:** `array2d`, which is flat too, with sections of rows or blocks.
 
@@ -3793,14 +3800,16 @@ variable bound before the directive; a stock compiler reads the clause as a
 comment, so such a variable should have another use, or it warns of a singleton.
 Other terms and `ancestor` are reported as not yet implemented. A number the
 machine does not have stops the program in libomptarget, with or without
-`OMP_TARGET_OFFLOAD=MANDATORY`. Only device 0 has been run, on this machine's
+`OMP_TARGET_OFFLOAD=MANDATORY`. A number that names the host is an error,
+at compile time when written and when the region starts for a variable
+(Target regions, "No if and no nowait"). Only device 0 has been run, on this machine's
 one GPU.
 
 **Using several devices at once.** A target region blocks the thread that
 launches it, so `main` alone runs one at a time. Two ways are open with
 `device(N)`: regions launched from the threads of `omp.parallel`, or from
-Merkurius processes, once the scheduler exists (`target nowait` belongs with
-it). The rest of a node with several GPUs is still to do: each GPU as a place
+Merkurius processes, once the scheduler exists (`nowait` is not supported,
+Target regions, "No if and no nowait"). The rest of a node with several GPUs is still to do: each GPU as a place
 of its own, with a place table and a stable identity, and a direct path between
 two GPUs, which goes through the host's mailboxes today. A mailbox's ring has
 one device at a time (above).

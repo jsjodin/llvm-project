@@ -733,9 +733,9 @@ Still open:
   it is built on.
 - **The second copy of a sent array** on the host.
 - **From the device straight to a network card,** not designed.
-- **`target nowait`** is not supported by merkc; it comes with the CPU's
-  scheduler, since a region that does not block its thread needs the process
-  that started it to wait for it somewhere.
+- **`target nowait`** is not supported, decided 2026-12-06 (design document,
+  Target regions, "No if and no nowait"): a target region ends before the
+  goal after it, and GPU processes give the asynchrony.
 - **A GPU runtime of our own,** persistent kernels with a scheduler of GPU
   processes, is to be designed.
 - **Unified shared memory** for arrays (design document), and the ring's cost on
@@ -11173,9 +11173,12 @@ holes, and the rest is a stated promise. Found and closed:
   libomptarget chooses the fallback for the whole program, not per region,
   as a build for another GPU on the gfx1030 showed: the data region and its
   regions all ran on the host, with the right result. So the default closes
-  a silent slowdown, not a wrong answer. An `if` clause would let one region
-  fall back; when it is implemented, such a region is host code for the
-  check.
+  a silent slowdown, not a wrong answer.
+- `if` and `nowait` on target constructs, and a device clause that names the
+  host, are not supported, decided by the user the same day: a target
+  construct's code and data go together (design document, Target regions,
+  "No if and no nowait"). They were the remaining ways for one region to run
+  on the host, or for the host to run beside a region.
 
 ### The four cases
 
@@ -11398,9 +11401,10 @@ wait (above). Step 0, the region's end on the exception path, step 1, the
 host-touch analysis, and step 2, the `no_host_access` attribute of
 `foreign_proc`s, are built (design document, Target regions, "Data regions").
 
-3. The table of owned arrays, with its error, testable on one GPU with a
-   target region on the initial device, `device(omp_get_initial_device())`,
-   as the second device.
+3. The table of owned arrays, with its error. It was to be tested on one
+   GPU with the initial device as the second device; since a device clause
+   may no longer name the host (2026-12-06), it needs two GPUs, as on the
+   gfx90a system.
 4. The parallel loop's scope for sections. Cases 2 to 4 on two devices need
    the shared gfx90a system, on two dies, pinned.
 5. Later: the static check of affine sections.

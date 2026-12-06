@@ -915,6 +915,11 @@ private:
   std::optional<mlir::Value> IntegerClause(const omp::Leaf &, llvm::omp::Clause id,
       llvm::StringRef what, const ProcedureBody &, parser::CharBlock at,
       mlir::Location);
+  // The leaf's device clause (IntegerClause), which may not name the host:
+  // a target construct's code and data go together (design document,
+  // Target regions, "No if and no nowait").
+  std::optional<mlir::Value> DeviceNumber(const omp::Leaf &,
+      const ProcedureBody &, parser::CharBlock at, mlir::Location);
   // The value of an integer clause's argument (IntegerClause), or nothing
   // after an error.
   std::optional<mlir::Value> IntegerTerm(const parser::DataTerm &,

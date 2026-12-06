@@ -1307,6 +1307,24 @@ __attribute__((constructor(100))) static void MakeOffloadMandatory() {
 #pragma GCC diagnostic pop
 #endif
 
+// Whether a device clause's number, a variable's, names the host, where a
+// target region does not run (design document, Target regions, "No if and
+// no nowait"): OpenMP 5.2's omp_initial_device, -1, or another negative
+// number, and in a program with an image, omp_get_initial_device's number.
+// A program without one runs its regions on the host whatever the number,
+// so it takes the numbers as given, as the sequential build does.
+extern "C" int omp_get_initial_device(void) __attribute__((weak));
+
+extern "C" std::int64_t merk_device_is_host(std::int64_t device) {
+  if (device < 0) {
+    return 1;
+  }
+  const char *start{__start_llvm_offload_entries};
+  const char *stop{__stop_llvm_offload_entries};
+  return start != stop && omp_get_initial_device &&
+      device == omp_get_initial_device();
+}
+
 // At start-up, before any region runs.
 // A program that ends by C's exit while a target region or a GPU process
 // runs, as a foreign_proc may end it, ends as ExitProgram ends it: without

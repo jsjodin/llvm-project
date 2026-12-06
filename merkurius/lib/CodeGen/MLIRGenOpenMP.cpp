@@ -1261,8 +1261,8 @@ void MerkGenerator::OmpLoop(const Body &goal, const ProcedureBody &body) {
         IntegerConstant(builder_.getI64Type(), loop->step, loc)};
   }
   forgetBounds();
-  std::optional<mlir::Value> device{IntegerClause(queue->front(),
-      llvm::omp::OMPC_device, "device number", body, at, loc)};
+  std::optional<mlir::Value> device{
+      DeviceNumber(queue->front(), body, at, loc)};
   if (!device) {
     return;
   }
@@ -1888,8 +1888,31 @@ bool MerkGenerator::GroupPrivateClause(const omp::ConstructQueue &queue,
 bool MerkGenerator::LeafClauses(const omp::Leaf &leaf, parser::CharBlock at,
     const omp::ClauseTable &table) {
   std::string directive{parser::EnumToString(leaf.id)};
+  // A target construct's code and data go together (design document,
+  // Target regions, "No if and no nowait"): its goal runs on the device it
+  // names, and ends before the goal after it. `if` would run one region on
+  // the host, from the host's copies of arrays that a data region keeps on
+  // the device, and `nowait` would let the host go on while the device
+  // still uses them. Work runs concurrently in GPU processes instead.
+  bool target{llvm::is_contained(
+      {llvm::omp::OMPD_target, llvm::omp::OMPD_target_data,
+          llvm::omp::OMPD_target_enter_data, llvm::omp::OMPD_target_exit_data,
+          llvm::omp::OMPD_target_update},
+      leaf.id)};
   for (const parser::OmpClause *clause : leaf.clauses) {
     llvm::omp::Clause id{omp::ClauseId(*clause)};
+    if (target && id == llvm::omp::OMPC_if) {
+      Error(at,
+          "the if clause is not supported on the %s directive: a target region runs on its device, so that its code and its data go together; choose between two goals with an if-then-else instead"_err_en_US,
+          directive);
+      return false;
+    }
+    if (target && id == llvm::omp::OMPC_nowait) {
+      Error(at,
+          "the nowait clause is not supported on the %s directive: a target region ends before the goal after it, so that the host never uses arrays that the device still uses; to run work at the same time, use GPU processes"_err_en_US,
+          directive);
+      return false;
+    }
     omp::ClauseStatus status{omp::StatusOf(table, leaf.id, id, false)};
     assert(status != omp::ClauseStatus::Unlisted &&
         "a clause that the decomposition allows is in the clause lists");
@@ -1976,8 +1999,8 @@ void MerkGenerator::Omp(const Body &goal, const ProcedureBody &body) {
             semantics::DeterminismName(it->second));
     return;
   }
-  std::optional<mlir::Value> device{IntegerClause(queue->front(),
-      llvm::omp::OMPC_device, "device number", body, at, Location(goal.tokens))};
+  std::optional<mlir::Value> device{
+      DeviceNumber(queue->front(), body, at, Location(goal.tokens))};
   if (!device) {
     return;
   }
@@ -2107,6 +2130,57 @@ std::optional<mlir::Value> MerkGenerator::IntegerClause(const omp::Leaf &leaf,
     return std::nullopt;
   }
   return IntegerTerm(clause->arguments.front(), what, body, at, loc);
+}
+
+// OpenMP names the host as a device in three ways, which would run the
+// region there, from the host's copies of the arrays that a data region
+// keeps on the GPU: omp_initial_device (OpenMP 5.2), -1; the number that
+// omp_get_initial_device gives; and, with an image, the number of devices.
+// The first two are rejected as written, and a variable is checked when the
+// region starts (runtime/offload.cpp, merk_device_is_host).
+std::optional<mlir::Value> MerkGenerator::DeviceNumber(const omp::Leaf &leaf,
+    const ProcedureBody &body, parser::CharBlock at, mlir::Location loc) {
+  static constexpr auto host{
+      "the device clause names the host, where a target region does not run: its code and its data go together on a GPU; drop the target directive to run the goal on the host"_err_en_US};
+  for (const parser::OmpClause *c : leaf.clauses) {
+    const auto *generic{std::get_if<const parser::OmpGenericClause *>(c)};
+    if (!generic || (*generic)->id != llvm::omp::OMPC_device ||
+        (*generic)->arguments.size() != 1) {
+      continue;
+    }
+    const parser::DataTerm &number{(*generic)->arguments.front()};
+    if (const auto *functor{std::get_if<const parser::FunctorData *>(&number)};
+        functor &&
+        llvm::is_contained({"omp_initial_device", "omp_get_initial_device"},
+            (*functor)->name->name)) {
+      Error(at, host);
+      return std::nullopt;
+    }
+    if (const auto *literal{std::get_if<const parser::Literal *>(&number)}) {
+      std::int64_t value;
+      if ((*literal)->kind == parser::LiteralKind::Integer &&
+          !(*literal)->text.getAsInteger(10, value) && value < 0) {
+        Error(at, host);
+        return std::nullopt;
+      }
+    }
+  }
+  std::optional<mlir::Value> device{IntegerClause(
+      leaf, llvm::omp::OMPC_device, "device number", body, at, loc)};
+  if (!device || !*device || device->getDefiningOp<mlir::arith::ConstantOp>()) {
+    return device;
+  }
+  mlir::Value number{Coerce(*device, builder_.getI64Type(), loc)};
+  mlir::Value isHost{merk::ForeignCallOp::create(builder_, loc,
+      mlir::TypeRange{builder_.getI64Type()}, "merk_device_is_host",
+      mlir::ValueRange{number}, /*can_fail=*/false)
+          .getResult(0)};
+  merk::ThrowIfOp::create(builder_, loc,
+      mlir::arith::CmpIOp::create(builder_, loc, mlir::arith::CmpIPredicate::ne,
+          isHost, IntegerConstant(builder_.getI64Type(), 0, loc)),
+      "Software Error: target: the device number names the host, where a "
+      "target region does not run");
+  return device;
 }
 
 std::optional<mlir::Value> MerkGenerator::IntegerTerm(
@@ -2412,8 +2486,7 @@ void MerkGenerator::TargetData(const Body &goal, const ProcedureBody &body,
     Error(at, "a target data directive must have a map clause"_err_en_US);
     return;
   }
-  std::optional<mlir::Value> device{IntegerClause(
-      leaf, llvm::omp::OMPC_device, "device number", body, at, loc)};
+  std::optional<mlir::Value> device{DeviceNumber(leaf, body, at, loc)};
   if (!device) {
     return;
   }

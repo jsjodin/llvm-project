@@ -62,7 +62,8 @@ section(!A) :-
     %$omp target data map(tofrom: A(0 .. 1))
     up(!A).
 
-% CHECK: :[[@LINE+3]]:5: error: not yet implemented: code generation for the if clause of the target data directive
+% Not supported, as on every target construct (omp-target-host-errors.m).
+% CHECK: :[[@LINE+3]]:5: error: the if clause is not supported on the target data directive: a target region runs on its device, so that its code and its data go together; choose between two goals with an if-then-else instead
 :- pred clause(array(int)::array_di, array(int)::array_uo) is det.
 clause(!A) :-
     %$omp target data map(tofrom: A) if(1)
