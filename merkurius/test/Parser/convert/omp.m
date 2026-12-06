@@ -180,3 +180,36 @@ locked(X, Y) :-
 % CHECK-NEXT: | | | | | | | | arguments:
 % CHECK-NEXT: | | | | | | | | | Literal 2
 % CHECK-NEXT: | | | | | goal: Unification
+
+% A modifier before an operator expression: `:` binds tighter than `>` and
+% `+`, so the term is (parallel : N) > 2, from which the converter takes the
+% modifier and the condition N > 2, as OpenMP reads it.
+:- pred modified(int::in, int::out) is det.
+
+modified(N, S) :-
+    %$omp parallel do if(parallel: N > 2) num_threads(strict: N + 1)
+    S = N.
+% CHECK:      | | | | | | OmpGenericClause
+% CHECK-NEXT: | | | | | | | id: if
+% CHECK-NEXT: | | | | | | | modifiers:
+% CHECK-NEXT: | | | | | | | | FunctorData
+% CHECK-NEXT: | | | | | | | | | name: SymName parallel
+% CHECK-NEXT: | | | | | | | | | arguments:
+% CHECK-NEXT: | | | | | | | arguments:
+% CHECK-NEXT: | | | | | | | | FunctorData
+% CHECK-NEXT: | | | | | | | | | name: SymName >
+% CHECK-NEXT: | | | | | | | | | arguments:
+% CHECK-NEXT: | | | | | | | | | | Variable N
+% CHECK-NEXT: | | | | | | | | | | Literal 2
+% CHECK-NEXT: | | | | | | OmpGenericClause
+% CHECK-NEXT: | | | | | | | id: num_threads
+% CHECK-NEXT: | | | | | | | modifiers:
+% CHECK-NEXT: | | | | | | | | FunctorData
+% CHECK-NEXT: | | | | | | | | | name: SymName strict
+% CHECK-NEXT: | | | | | | | | | arguments:
+% CHECK-NEXT: | | | | | | | arguments:
+% CHECK-NEXT: | | | | | | | | FunctorData
+% CHECK-NEXT: | | | | | | | | | name: SymName +
+% CHECK-NEXT: | | | | | | | | | arguments:
+% CHECK-NEXT: | | | | | | | | | | Variable N
+% CHECK-NEXT: | | | | | | | | | | Literal 1

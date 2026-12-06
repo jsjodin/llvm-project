@@ -73,16 +73,49 @@ struct Arguments {
   bool colon{false};
 };
 
-Arguments SplitArguments(llvm::ArrayRef<const Term *> arguments) {
+bool IsInfix(const Term *t, llvm::StringRef name) {
+  const auto *compound{llvm::dyn_cast<CompoundTerm>(t)};
+  return compound && compound->form() == CompoundForm::Infix &&
+      Arity(*compound) == 2 && (name.empty() || FunctorName(*compound) == name);
+}
+
+// M and X of an argument that begins M : X. `:` binds tighter than the
+// comparisons and the arithmetic, so if(parallel: N > 2) reads as
+// (parallel : N) > 2: the M : X is the leftmost operand of an operator
+// expression, which is rebuilt with X in its place, as N > 2.
+std::optional<std::pair<const Term *, const Term *>> LeadingModifier(
+    const Term *t, ParseTreeArena &arena) {
+  if (!IsInfix(t, "")) {
+    return std::nullopt;
+  }
+  const auto &compound{llvm::cast<CompoundTerm>(*t)};
+  if (FunctorName(compound) == ":") {
+    return std::pair{compound.arguments()[0], compound.arguments()[1]};
+  }
+  auto inner{LeadingModifier(compound.arguments()[0], arena)};
+  if (!inner) {
+    return std::nullopt;
+  }
+  const Term *arguments[]{inner->second, compound.arguments()[1]};
+  return std::pair{inner->first,
+      static_cast<const Term *>(arena.Make<CompoundTerm>(
+          TokenRange{inner->second->tokens().first, compound.tokens().last},
+          compound.functor(),
+          arena.SaveArray(llvm::ArrayRef<const Term *>(arguments)),
+          CompoundForm::Infix))};
+}
+
+Arguments SplitArguments(
+    llvm::ArrayRef<const Term *> arguments, ParseTreeArena &arena) {
   Arguments split;
   for (const Term *argument : arguments) {
-    const auto *compound{llvm::dyn_cast<CompoundTerm>(argument)};
-    if (!split.colon && compound && FunctorName(*compound) == ":" &&
-        Arity(*compound) == 2 && compound->form() == CompoundForm::Infix) {
+    auto modifier{
+        split.colon ? std::nullopt : LeadingModifier(argument, arena)};
+    if (modifier) {
       split.modifiers.append(split.rest.begin(), split.rest.end());
       split.rest.clear();
-      split.modifiers.push_back(compound->arguments()[0]);
-      split.rest.push_back(compound->arguments()[1]);
+      split.modifiers.push_back(modifier->first);
+      split.rest.push_back(modifier->second);
       split.colon = true;
     } else {
       split.rest.push_back(argument);
@@ -427,7 +460,7 @@ std::optional<OmpClause> DirectiveConverter::Clause(std::uint32_t &at) {
         "'%s' is not an OpenMP clause"_err_en_US, name);
     return std::nullopt;
   }
-  Arguments split{SplitArguments(argumentTerms)};
+  Arguments split{SplitArguments(argumentTerms, state_.arena)};
   switch (id) {
   case llvm::omp::Clause::OMPC_schedule: {
     if (split.rest.empty() || split.rest.size() > 2) {
