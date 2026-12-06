@@ -5601,6 +5601,13 @@ llvm::LogicalResult Lowerer::FreeValue(
   } else if (mlir::isa<merk::RecordType>(type)) {
     // A record by value holds no pointer.
     return llvm::success();
+  } else if (auto term{mlir::dyn_cast<merk::TermType>(type)};
+      term && !LayoutOf(type) &&
+      term.getName().starts_with("process.mailbox(")) {
+    // A mailbox is process.mailbox's cell, untagged, though its type is
+    // abstract outside the library (MLIRGenOpenMP.cpp, FlatCell): a
+    // received one is its message's block.
+    cell = value;
   } else if (mlir::isa<merk::TermType>(type)) {
     const TermLayout *layout{LayoutOf(type)};
     if (!layout) {

@@ -1,0 +1,6 @@
+process-gpu-mailbox-message.m's answerer spawned on the machine's GPU: it
+receives three mailboxes, answers on each, and frees each after.
+REQUIRES: amdgpu-gpu
+
+RUN: merkc -O2 -fprocess-declarations --offload-arch=%offload-arch %libomp-flags %S/process-gpu-mailbox-message.m -o %t2
+RUN: %gpu-env timeout -k 1 60 %t2 gpu | FileCheck %S/process-gpu-mailbox-message.m --check-prefix=OUTPUT --match-full-lines --strict-whitespace
