@@ -31,6 +31,7 @@
 :- pred main(io::di, io::uo) is det.
 :- implementation.
 :- import_module array, float, int, list, process, string.
+:- import_module time.
 
 :- type pair_at
     --->    pair_at(place, place).    % The source's place, the sink's.
@@ -77,9 +78,9 @@ sink_body(Words, Count, Report, Self, !IO) :-
     receive(Self, any, infinity, _, !IO),
     send(Report, -1, !IO),
     take(Self, Words, 1, 0, First, !IO),
-    now(Start, !IO),
+    time.monotonic_nanoseconds(Start, !IO),
     take(Self, Words, Count - 1, First, Right, !IO),
-    now(End, !IO),
+    time.monotonic_nanoseconds(End, !IO),
     send(Report, Right, !IO),
     send(Report, Start, !IO),
     send(Report, End, !IO).
@@ -196,10 +197,10 @@ measure(Workers, Mib, Name, Pairs, Words, !IO) :-
     N = list.length(Pairs),
     Count = int.max(2, int.min(20000, Mib * 1048576 / 8 / Words / N)),
     list.map_foldl(start_pair(Workers, Words, Count), Pairs, Started, !IO),
-    now(Start, !IO),
+    time.monotonic_nanoseconds(Start, !IO),
     list.foldl(go, Started, !IO),
     list.map_foldl(finish, Started, Ended, !IO),
-    now(End, !IO),
+    time.monotonic_nanoseconds(End, !IO),
     Right = list.foldl((func(ended(_, R, _, _), T) = T + R), Ended, 0),
     Each = 8 * Words * (Count - 1),
     Rate = list.foldl(
@@ -272,19 +273,6 @@ finish(started(_, Report, Place), Ended, !IO) :-
 
 :- pragma foreign_decl("C", "
 #include <stdio.h>
-#include <time.h>
-").
-
-    % Nanoseconds by the steady clock: the host's, or a GPU's in a GPU
-    % process (runtime/device, Now).
-:- pred now(int::out, io::di, io::uo) is det.
-:- pragma foreign_proc("C",
-    now(Nanoseconds::out, _IO0::di, _IO::uo),
-    [will_not_call_merkurius, promise_pure, thread_safe],
-"
-    struct timespec ts;
-    clock_gettime(CLOCK_MONOTONIC, &ts);
-    Nanoseconds = (MR_Integer) ts.tv_sec * 1000000000 + ts.tv_nsec;
 ").
 
 :- pred report(string::in, int::in, int::in, int::in, float::in, float::in,

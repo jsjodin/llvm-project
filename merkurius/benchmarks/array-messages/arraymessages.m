@@ -25,6 +25,7 @@
 :- pred main(io::di, io::uo) is det.
 :- implementation.
 :- import_module array, bool, int, list, maybe, process, string.
+:- import_module time.
 
 :- type arrays == array(int).
 
@@ -228,25 +229,25 @@ is_gpu("gpu-local").
 :- pred sending(string::in, mailbox(arrays)::in, int::in, int::in,
     int::out, io::di, io::uo) is det.
 sending(Where, To, Words, Rounds, Nanoseconds, !IO) :-
-    now(T0, !IO),
+    time.monotonic_nanoseconds(T0, !IO),
     ( if is_gpu(Where) then
         send_on_gpu(To, Words, Rounds, !IO)
     else
         send_arrays(To, Words, Rounds, !IO)
     ),
-    now(T1, !IO),
+    time.monotonic_nanoseconds(T1, !IO),
     Nanoseconds = T1 - T0.
 
 :- pred receiving(string::in, mailbox(arrays)::in, int::in, int::in,
     int::out, int::out, io::di, io::uo) is det.
 receiving(Where, From, Words, Rounds, Right, Nanoseconds, !IO) :-
-    now(T0, !IO),
+    time.monotonic_nanoseconds(T0, !IO),
     ( if is_gpu(Where) then
         receive_on_gpu(From, Words, Rounds, Right, !IO)
     else
         receive_arrays(From, Words, Rounds, 0, Right, !IO)
     ),
-    now(T1, !IO),
+    time.monotonic_nanoseconds(T1, !IO),
     Nanoseconds = T1 - T0.
 
     % Node 1 sends. Node 2 counts them and answers, and the time includes
@@ -258,11 +259,11 @@ measure_to(Where, Remote, Commands, To, From, Words, Rounds, !IO) :-
     sending(Where, To, Words, 0, Empty, !IO),
     (
         Remote = yes,
-        now(T0, !IO),
+        time.monotonic_nanoseconds(T0, !IO),
         send(Commands, array.from_list([1, Words, Rounds]), !IO),
         sending(Where, To, Words, Rounds, _, !IO),
         receive(From, any, after(60000), Answer, !IO),
-        now(T1, !IO),
+        time.monotonic_nanoseconds(T1, !IO),
         Time = T1 - T0,
         ( if Answer = message(A) then Right = A ^ elem(0) else Right = -1 )
     ;
@@ -293,17 +294,6 @@ measure_from(Where, Remote, Commands, To, From, Words, Rounds, !IO) :-
 
 :- pragma foreign_decl("C", local, "
 #include <stdio.h>
-#include <time.h>
-").
-
-:- pred now(int::out, io::di, io::uo) is det.
-:- pragma foreign_proc("C",
-    now(Nanoseconds::out, _IO0::di, _IO::uo),
-    [will_not_call_merkurius, promise_pure, thread_safe],
-"
-    struct timespec ts;
-    clock_gettime(CLOCK_MONOTONIC, &ts);
-    Nanoseconds = (MR_Integer) ts.tv_sec * 1000000000 + ts.tv_nsec;
 ").
 
 :- pred report(string::in, string::in, int::in, int::in, int::in, int::in,

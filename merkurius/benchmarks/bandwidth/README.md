@@ -30,7 +30,7 @@ kernels as unique arrays, updated in place; a kernel reads the others as
 `array_ui`. The runs are under `%$omp target data map(tofrom: A, B, C)`, so
 the arrays are copied to the device once, before the runs, and back once,
 after them, and each kernel's own map finds them there and copies nothing.
-The program times each kernel with `clock_gettime`, and leaves
+The program times each kernel with the monotonic clock, and leaves
 out each kernel's first run, as BabelStream does. Its bandwidth is from its
 fastest run, in MB/s (10^6 bytes).
 

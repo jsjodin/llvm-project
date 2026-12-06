@@ -24,18 +24,7 @@
 :- import_module io.
 :- pred main(io::di, io::uo) is det.
 :- implementation.
-:- import_module float, int, list, process, string.
-
-:- pragma foreign_decl("C", local, "#include <time.h>").
-
-:- pred now(int::out, io::di, io::uo) is det.
-:- pragma foreign_proc("C", now(T::out, _IO0::di, _IO::uo),
-    [will_not_call_merkurius, promise_pure, thread_safe],
-"
-    struct timespec t;
-    clock_gettime(CLOCK_MONOTONIC, &t);
-    T = (MR_Integer) t.tv_sec * 1000000000 + t.tv_nsec;
-").
+:- import_module float, int, list, process, string, time.
 
     % Waits for a message, then tells Done the sum of its arguments.
 :- process waiter(mailbox(int), int, int, int, int) receives int.
@@ -109,11 +98,11 @@ batches(Left, Batch, Done, !Spawning, !Waiting, !IO) :-
         true
     else
         K = int.min(Left, Batch),
-        now(T0, !IO),
+        time.monotonic_nanoseconds(T0, !IO),
         spawn_gpu(K, Done, !IO),
-        now(T1, !IO),
+        time.monotonic_nanoseconds(T1, !IO),
         collect(K, Done, !IO),
-        now(T2, !IO),
+        time.monotonic_nanoseconds(T2, !IO),
         !:Spawning = !.Spawning + T1 - T0,
         !:Waiting = !.Waiting + T2 - T1,
         batches(Left - K, Batch, Done, !Spawning, !Waiting, !IO)
@@ -133,12 +122,12 @@ main(!IO) :-
         string.to_int(CountText, Count)
     then
         new_mailbox(Done, !IO),
-        now(T0, !IO),
+        time.monotonic_nanoseconds(T0, !IO),
         spawn_all(How, Count, Done, [], Boxes, !IO),
-        now(T1, !IO),
+        time.monotonic_nanoseconds(T1, !IO),
         tell_all(Boxes, !IO),
         collect(Count, Done, !IO),
-        now(T2, !IO),
+        time.monotonic_nanoseconds(T2, !IO),
         io.write_string(string.format(
             "%s %d: spawn %s us each; message and end %s us each\n",
             [s(HowText), i(Count), s(us(T1 - T0, Count)),
@@ -152,9 +141,9 @@ main(!IO) :-
         new_mailbox(Done, !IO),
         % The first spawn starts the module's kernel, which is not timed.
         batches(1, 1, Done, 0, _, 0, _, !IO),
-        now(T0, !IO),
+        time.monotonic_nanoseconds(T0, !IO),
         batches(Count, Batch, Done, 0, Spawning, 0, Waiting, !IO),
-        now(T1, !IO),
+        time.monotonic_nanoseconds(T1, !IO),
         io.write_string(string.format(
             "gpu %d in batches of %d: %s us a spawn and its reply; " ++
             "the spawn's call %s us, the wait %s us\n",

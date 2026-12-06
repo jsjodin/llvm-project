@@ -30,6 +30,9 @@
 :- pred main(io::di, io::uo) is det.
 :- implementation.
 :- import_module array, float, int, list, process, string.
+:- import_module maybe.
+:- import_module time.
+:- import_module uint64.
 
     % What the source receives: the middle process's mailbox, first; then,
     % with feedback, frame F's checksum.
@@ -46,8 +49,7 @@
 :- type outcome
     --->    outcome(int, float, float).
 
-    % A pipeline's settings, which the processes take as integers, as a
-    % GPU process kind takes no records yet: the cells of a frame, the rounds of a stage's
+    % A pipeline's settings: the cells of a frame, the rounds of a stage's
     % work on a cell, the frames, and the frames in flight with feedback, 0
     % for none.
 :- type settings
@@ -70,18 +72,16 @@ main(!IO) :-
         Words >= 1, Work >= 0, Frames >= 2, Feedback >= 0, Single >= 0
     then
         header(Words, Work, Frames, Feedback, Single, !IO),
+        S = settings(Words, Work, Frames, Feedback),
         new_mailbox(Me, !IO),
         ( if Single = 1 then
             set_worker_teams(Where, share(1), !IO),
-            spawn(Where, single(Me, Words, Work, Frames, Feedback), _, !IO)
+            spawn(Where, single(Me, S), _, !IO)
         else
             set_worker_teams(Where, share(3), !IO),
-            spawn(Where, source(Words, Work, Frames, Feedback), Source,
-                !IO),
-            spawn(Where, sink(Me, Source, Words, Work, Frames, Feedback),
-                Sink, !IO),
-            spawn(Where, middle(Sink, Words, Work, Frames, Feedback),
-                Middle, !IO),
+            spawn(Where, source(S), Source, !IO),
+            spawn(Where, sink(Me, Source, S), Sink, !IO),
+            spawn(Where, middle(Sink, S), Middle, !IO),
             send(Source, next(Middle), !IO)
         ),
         receive(Me, any, after(600000), R, !IO),
@@ -102,10 +102,9 @@ main(!IO) :-
 % The processes.
 
     % Makes each frame and does the first stage's work on it.
-:- process source(int, int, int, int) receives to_source on gpu.
+:- process source(settings) receives to_source on gpu.
 
-source(Words, Work, Frames, Feedback, Self, !IO) :-
-    S = settings(Words, Work, Frames, Feedback),
+source(S, Self, !IO) :-
     receive(Self, any, infinity, R, !IO),
     ( if R = message(next(Next)) then
         produce(S, Self, Next, 0, !IO)
@@ -133,10 +132,9 @@ produce(S, Self, Next, F, !IO) :-
     ).
 
     % The second stage.
-:- process middle(mailbox(frame), int, int, int, int) receives frame on gpu.
+:- process middle(mailbox(frame), settings) receives frame on gpu.
 
-middle(Next, Words, Work, Frames, Feedback, Self, !IO) :-
-    S = settings(Words, Work, Frames, Feedback),
+middle(Next, S, Self, !IO) :-
     pass(Next, S, Self, 0, !IO).
 
 :- pred pass(mailbox(frame)::in, settings::in, mailbox(frame)::in, int::in,
@@ -158,11 +156,10 @@ pass(Next, S, Self, K, !IO) :-
 
     % The third stage and the checksum, sent back to the source with
     % feedback, and the outcome to Main at the end.
-:- process sink(mailbox(outcome), mailbox(to_source), int, int, int, int)
+:- process sink(mailbox(outcome), mailbox(to_source), settings)
     receives frame on gpu.
 
-sink(Main, Source, Words, Work, Frames, Feedback, Self, !IO) :-
-    S = settings(Words, Work, Frames, Feedback),
+sink(Main, Source, S, Self, !IO) :-
     drain(Source, S, Self, 0, 0, Checksum, 0.0, First, !IO),
     now(Last, !IO),
     send(Main, outcome(Checksum, First, Last), !IO).
@@ -198,10 +195,9 @@ drain(Source, S, Self, K, Sum0, Sum, First0, First, !IO) :-
 
     % The three stages, one after another in one process, each frame in
     % turn.
-:- process single(mailbox(outcome), int, int, int, int) receives int on gpu.
+:- process single(mailbox(outcome), settings) receives int on gpu.
 
-single(Main, Words, Work, Frames, Feedback, _Self, !IO) :-
-    S = settings(Words, Work, Frames, Feedback),
+single(Main, S, _Self, !IO) :-
     array.init(int.max(S ^ feedback, 1), 0, Ring),
     whole(S, 0, 0, 0.0, Sum, First, Ring, _, !IO),
     now(Last, !IO),
@@ -294,54 +290,40 @@ results(Frames, Checksum, First, Last, !IO) :-
     write_results(Checksum, (Last - First) / float(Frames - 1), !IO).
 
 %---------------------------------------------------------------------------%
-% What C does for the program.
+% A float's bits, the clock and the environment, from the library, and
+% printf, from C.
 
 :- pragma foreign_decl("C", "#include <stdio.h>").
-:- pragma foreign_decl("C", "#include <stdlib.h>").
-:- pragma foreign_decl("C", "#include <string.h>").
-:- pragma foreign_decl("C", "#include <time.h>").
 
     % The float's bits, -0.0 as 0.0.
     %
 :- func bits(float) = int.
-:- pragma foreign_proc("C",
-    bits(F::in) = (B::out),
-    [will_not_call_merkurius, promise_pure, thread_safe],
-"
-    double y = F + 0.0;
-    memcpy(&B, &y, sizeof y);
-").
+bits(F) = uint64.cast_to_int(float.bits(F + 0.0)).
 
 :- pred now(float::out, io::di, io::uo) is det.
-:- pragma foreign_proc("C",
-    now(T::out, _IO0::di, _IO::uo),
-    [will_not_call_merkurius, promise_pure, thread_safe],
-"
-    struct timespec ts;
-    clock_gettime(CLOCK_MONOTONIC, &ts);
-    T = (double) ts.tv_sec + 1.0e-9 * (double) ts.tv_nsec;
-").
+now(T, !IO) :-
+    time.monotonic_nanoseconds(Nanoseconds, !IO),
+    T = 1.0e-9 * float(Nanoseconds).
 
     % The environment variable's value, if it is set, and otherwise Default.
 :- pred setting(string::in, int::in, int::out, io::di, io::uo) is det.
-:- pragma foreign_proc("C",
-    setting(Name::in, Default::in, Value::out, _IO0::di, _IO::uo),
-    [will_not_call_merkurius, promise_pure],
-"
-    const char *s = getenv(Name);
-    Value = s && *s ? (MR_Integer) strtol(s, NULL, 10) : Default;
-").
+setting(Name, Default, Value, !IO) :-
+    io.get_environment_var(Name, MaybeText, !IO),
+    ( if MaybeText = yes(Text), string.to_int(Text, Int) then
+        Value = Int
+    else
+        Value = Default
+    ).
 
     % PIPE_MODE: 0 for pipeline, the default, 1 for single, -1 otherwise.
 :- pred get_mode(int::out, io::di, io::uo) is det.
-:- pragma foreign_proc("C",
-    get_mode(Mode::out, _IO0::di, _IO::uo),
-    [will_not_call_merkurius, promise_pure],
-"
-    const char *s = getenv(\"PIPE_MODE\");
-    Mode = !s || !*s || strcmp(s, \"pipeline\") == 0 ? 0
-        : strcmp(s, \"single\") == 0 ? 1 : -1;
-").
+get_mode(Mode, !IO) :-
+    io.get_environment_var("PIPE_MODE", MaybeText, !IO),
+    ( if MaybeText = yes(Text), Text \= "", Text \= "pipeline" then
+        Mode = ( if Text = "single" then 1 else -1 )
+    else
+        Mode = 0
+    ).
 
 :- pred header(int::in, int::in, int::in, int::in, int::in, io::di, io::uo)
     is det.

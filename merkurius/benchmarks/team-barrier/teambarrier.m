@@ -10,8 +10,8 @@
 %
 % An arrival in round R is the message 2R, a release 2R + 1, and each team
 % counts the messages it did not expect. The rounds are timed on the host with
-% clock_gettime, less an empty region's time, which holds the launch and the
-% teams' wait for each other to start.
+% the monotonic clock, less an empty region's time, which holds the launch and
+% the teams' wait for each other to start.
 %
 % Usage: teambarrier central|tree|library TEAMS ROUNDS
 
@@ -21,6 +21,7 @@
 :- pred main(io::di, io::uo) is det.
 :- implementation.
 :- import_module int, list, process, string.
+:- import_module time.
 
 :- func warm_up = int.
 
@@ -38,13 +39,13 @@ main(!IO) :-
         new_mailbox(Reports, !IO),
         run(Kind, Teams, warm_up, Reports, !IO),
         add_up(Reports, 0, _, 0, _, !IO),
-        now(Empty0, !IO),
+        time.monotonic_nanoseconds(Empty0, !IO),
         run(Kind, Teams, 0, Reports, !IO),
-        now(Empty1, !IO),
+        time.monotonic_nanoseconds(Empty1, !IO),
         add_up(Reports, 0, _, 0, _, !IO),
-        now(T0, !IO),
+        time.monotonic_nanoseconds(T0, !IO),
         run(Kind, Teams, Rounds, Reports, !IO),
-        now(T1, !IO),
+        time.monotonic_nanoseconds(T1, !IO),
         add_up(Reports, 0, Wrong, 0, Reported, !IO),
         report(Shape, Teams, Rounds, Reported, Wrong,
             (T1 - T0) - (Empty1 - Empty0), !IO)
@@ -218,21 +219,10 @@ add_up(Box, !Sum, !Count, !IO) :-
     ).
 
 %---------------------------------------------------------------------------%
-% What C does for the program: the clock and printing.
+% What C does for the program: printing.
 
 :- pragma foreign_decl("C", local, "
 #include <stdio.h>
-#include <time.h>
-").
-
-:- pred now(int::out, io::di, io::uo) is det.
-:- pragma foreign_proc("C",
-    now(Nanoseconds::out, _IO0::di, _IO::uo),
-    [will_not_call_merkurius, promise_pure, thread_safe],
-"
-    struct timespec ts;
-    clock_gettime(CLOCK_MONOTONIC, &ts);
-    Nanoseconds = (MR_Integer) ts.tv_sec * 1000000000 + ts.tv_nsec;
 ").
 
 :- pred report(string::in, int::in, int::in, int::in, int::in, int::in,

@@ -21,6 +21,9 @@
 :- pred main(io::di, io::uo) is det.
 :- implementation.
 :- import_module array, float, int, process.
+:- import_module maybe.
+:- import_module string.
+:- import_module time.
 
     % The live cells and the sum of their indices, from the process.
 :- type outcome
@@ -176,32 +179,25 @@ results(N, Steps, T, Population, Checksum, !IO) :-
     write_results(Population, Checksum, Rate, Min, Max, Average, !IO).
 
 %---------------------------------------------------------------------------%
-% What C does for the program: the clock, the environment and printf. The
-% clock is libc's, on the device as on the host.
+% The clock and the environment, from the library, and printf, from C.
 
 :- pragma foreign_decl("C", "#include <stdio.h>").
 :- pragma foreign_decl("C", "#include <stdlib.h>").
-:- pragma foreign_decl("C", "#include <time.h>").
 
 :- pred now(float::out, io::di, io::uo) is det.
-:- pragma foreign_proc("C",
-    now(T::out, _IO0::di, _IO::uo),
-    [will_not_call_merkurius, promise_pure],
-"
-    struct timespec ts;
-    clock_gettime(CLOCK_MONOTONIC, &ts);
-    T = (double) ts.tv_sec + 1.0e-9 * (double) ts.tv_nsec;
-").
+now(T, !IO) :-
+    time.monotonic_nanoseconds(Nanoseconds, !IO),
+    T = 1.0e-9 * float(Nanoseconds).
 
 % The environment variable's value, if it is set, and otherwise Default.
 :- pred setting(string::in, int::in, int::out, io::di, io::uo) is det.
-:- pragma foreign_proc("C",
-    setting(Name::in, Default::in, Value::out, _IO0::di, _IO::uo),
-    [will_not_call_merkurius, promise_pure],
-"
-    const char *s = getenv(Name);
-    Value = s && *s ? (MR_Integer) strtol(s, NULL, 10) : Default;
-").
+setting(Name, Default, Value, !IO) :-
+    io.get_environment_var(Name, MaybeText, !IO),
+    ( if MaybeText = yes(Text), string.to_int(Text, Int) then
+        Value = Int
+    else
+        Value = Default
+    ).
 
 % Exits with status 1, since io.set_exit_status is not implemented yet.
 :- pred exit_failure(io::di, io::uo) is det.

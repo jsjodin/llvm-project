@@ -12,18 +12,7 @@
 :- import_module io.
 :- pred main(io::di, io::uo) is det.
 :- implementation.
-:- import_module int, float, list, maybe, process, string.
-
-:- pragma foreign_decl("C", local, "#include <time.h>").
-
-:- pred now(int::out, io::di, io::uo) is det.
-:- pragma foreign_proc("C", now(T::out, _IO0::di, _IO::uo),
-    [will_not_call_merkurius, promise_pure, thread_safe],
-"
-    struct timespec t;
-    clock_gettime(CLOCK_MONOTONIC, &t);
-    T = (MR_Integer) t.tv_sec * 1000000000 + t.tv_nsec;
-").
+:- import_module int, float, list, maybe, process, string, time.
 
 :- pred resident_kib(int::out, io::di, io::uo) is det.
 :- pragma foreign_proc("C", resident_kib(K::out, _IO0::di, _IO::uo),
@@ -150,10 +139,10 @@ main(!IO) :-
         string.to_int(SizeText, Size)
     then
         new_mailbox(Done, !IO),
-        now(T0, !IO),
+        time.monotonic_nanoseconds(T0, !IO),
         start_workers(Count, Size, Done, !IO),
         collect(Count, Done, !IO),
-        now(T1, !IO),
+        time.monotonic_nanoseconds(T1, !IO),
         io.write_string(string.format("work %d processes of fib(%d): %s ms\n",
             [i(Count), i(Size), s(us(T1 - T0, 1000))]), !IO)
     else if
@@ -162,10 +151,10 @@ main(!IO) :-
         string.to_int(RoundsText, Rounds)
     then
         new_mailbox(Done, !IO),
-        now(T0, !IO),
+        time.monotonic_nanoseconds(T0, !IO),
         start_pairs(Count, Rounds, Done, !IO),
         collect(Count, Done, !IO),
-        now(T1, !IO),
+        time.monotonic_nanoseconds(T1, !IO),
         io.write_string(string.format("pairs %d of %d rounds: %s us a round in all\n",
             [i(Count), i(Rounds), s(us(T1 - T0, Count * Rounds))]), !IO)
     else if
@@ -174,9 +163,9 @@ main(!IO) :-
     then
         spawn(partner, Other, !IO),
         new_mailbox(Mine, !IO),
-        now(T0, !IO),
+        time.monotonic_nanoseconds(T0, !IO),
         rounds(Rounds - 1, Other, Mine, !IO),
-        now(T1, !IO),
+        time.monotonic_nanoseconds(T1, !IO),
         io.write_string(string.format("pingpong %d rounds, %s us a round\n",
             [i(Rounds), s(us(T1 - T0, Rounds))]), !IO)
     else if
@@ -189,15 +178,15 @@ main(!IO) :-
         new_mailbox(Done, !IO),
         new_mailbox(Pause, !IO),
         resident_kib(K0, !IO),
-        now(T0, !IO),
+        time.monotonic_nanoseconds(T0, !IO),
         spawn_all(Count, Bytes, Done, [], Boxes, !IO),
-        now(T1, !IO),
+        time.monotonic_nanoseconds(T1, !IO),
         yield(Pause, !IO),
-        now(T2, !IO),
+        time.monotonic_nanoseconds(T2, !IO),
         resident_kib(K1, !IO),
         tell_all(Boxes, !IO),
         collect(Count, Done, !IO),
-        now(T3, !IO),
+        time.monotonic_nanoseconds(T3, !IO),
         io.write_string(string.format(
             "spawn %d: %s us each; first run %s us each; message and end %s us each; %d KiB each\n",
             [i(Count), s(us(T1 - T0, Count)), s(us(T2 - T1 - 1000000, Count)),

@@ -1,7 +1,7 @@
 % What a GPU process's blocks cost (docs/INPROGRESS.md, Memory that a GPU
 % process gives back, f4), beside a message's round trip. A process on the
 % GPU runs each measurement's rounds and answers when they are done; the
-% host times the measurement with clock_gettime, less one round trip
+% host times the measurement with the monotonic clock, less one round trip
 % (README.md).
 %
 %   frees gpu|host alloc|malloc ROUNDS BYTES
@@ -14,6 +14,7 @@
 :- pred main(io::di, io::uo) is det.
 :- implementation.
 :- import_module array, float, int, list, process, string.
+:- import_module time.
 
 :- type task
     --->    alloc(int, int)
@@ -121,20 +122,20 @@ main(!IO) :-
         monitor(P, Downs, id, _, !IO),
         % Warms up the process and the path of a message.
         round_trips(P, Me, 100, !IO),
-        now(T0, !IO),
+        time.monotonic_nanoseconds(T0, !IO),
         round_trips(P, Me, 1000, !IO),
-        now(T1, !IO),
+        time.monotonic_nanoseconds(T1, !IO),
         Trip = (T1 - T0) / 1000,
         ( if Name = "ping" then
-            now(T2, !IO),
+            time.monotonic_nanoseconds(T2, !IO),
             round_trips(P, Me, Rounds, !IO),
-            now(T3, !IO),
+            time.monotonic_nanoseconds(T3, !IO),
             Time = T3 - T2
         else
-            now(T2, !IO),
+            time.monotonic_nanoseconds(T2, !IO),
             send(P, Task, !IO),
             receive(Me, any, infinity, _, !IO),
-            now(T3, !IO),
+            time.monotonic_nanoseconds(T3, !IO),
             Time = T3 - T2 - Trip
         ),
         io.format("%s %d rounds of %d: %.3f us a round\n",
@@ -170,14 +171,4 @@ round_trips(P, Me, N, !IO) :-
         true
     ).
 
-:- pragma foreign_decl("C", "#include <time.h>").
 
-:- pred now(int::out, io::di, io::uo) is det.
-:- pragma foreign_proc("C",
-    now(Nanoseconds::out, _IO0::di, _IO::uo),
-    [will_not_call_merkurius, promise_pure, thread_safe],
-"
-    struct timespec ts;
-    clock_gettime(CLOCK_MONOTONIC, &ts);
-    Nanoseconds = (MR_Integer) ts.tv_sec * 1000000000 + ts.tv_nsec;
-").

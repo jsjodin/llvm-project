@@ -2,7 +2,7 @@
 % the CPU (README.md). Each round, node 1 sends N and waits for N + 1. Its
 % partner is node 2, another process over TCP, or an echo thread in node 1
 % itself, which leaves TCP out. The rounds are timed on the host with
-% clock_gettime, after warm-up rounds, so that a target region's time
+% the monotonic clock, after warm-up rounds, so that a target region's time
 % includes its launch, which an empty region measures.
 %
 % Usage, one process for each node:
@@ -30,6 +30,7 @@
 :- pred main(io::di, io::uo) is det.
 :- implementation.
 :- import_module int, list, maybe, process, string.
+:- import_module time.
 
 :- func warm_up = int.
 warm_up = 100.
@@ -202,19 +203,19 @@ measure(Where, Partner, Mine, Rounds, !IO) :-
     ( if ( Where = "gpu" ; Where = "gpu-local" ) then
         on_gpu(Partner, Mine, 0, warm_up, _, !IO),
         empty_region(!IO),
-        now(Empty0, !IO),
+        time.monotonic_nanoseconds(Empty0, !IO),
         empty_region(!IO),
-        now(Empty1, !IO),
-        now(T0, !IO),
+        time.monotonic_nanoseconds(Empty1, !IO),
+        time.monotonic_nanoseconds(T0, !IO),
         on_gpu(Partner, Mine, 2 * warm_up, Rounds, InOrder, !IO),
-        now(T1, !IO),
+        time.monotonic_nanoseconds(T1, !IO),
         report(Where, Rounds, InOrder, T1 - T0, !IO),
         report_launch(Empty1 - Empty0, !IO)
     else
         exchange(Partner, Mine, 0, warm_up, 0, _, !IO),
-        now(T0, !IO),
+        time.monotonic_nanoseconds(T0, !IO),
         exchange(Partner, Mine, 2 * warm_up, Rounds, 0, InOrder, !IO),
-        now(T1, !IO),
+        time.monotonic_nanoseconds(T1, !IO),
         report(Where, Rounds, InOrder, T1 - T0, !IO)
     ).
 
@@ -335,9 +336,9 @@ processes(Where, Place, PartnerWhere, PartnerPlace, Rounds, !IO) :-
         new_mailbox(Reports, !IO),
         spawn(Place, pinger_kind(Echo, Rounds, Reports), _, !IO),
         receive(Reports, any, after(60000), Warmed, !IO),
-        now(T0, !IO),
+        time.monotonic_nanoseconds(T0, !IO),
         receive(Reports, any, after(600000), Finished, !IO),
-        now(T1, !IO),
+        time.monotonic_nanoseconds(T1, !IO),
         Name = ( if PartnerWhere = Where then Where ++ "-processes"
             else Where ++ "-" ++ PartnerWhere ++ "-processes" ),
         ( if
@@ -357,12 +358,11 @@ processes(Where, Place, PartnerWhere, PartnerPlace, Rounds, !IO) :-
     ).
 
 %---------------------------------------------------------------------------%
-% What C does for the program: the clock, printing, and the echo thread.
+% What C does for the program: printing and the echo thread.
 
 :- pragma foreign_decl("C", local, "
 #include <pthread.h>
 #include <stdio.h>
-#include <time.h>
 
 extern MR_Integer merk_mailbox_wait(MR_Integer, MR_Integer, MR_Integer,
     MR_Integer, MR_Integer, MR_Integer position, MR_Integer deadline);
@@ -404,16 +404,6 @@ static void *run_echo(void *raw)
     }
     return NULL;
 }
-").
-
-:- pred now(int::out, io::di, io::uo) is det.
-:- pragma foreign_proc("C",
-    now(Nanoseconds::out, _IO0::di, _IO::uo),
-    [will_not_call_merkurius, promise_pure, thread_safe],
-"
-    struct timespec ts;
-    clock_gettime(CLOCK_MONOTONIC, &ts);
-    Nanoseconds = (MR_Integer) ts.tv_sec * 1000000000 + ts.tv_nsec;
 ").
 
 :- pred report(string::in, int::in, int::in, int::in, io::di, io::uo) is det.

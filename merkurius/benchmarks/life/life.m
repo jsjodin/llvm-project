@@ -17,6 +17,9 @@
 :- pred main(io::di, io::uo) is det.
 :- implementation.
 :- import_module array, float, int.
+:- import_module maybe.
+:- import_module string.
+:- import_module time.
 
 main(!IO) :-
     setting("LIFE_SIZE", 4096, N, !IO),
@@ -155,16 +158,15 @@ results(N, Steps, T, Population, Checksum, !IO) :-
 
 :- pragma foreign_decl("C", "#include <stdio.h>").
 :- pragma foreign_decl("C", "#include <stdlib.h>").
-:- pragma foreign_decl("C", "#include <time.h>").
 
 :- pred setting(string::in, int::in, int::out, io::di, io::uo) is det.
-:- pragma foreign_proc("C",
-    setting(Name::in, Default::in, Value::out, _IO0::di, _IO::uo),
-    [will_not_call_merkurius, promise_pure],
-"
-    const char *s = getenv(Name);
-    Value = s && *s ? (MR_Integer) strtol(s, NULL, 10) : Default;
-").
+setting(Name, Default, Value, !IO) :-
+    io.get_environment_var(Name, MaybeText, !IO),
+    ( if MaybeText = yes(Text), string.to_int(Text, Int) then
+        Value = Int
+    else
+        Value = Default
+    ).
 
 :- pred exit_failure(io::di, io::uo) is det.
 :- pragma foreign_proc("C",
@@ -176,14 +178,9 @@ results(N, Steps, T, Population, Checksum, !IO) :-
 ").
 
 :- pred now(float::out, io::di, io::uo) is det.
-:- pragma foreign_proc("C",
-    now(T::out, _IO0::di, _IO::uo),
-    [will_not_call_merkurius, promise_pure],
-"
-    struct timespec ts;
-    clock_gettime(CLOCK_MONOTONIC, &ts);
-    T = (double) ts.tv_sec + 1.0e-9 * (double) ts.tv_nsec;
-").
+now(T, !IO) :-
+    time.monotonic_nanoseconds(Nanoseconds, !IO),
+    T = 1.0e-9 * float(Nanoseconds).
 
 :- pred header(int::in, int::in, int::in, io::di, io::uo) is det.
 :- pragma foreign_proc("C",

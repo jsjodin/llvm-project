@@ -22,6 +22,7 @@
 :- pred main(io::di, io::uo) is det.
 :- implementation.
 :- import_module float, int, list, maybe, process, string.
+:- import_module time.
 
 :- type job
     --->    job(int)
@@ -128,7 +129,7 @@ main(!IO) :-
         string.to_int(NS, N)
     then
         spawn(consumer(Report), Self, !IO),
-        now(T0, !IO),
+        time.monotonic_nanoseconds(T0, !IO),
         send_jobs(Self, Self, 1, N, !IO),
         send(Self, stop, !IO),
         finish("plain", N, Report, T0, !IO)
@@ -139,7 +140,7 @@ main(!IO) :-
     then
         spawn(consumer(Report), Self, !IO),
         send_noise(Self, 1, K, !IO),
-        now(T0, !IO),
+        time.monotonic_nanoseconds(T0, !IO),
         send_jobs(Self, Self, 1, N, !IO),
         send(Self, stop, !IO),
         finish("skip " ++ KS, N, Report, T0, !IO)
@@ -150,7 +151,7 @@ main(!IO) :-
         spawn(two_consumer(Report), Self, !IO),
         receive(Report, any, infinity, Got, !IO),
         ( if Got = message(other(Other)) then
-            now(T0, !IO),
+            time.monotonic_nanoseconds(T0, !IO),
             send_jobs(Self, Other, 1, N, !IO),
             send(Self, stop, !IO),
             finish("two", N, Report, T0, !IO)
@@ -162,7 +163,7 @@ main(!IO) :-
         string.to_int(NS, N)
     then
         spawn(receiver(Report, with_any), Self, !IO),
-        now(T0, !IO),
+        time.monotonic_nanoseconds(T0, !IO),
         send_jobs(Self, Self, 1, N, !IO),
         send(Self, stop, !IO),
         finish("any", N, Report, T0, !IO)
@@ -171,7 +172,7 @@ main(!IO) :-
         string.to_int(NS, N)
     then
         spawn(receiver(Report, with_selector), Self, !IO),
-        now(T0, !IO),
+        time.monotonic_nanoseconds(T0, !IO),
         send_jobs(Self, Self, 1, N, !IO),
         send(Self, stop, !IO),
         finish("selector", N, Report, T0, !IO)
@@ -182,7 +183,7 @@ main(!IO) :-
     then
         spawn(receiver(Report, with_selector), Self, !IO),
         send_noise(Self, 1, K, !IO),
-        now(T0, !IO),
+        time.monotonic_nanoseconds(T0, !IO),
         send_jobs(Self, Self, 1, N, !IO),
         send(Self, stop, !IO),
         finish("selector-skip " ++ KS, N, Report, T0, !IO)
@@ -219,7 +220,7 @@ send_noise(Box, I, K, !IO) :-
 
 finish(Name, N, Report, T0, !IO) :-
     receive(Report, any, infinity, Got, !IO),
-    now(T1, !IO),
+    time.monotonic_nanoseconds(T1, !IO),
     ( if Got = message(sum(Sum)) then
         io.format("%-8s %9d messages, sum %d, %.1f ns a message\n",
             [s(Name), i(N), i(Sum),
@@ -228,12 +229,3 @@ finish(Name, N, Report, T0, !IO) :-
         io.write_string("no sum from the consumer\n", !IO)
     ).
 
-:- pred now(int::out, io::di, io::uo) is det.
-:- pragma foreign_proc("C",
-    now(Nanoseconds::out, _IO0::di, _IO::uo),
-    [will_not_call_merkurius, promise_pure, thread_safe],
-"
-    struct timespec ts;
-    clock_gettime(CLOCK_MONOTONIC, &ts);
-    Nanoseconds = (MR_Integer) ts.tv_sec * 1000000000 + ts.tv_nsec;
-").

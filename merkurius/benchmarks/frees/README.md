@@ -5,7 +5,7 @@ GPU process gives back, f4), beside a message's round trip. Results are in
 the design document, "Measurements", "A GPU process's blocks".
 
 `frees.m` spawns a process on the GPU and has it run one measurement's
-rounds; the host times them with `clock_gettime` and takes away one round
+rounds; the host times them with the monotonic clock and takes away one round
 trip, measured first.
 
 | Name | Each round |

@@ -10,6 +10,8 @@
 
 :- implementation.
 :- import_module float, float32, int, list, math_float32, string.
+:- import_module maybe.
+:- import_module time.
 
 main(!IO) :-
     setting("MATH_N", 1 << 20, N, !IO),
@@ -133,26 +135,16 @@ run_tanh(N, K) = Sum :-
 ").
 
 :- pred now(float::out, io::di, io::uo) is det.
-:- pragma foreign_proc("C",
-    now(T::out, _IO0::di, _IO::uo),
-    [will_not_call_merkurius, promise_pure],
-"
-    struct timespec ts;
-    clock_gettime(CLOCK_MONOTONIC, &ts);
-    T = (double) ts.tv_sec + 1.0e-9 * (double) ts.tv_nsec;
-").
+now(T, !IO) :-
+    time.monotonic_nanoseconds(Nanoseconds, !IO),
+    T = 1.0e-9 * float(Nanoseconds).
 
     % The environment variable's value, if it is set, and otherwise Default.
 :- pred setting(string::in, int::in, int::out, io::di, io::uo) is det.
-:- pragma foreign_proc("C",
-    setting(Name::in, Default::in, Value::out, _IO0::di, _IO::uo),
-    [will_not_call_merkurius, promise_pure],
-"
-    const char *s = getenv(Name);
-    Value = s && *s ? (MR_Integer) strtol(s, NULL, 10) : Default;
-").
-
-:- pragma foreign_decl("C", "
-#include <stdlib.h>
-#include <time.h>
-").
+setting(Name, Default, Value, !IO) :-
+    io.get_environment_var(Name, MaybeText, !IO),
+    ( if MaybeText = yes(Text), string.to_int(Text, Int) then
+        Value = Int
+    else
+        Value = Default
+    ).

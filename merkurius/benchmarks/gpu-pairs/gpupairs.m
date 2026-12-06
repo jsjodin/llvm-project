@@ -24,6 +24,7 @@
 :- pred main(io::di, io::uo) is det.
 :- implementation.
 :- import_module array, int, list, process, string.
+:- import_module time.
 
     % Forwards each array to To, and ends after an empty one, which it
     % forwards too.
@@ -186,14 +187,14 @@ measure(Name, Mode, First, Back, Mib, Words, !IO) :-
     % One untimed round trip of this size.
     send(First, A, !IO),
     receive(Back, any, after(60000), _, !IO),
-    now(Start, !IO),
+    time.monotonic_nanoseconds(Start, !IO),
     ( if Mode = "ping" then
         ping(First, Back, A, Words, Rounds, 0, Right, !IO)
     else
         send_all(First, A, Rounds, !IO),
         receive_all(Back, Words, Rounds, 0, Right, !IO)
     ),
-    now(End, !IO),
+    time.monotonic_nanoseconds(End, !IO),
     report(Name, Mode, Words, Rounds, Right, End - Start, !IO).
 
 :- pred ping(mailbox(array(int))::in, mailbox(array(int))::in,
@@ -242,17 +243,6 @@ receive_all(From, Words, Rounds, !Right, !IO) :-
 
 :- pragma foreign_decl("C", "
 #include <stdio.h>
-#include <time.h>
-").
-
-:- pred now(int::out, io::di, io::uo) is det.
-:- pragma foreign_proc("C",
-    now(Nanoseconds::out, _IO0::di, _IO::uo),
-    [will_not_call_merkurius, promise_pure, thread_safe],
-"
-    struct timespec ts;
-    clock_gettime(CLOCK_MONOTONIC, &ts);
-    Nanoseconds = (MR_Integer) ts.tv_sec * 1000000000 + ts.tv_nsec;
 ").
 
 :- pred report(string::in, string::in, int::in, int::in, int::in, int::in,

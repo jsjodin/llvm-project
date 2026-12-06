@@ -59,6 +59,11 @@
 :- import_module io.
 :- pred main(io::di, io::uo) is det.
 :- implementation.
+:- import_module float.
+:- import_module maybe.
+:- import_module string.
+:- import_module time.
+:- import_module uint64.
 :- import_module array, float, int, int32, list, math, process, string,
     uint16, uint8.
 
@@ -1161,44 +1166,31 @@ results(Steps, Times, Counts, Case, Time, Wet, Volume, Checksum, Error,
         Keep / float(Steps - 1), !IO).
 
 %---------------------------------------------------------------------------%
-% What C does for the program: a float's bits, the clock, the environment
-% and printf. The clock is libc's, on the device as on the host.
+% A float's bits, the clock and the environment, from the library, and
+% printf, from C.
 
 :- pragma foreign_decl("C", "#include <stdio.h>").
 :- pragma foreign_decl("C", "#include <stdlib.h>").
-:- pragma foreign_decl("C", "#include <string.h>").
-:- pragma foreign_decl("C", "#include <time.h>").
 
     % The float's bits, -0.0 as 0.0.
     %
 :- func bits(float) = int.
-:- pragma foreign_proc("C",
-    bits(F::in) = (B::out),
-    [will_not_call_merkurius, promise_pure],
-"
-    double y = F + 0.0;
-    memcpy(&B, &y, sizeof y);
-").
+bits(F) = uint64.cast_to_int(float.bits(F + 0.0)).
 
 :- pred now(float::out, io::di, io::uo) is det.
-:- pragma foreign_proc("C",
-    now(T::out, _IO0::di, _IO::uo),
-    [will_not_call_merkurius, promise_pure],
-"
-    struct timespec ts;
-    clock_gettime(CLOCK_MONOTONIC, &ts);
-    T = (double) ts.tv_sec + 1.0e-9 * (double) ts.tv_nsec;
-").
+now(T, !IO) :-
+    time.monotonic_nanoseconds(Nanoseconds, !IO),
+    T = 1.0e-9 * float(Nanoseconds).
 
 % The environment variable's value, if it is set, and otherwise Default.
 :- pred setting(string::in, int::in, int::out, io::di, io::uo) is det.
-:- pragma foreign_proc("C",
-    setting(Name::in, Default::in, Value::out, _IO0::di, _IO::uo),
-    [will_not_call_merkurius, promise_pure],
-"
-    const char *s = getenv(Name);
-    Value = s && *s ? (MR_Integer) strtol(s, NULL, 10) : Default;
-").
+setting(Name, Default, Value, !IO) :-
+    io.get_environment_var(Name, MaybeText, !IO),
+    ( if MaybeText = yes(Text), string.to_int(Text, Int) then
+        Value = Int
+    else
+        Value = Default
+    ).
 
 % Exits with status 1.
 :- pred exit_failure(io::di, io::uo) is det.
