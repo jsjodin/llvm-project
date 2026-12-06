@@ -188,9 +188,9 @@ public:
         resolution_{resolution}, types_{types}, modes_{modes},
         determinism_{determinism}, loops_{loops}, target_{target},
         messages_{messages}, stubUnimplemented_{options.stubUnimplemented},
-        mmcUniqueness_{options.mmcUniqueness}, traceFlags_{options.traceFlags},
-        openTypes_{options.openTypes},
+        mmcUniqueness_{options.mmcUniqueness},
         mercuryMessages_{options.mercuryMessages},
+        traceFlags_{options.traceFlags}, openTypes_{options.openTypes},
         deviceLibraryDirectory_{options.deviceLibraryDirectory},
         deviceModuleDirectories_{options.deviceModuleDirectories},
         copyDeviceProcedures_{options.copyDeviceProcedures} {
