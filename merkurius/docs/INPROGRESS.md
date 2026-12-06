@@ -11157,6 +11157,26 @@ Case 1 happens on one GPU with plain OpenMP, the ground of the loops, so it is
 checked now. Until then, cases 2 to 4 stay promises, and the design document
 says that several devices are processes' work.
 
+**Review, 2026-12-06.** The line drawn: what is called checked has no silent
+holes, and the rest is a stated promise. Found and closed:
+
+- Two holes in case 1's check, each a stale host read on the GPU with no
+  error: an array returned through an `in` argument (`id(A, B) :- B = A`),
+  and a call that clobbers two arrays, where only the last one's versions
+  reached the outputs. Summaries now say which inputs each output may be;
+  the outputs of a callee whose code is not seen may be any array given.
+- `no_host_access` also promises that device work the C starts on the
+  arrays has finished when it returns, as a vendor library's stream is not
+  ordered with libomptarget's copy back.
+- Offload is mandatory by default (design document, Target regions). A
+  region falling back to the host would be case 1 by another route, but
+  libomptarget chooses the fallback for the whole program, not per region,
+  as a build for another GPU on the gfx1030 showed: the data region and its
+  regions all ran on the host, with the right result. So the default closes
+  a silent slowdown, not a wrong answer. An `if` clause would let one region
+  fall back; when it is implemented, such a region is host code for the
+  check.
+
 ### The four cases
 
 **1. The host uses a mapped array in the goal.** Reproduced on the gfx1030
@@ -11329,7 +11349,11 @@ for `to`. A section that overlaps a written section of the same array recorded
 by another iteration throws a software error naming both regions and the
 overlap, whether or not they run at the same time. The scope is cleared when
 the loop ends. The halo pattern passes, as its read and written sections are of
-different arrays. Bounds that are affine in the loop's index could be checked
+different arrays. A thread-local pointer does not reach the threads of a
+parallel loop nested in an iteration, so the scope is passed to a nested
+parallel region's threads explicitly; otherwise their regions would record
+into a scope of their own, and overlaps between the outer iterations would
+be missed. Bounds that are affine in the loop's index could be checked
 at compile time later, which removes the run-time check when they are.
 
 ### One GPU, overlapping sections
@@ -11404,7 +11428,13 @@ parallel; mmc has the same problem with `.trans_opt` files. Instead:
   polymorphic use, and a method call at an unknown instance are uses, and a
   `foreign_proc` keeps its `no_host_access` promise.
 - The importer chains them to a fixpoint, reading summaries only. A cycle
-  with no direct use is no use. No module waits for another, as device
+  with no direct use is no use. Each module's record carries the digest of
+  its own source, and the importer checks every record of a chain against
+  it, not only those of its direct imports: otherwise a module edited two
+  links away leaves a stale "no use" in place. Within one run of the driver
+  the records cannot be of different builds; in interface files they can.
+- A record also says which array outputs may be which inputs, as the
+  summaries within a module do since 2026-12-06. No module waits for another, as device
   bytecode is already written without copying other modules' procedures.
 - Where: now, in the host bytecode that the host-inlining plan's step 1 has
   the driver write when one run compiles several sources, which covers

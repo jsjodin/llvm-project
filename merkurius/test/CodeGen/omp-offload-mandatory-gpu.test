@@ -1,0 +1,22 @@
+A program built for a GPU runs its target regions there or not at all
+(runtime/offload.cpp, MakeOffloadMandatory). Built for a GPU that this
+machine does not have, the program of omp-target-data-host-write.m has no
+image for this one: without OMP_TARGET_OFFLOAD it stops at its first target
+region, where OpenMP's default mode would run it on the host without a word.
+OMP_TARGET_OFFLOAD=DEFAULT gives back that fallback, and the program prints
+what it prints on the GPU. Built for this machine's GPU, it runs there with
+the variable unset.
+REQUIRES: amdgpu-gpu
+
+RUN: merkc -O2 -fopenmp -fdo-loops --offload-arch=%other-offload-arch %libomp-flags %S/omp-target-data-host-write.m -o %t.other
+RUN: %libomp-env not --crash %t.other 2>&1 | FileCheck %s --check-prefix=MANDATORY
+RUN: %libomp-env OMP_TARGET_OFFLOAD=DEFAULT %t.other \
+RUN:   | FileCheck %S/omp-target-data-host-write.m --check-prefix=OUTPUT --match-full-lines
+
+RUN: merkc -O2 -fopenmp -fdo-loops --offload-arch=%offload-arch %libomp-flags %S/omp-target-data-host-write.m -o %t
+RUN: %libomp-env LIBOMPTARGET_INFO=1 %t 2>&1 | FileCheck %s --check-prefix=DEVICE
+
+MANDATORY: omp-target-data-host-write.m:{{[0-9]+}}:{{[0-9]+}}: omptarget fatal error 1: failure of target construct while offloading is mandatory
+
+DEVICE: omptarget device 0 info: Entering OpenMP kernel at {{.*}}omp-target-data-host-write.m:{{[0-9]+}}:{{[0-9]+}}
+DEVICE: [102, 2, 2, 2]

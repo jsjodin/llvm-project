@@ -1273,6 +1273,40 @@ extern "C" void merk_check_teams(std::int64_t teams) {
   merk_uncaught_exception(text);
 }
 
+// A program built for a GPU runs its target regions there or not at all
+// (design document, Target regions, "Offload is mandatory"). In OpenMP's
+// default mode, libomptarget runs the whole program on the host when it
+// finds no device it has an image for, as on a GPU of another architecture:
+// the results are right, the time is not, and nothing says so. So a program
+// with offload entries sets OMP_TARGET_OFFLOAD to MANDATORY, unless it is
+// set, and OMP_TARGET_OFFLOAD=DEFAULT gives back the fallback. A program
+// built without --offload-arch has no entries, so its regions, which run on
+// the host, are left as they are.
+//
+// libomp reads the variable once, when libomptarget's registration starts
+// it, in a constructor of the program's with priority 101, so this one has
+// priority 100, which GCC reserves for the implementation; the runtime is
+// the language's implementation. An entry of .preinit_array would run
+// earlier, but before libc's own initialisation, which sets environ back to
+// the array the program started with, so the variable would be lost.
+extern "C" __attribute__((weak)) const char __start_llvm_offload_entries[];
+extern "C" __attribute__((weak)) const char __stop_llvm_offload_entries[];
+
+#if defined(__GNUC__) && !defined(__clang__)
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wprio-ctor-dtor"
+#endif
+__attribute__((constructor(100))) static void MakeOffloadMandatory() {
+  const char *start{__start_llvm_offload_entries};
+  const char *stop{__stop_llvm_offload_entries};
+  if (start != stop) {
+    setenv("OMP_TARGET_OFFLOAD", "MANDATORY", 0);
+  }
+}
+#if defined(__GNUC__) && !defined(__clang__)
+#pragma GCC diagnostic pop
+#endif
+
 // At start-up, before any region runs.
 // A program that ends by C's exit while a target region or a GPU process
 // runs, as a foreign_proc may end it, ends as ExitProgram ends it: without

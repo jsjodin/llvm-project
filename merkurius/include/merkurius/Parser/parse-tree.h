@@ -2021,7 +2021,8 @@ struct ForeignProcArg {
 // attributes"). may_call_merkurius and will_not_call_merkurius may also be
 // written as mmc writes them, may_call_mercury and will_not_call_mercury.
 // no_host_access is Merkurius's: the promise that the code does not use the
-// elements of the arrays it is given, so that a target data region may pass
+// elements of the arrays it is given, and that device work it starts on
+// them has finished when it returns, so that a target data region may pass
 // it an array it maps (design document, Target regions, "Data regions").
 ENUM_CLASS(ForeignProcAttribute, MayCallMerkurius, WillNotCallMerkurius,
     PromisePure, PromiseSemipure, ThreadSafe, NotThreadSafe, MaybeThreadSafe,

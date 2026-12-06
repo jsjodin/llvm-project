@@ -112,6 +112,10 @@ if omp_dirs:
 if gpus and omp_dirs:
     config.available_features.add("amdgpu-gpu")
     config.substitutions.append(("%offload-arch", gpus[0]))
+    # %other-offload-arch is a GPU of %offload-archs that this machine does
+    # not have, for a program with no image that runs here.
+    config.substitutions.append(("%other-offload-arch",
+        "gfx90a" if gpus[0] != "gfx90a" else "gfx1030"))
     # %one-unit-mask is the fewest compute units that a test can give the
     # offload plugin's queues (LIBOMPTARGET_AMDGPU_CU_MASK) on every GPU it
     # may run on: one, or a pair on a processor with work group processors,
