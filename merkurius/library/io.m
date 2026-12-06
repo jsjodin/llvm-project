@@ -299,7 +299,18 @@ set_environment_var(Name, Value, Result, !IO) :-
     }
 ").
 
-have_set_environment_var.
+% The host can set environment variables; a GPU, whose code has no setenv,
+% cannot.
+:- pragma foreign_proc("C",
+    have_set_environment_var,
+    [will_not_call_merkurius, promise_pure, thread_safe],
+"
+#ifdef __AMDGPU__
+    SUCCESS_INDICATOR = 0;
+#else
+    SUCCESS_INDICATOR = 1;
+#endif
+").
 
 flush_output(!IO) :- flush_stream(1, !IO).
 flush_output(N, !IO) :- flush_stream(N, !IO).
