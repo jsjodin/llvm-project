@@ -371,10 +371,8 @@ mlir::Value MerkGenerator::NotedOpenWord(
   }
   // As AnnotateRoots does, a root it cannot describe is left without a
   // note, which Liveness reports.
-  if (!annotated_.contains(value) &&
-      NoteOpenRoot(
-          value, IsClosedType(type) ? type : type->arguments.front())) {
-    annotated_.insert(value);
+  if (!Noted(value, type)) {
+    NoteOpenRoot(value, IsClosedType(type) ? type : type->arguments.front());
   }
   return value;
 }
@@ -513,8 +511,8 @@ mlir::Value MerkGenerator::FromOpenWord(mlir::Value value,
     merk::GuardOp::create(builder_, loc, call.getResult(0));
     result = Coerce(call.getResult(1), represented->type, loc);
   }
-  if (!target_.options().IsDevice() && NoteRoot(result, type)) {
-    annotated_.insert(result);
+  if (!target_.options().IsDevice()) {
+    NoteRoot(result, type);
   }
   return result;
 }
@@ -902,8 +900,8 @@ bool MerkGenerator::OpenUnifyWords(mlir::Value x, mlir::Value y,
                 "merk_open_unbox", mlir::ValueRange{box}, /*can_fail=*/false)
                 .getResult(0),
             represented, loc)};
-        if (!target_.options().IsDevice() && NoteRoot(value, type)) {
-          annotated_.insert(value);
+        if (!target_.options().IsDevice()) {
+          NoteRoot(value, type);
         }
         values.push_back(value);
       }

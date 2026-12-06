@@ -463,6 +463,8 @@ private:
   // Says which type_infos describe `value` of `type`, if it needs them and
   // this code has them. Returns whether nothing more is needed.
   bool NoteRoot(mlir::Value value, const semantics::Type *type);
+  // Whether `value` of `type` has its note, or needs none.
+  bool Noted(mlir::Value value, const semantics::Type *type) const;
   // Makes the descriptors a root's type needs for the runtime to name it.
   void EnsureRootDescriptors(const semantics::Type *);
   void EnsureRootDescriptors(const semantics::Type *, llvm::StringSet<> &seen);
@@ -1203,7 +1205,11 @@ private:
   // implied mode tests their bound parts.
   llvm::DenseMap<std::pair<const ProcedureBody *, BodyVar>, const Body *>
       partialTerms_;
-  llvm::DenseSet<mlir::Value> annotated_;
+  // The types whose values need no note (NoteRoot), as they have no type
+  // variables and are not closed(T). Whether a value has its note is asked of the IR (Noted), not
+  // kept in a set of values: generation erases values, and a new one can be
+  // made at an erased one's address.
+  llvm::DenseSet<const semantics::Type *> unnotedTypes_;
   // The type_infos of types goals gave, by type variable or kGivenTypeKey on.
   // The latest of each; another branch's fails NoteRoot's region check.
   llvm::DenseMap<unsigned, mlir::Value> givenInfos_;

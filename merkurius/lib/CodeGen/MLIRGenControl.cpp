@@ -515,9 +515,17 @@ void MerkGenerator::Ite(semantics::TokenRange tokens,
     }
     Join(ite, branches, before, loc, each);
     // The condition passes the then part only the values it uses: those
-    // the condition binds for itself are local to it.
+    // the condition binds for itself are local to it. A note (AnnotateRoots)
+    // only says what a value is, for the collector, and goes with it.
     for (unsigned i = then.getNumArguments(); i-- > 0;) {
-      if (then.getArgument(i).use_empty()) {
+      mlir::BlockArgument argument{then.getArgument(i)};
+      if (llvm::all_of(argument.getUsers(), [](mlir::Operation *user) {
+            return mlir::isa<merk::RootTypeOp>(user);
+          })) {
+        for (mlir::Operation *note :
+            llvm::make_early_inc_range(argument.getUsers())) {
+          note->erase();
+        }
         then.eraseArgument(i);
         if (conditionYield) {
           conditionYield.getValuesMutable().erase(i);

@@ -838,21 +838,28 @@ void MerkGenerator::AnnotateRoots(const ProcedureBody &body) {
     if (var < body.vars.size() && value && value.getParentRegion() == here &&
         mlir::isa<merk::WordType, merk::TermType, merk::ArrayType>(
             value.getType()) &&
-        !annotated_.contains(value)) {
+        !Noted(value, body.vars[var].type)) {
       bound.push_back(var);
     }
   }
   llvm::sort(bound);
   for (BodyVar var : bound) {
+    // Another variable may be the same value.
     mlir::Value value{values_.lookup(var)};
-    if (annotated_.contains(value)) {
+    if (Noted(value, body.vars[var].type)) {
       continue;
     }
     rootTypes_.insert(body.vars[var].type);
-    if (NoteRoot(value, body.vars[var].type)) {
-      annotated_.insert(value);
-    }
+    NoteRoot(value, body.vars[var].type);
   }
+}
+
+bool MerkGenerator::Noted(
+    mlir::Value value, const semantics::Type *type) const {
+  return unnotedTypes_.contains(type) ||
+      llvm::any_of(value.getUsers(), [](mlir::Operation *user) {
+        return mlir::isa<merk::RootTypeOp>(user);
+      });
 }
 
 bool MerkGenerator::NoteRoot(mlir::Value value, const semantics::Type *type) {
@@ -873,6 +880,10 @@ bool MerkGenerator::NoteRoot(mlir::Value value, const semantics::Type *type) {
     return false;
   }
   if (variables.empty()) {
+    // A closed(T)'s value needs one as an open word only.
+    if (!IsClosedType(type)) {
+      unnotedTypes_.insert(type);
+    }
     return true;
   }
   mlir::Region *here{builder_.getBlock()->getParent()};
@@ -1628,9 +1639,6 @@ void MerkGenerator::GenerateBody(const ProcedureBody &body, bool words) {
     proc.setPublic();
   }
   values_.clear();
-  // A value of an earlier procedure may have been erased, and a new one made
-  // at its address.
-  annotated_.clear();
   openTypeInfos_.clear();
   closedWords_.clear();
   typeInfos_.clear();
@@ -1692,9 +1700,7 @@ void MerkGenerator::GenerateBody(const ProcedureBody &body, bool words) {
       values_[var] = entry->getArgument(input++);
       // Here, whatever the body makes of it.
       rootTypes_.insert(type);
-      if (NoteRoot(values_[var], type)) {
-        annotated_.insert(values_[var]);
-      }
+      NoteRoot(values_[var], type);
     }
   }
   if (words) {
