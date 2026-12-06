@@ -18,12 +18,12 @@ main(!IO) :-
     io.write_string(string.from_int(helper.first_or([1, 2], 0)), !IO).
 
 % CHECK:      imports: import_module io helper list builtin use_module string
-% CHECK-NEXT: io (io.m, {{[0-9]+}} items): import_module char list string univ builtin
+% CHECK-NEXT: io (io.m, {{[0-9]+}} items): import_module char list maybe string univ builtin
 % CHECK-NEXT: char (char.m, {{[0-9]+}} items): import_module list builtin
 % CHECK-NEXT: list (list.m, {{[0-9]+}} items): import_module builtin
 % CHECK-NEXT: builtin (builtin.m, {{[0-9]+}} items):
+% CHECK-NEXT: maybe (maybe.m, {{[0-9]+}} items): import_module list builtin
 % CHECK-NEXT: string (string.m, {{[0-9]+}} items): import_module char list builtin
 % CHECK-NEXT: univ (univ.m, {{[0-9]+}} items): import_module builtin
 % CHECK-NEXT: helper (helper.m, 2 items): import_module list builtin use_module maybe
-% CHECK-NEXT: maybe (maybe.m, {{[0-9]+}} items): import_module list builtin
 % CHECK-NOT:  {{.}}

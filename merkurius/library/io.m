@@ -1,6 +1,6 @@
 % A stub of the standard library module io, for name resolution until the
 % library is written, with its output predicates, reading lines from the
-% standard input and the exit status implemented. The
+% standard input, the exit status and the environment implemented. The
 % declarations are those of the library reference manual (22.01), less
 % those that need modules not stubbed yet; see README.md.
 
@@ -8,6 +8,7 @@
 :- interface.
 :- import_module char.
 :- import_module list.
+:- import_module maybe.
 :- import_module string.
 :- import_module univ.
 
@@ -138,12 +139,19 @@
 :- pred progname(string::in, string::out, io::di, io::uo) is det.
 :- pred command_line_arguments(list(string)::out, io::di, io::uo) is det.
 :- pred set_exit_status(int::in, io::di, io::uo) is det.
+:- pred get_environment_var(string::in, maybe(string)::out,
+    io::di, io::uo) is det.
+:- pred set_environment_var(string::in, string::in, io::di, io::uo) is det.
+:- pred set_environment_var(string::in, string::in, io.res::out,
+    io::di, io::uo) is det.
+:- pred have_set_environment_var is semidet.
 :- func make_io_error(string) = io.error.
 :- func error_message(io.error) = string.
 :- pred error_message(io.error::in, string::out) is det.
 
 :- implementation.
 
+:- import_module exception.
 :- import_module int.
 :- import_module int16.
 :- import_module int32.
@@ -164,6 +172,7 @@
 :- pragma foreign_decl("C", local, "
 #include <stdio.h>
 #include <inttypes.h>
+#include <errno.h>
 #include <stdlib.h>
 #include <string.h>
 #include <math.h>
@@ -177,6 +186,7 @@ extern MR_Integer merk_argument_count(void);
 extern MR_String merk_argument(MR_Integer);
 extern MR_Integer merk_read_line(MR_String *);
 extern void merk_set_exit_status(MR_Integer);
+extern MR_String merk_string_new(MR_Integer bytes);
 ").
 
 make_io_error(Message) = io_error(Message).
@@ -192,6 +202,66 @@ error_message(io_error(Message), Message).
 "
     merk_set_exit_status(Status);
 ").
+
+% The environment, with C's getenv and setenv. A variable's value is
+% copied, so that a later setenv cannot change a string the program holds.
+% set_environment_var/4 throws the io.error that set_environment_var/5
+% would give, as the library reference manual says it throws "an
+% exception" without saying which.
+get_environment_var(Name, Value, !IO) :-
+    getenv(Name, Found, Text, !IO),
+    Value = ( if Found = yes_value then yes(Text) else no ).
+
+:- type found
+    --->    no_value
+    ;       yes_value.
+
+:- pred getenv(string::in, found::out, string::out, io::di, io::uo) is det.
+:- pragma foreign_proc("C",
+    getenv(Name::in, Found::out, Text::out, _IO0::di, _IO::uo),
+    [will_not_call_merkurius, promise_pure],
+"
+    const char *value = getenv(Name);
+    if (value) {
+        size_t bytes = strlen(value);
+        Text = merk_string_new((MR_Integer) bytes);
+        memcpy(Text, value, bytes);
+        Found = 1;
+    } else {
+        Text = (MR_String) \"\";
+        Found = 0;
+    }
+").
+
+set_environment_var(Name, Value, !IO) :-
+    set_environment_var(Name, Value, Result, !IO),
+    (
+        Result = ok
+    ;
+        Result = error(Error),
+        throw(Error)
+    ).
+
+set_environment_var(Name, Value, Result, !IO) :-
+    setenv(Name, Value, Error, !IO),
+    Result = ( if Error = "" then ok else error(io_error(Error)) ).
+
+:- pred setenv(string::in, string::in, string::out, io::di, io::uo) is det.
+:- pragma foreign_proc("C",
+    setenv(Name::in, Value::in, Error::out, _IO0::di, _IO::uo),
+    [will_not_call_merkurius, promise_pure],
+"
+    if (setenv(Name, Value, 1) == 0) {
+        Error = (MR_String) \"\";
+    } else {
+        const char *message = strerror(errno);
+        size_t bytes = strlen(message);
+        Error = merk_string_new((MR_Integer) bytes);
+        memcpy(Error, message, bytes);
+    }
+").
+
+have_set_environment_var.
 
 :- pragma foreign_proc("C",
     flush_output(_IO0::di, _IO::uo),

@@ -24,7 +24,11 @@ command line that the runtime's `main` keeps, which returns the status
 its bytes, with its newline, kept even when they are not UTF-8, and a NUL
 an error, "null character in input", that drops the line up to it.
 `make_io_error` and `error_message` are those of an `io.error`, which is
-its message. `require.m` implements its errors with mmc's
+its message. `get_environment_var` and `set_environment_var` are C's
+`getenv` and `setenv`, on the host only, a value copied as it is read;
+`set_environment_var/4` throws the `io.error` that `/5` gives, as the
+library reference manual says it throws an exception without saying which.
+`get_environment_var_map` waits for a `map` module. `require.m` implements its errors with mmc's
 messages, but `report_lookup_error`, which is not implemented yet.
 `pair.m`, `maybe.m` and `bool.m` implement all of theirs in Mercury, `bool.m` less the `enum` instance, as there is no `enum` module yet. `list.m` implements all of its declarations in Mercury, every
 mode, with mmc's behaviour where the manual leaves it open, as found by
