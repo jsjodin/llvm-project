@@ -5099,6 +5099,27 @@ a direct message, the remote stores and the receiver's polling at
 `s_sleep`. A round between two host processes over TCP is still faster,
 19 µs. `gpu host` and `host host` do not change.
 
+What the direct path between nodes costs messages within one GPU, which do
+not use it: `benchmarks/gpu-pairs` (64 MiB) and `benchmarks/gpu-link`'s
+`A>A` (256 MiB) on the gfx1030, built with the runtime of a36bb9e77b08,
+before the path, and of 1c622eb1644c, with steps 2 to 4; three runs each,
+alternating, 2026-12-06, `MERK_GPU_PEER` unset. `merk_place` needs 118
+VGPRs instead of 114, which round to the same 120, so as many waves fit;
+its spills do not change, and its scratch grows by 16 bytes a lane in
+gpu-pairs. Median µs a message, old and new:
+
+| Row | 1 word | 256 words | 4096 words | 2^20 words |
+| --- | ---: | ---: | ---: | ---: |
+| `A-A` ping | 51.6, 50.5 | 54.7, 52.9 | 114.1, 113.5 | 19413, 18411 |
+| `A-A` stream | 30.9, 30.4 | 32.5, 32.5 | 67.6, 67.3 | 11619, 11321 |
+| `AA*4` ping | 117.3, 117.5 | 130.6, 130.3 | 241.1, 239.1 | 38841, 40306 |
+| `AA*4` stream | 27.5, 27.3 | 31.1, 30.5 | 65.9, 65.6 | 14182, 15346 |
+| `A>A` | 6.69, 6.54 | | 10.86, 10.66 | 2435, 2385 |
+
+Up to 4096 words, every row is the same or up to 3% faster with the new
+runtime, within the spread of the runs. From 2^18 words the runs vary by
+10 to 30% each, both ways. No cost shows.
+
 ### Receive goals on the host
 
 2026-11-27, on a263b380e95c with the host's receive goals compiled as a loop
