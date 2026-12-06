@@ -20,6 +20,7 @@
 :- import_module maybe.
 :- import_module string.
 :- import_module time.
+:- import_module list.
 
 main(!IO) :-
     setting("LIFE_SIZE", 4096, N, !IO),
@@ -49,7 +50,7 @@ main(!IO) :-
 usage(!IO) :-
     io.write_string("LIFE_SIZE must be at least 1, LIFE_STEPS at least 2, \
 and LIFE_SOUP from 0 to LIFE_SIZE.\n", !IO),
-    exit_failure(!IO).
+    io.set_exit_status(1, !IO).
 
     % Whether the cell of index K, counting the grid's cells by rows from 0,
     % starts alive, if it is in the soup: about 30% do, by a multiplicative
@@ -156,8 +157,6 @@ results(N, Steps, T, Population, Checksum, !IO) :-
     Rate = float(N) * float(N) / Min * 1.0e-9,
     write_results(Population, Checksum, Rate, Min, Max, Average, !IO).
 
-:- pragma foreign_decl("C", "#include <stdio.h>").
-:- pragma foreign_decl("C", "#include <stdlib.h>").
 
 :- pred setting(string::in, int::in, int::out, io::di, io::uo) is det.
 setting(Name, Default, Value, !IO) :-
@@ -168,14 +167,6 @@ setting(Name, Default, Value, !IO) :-
         Value = Default
     ).
 
-:- pred exit_failure(io::di, io::uo) is det.
-:- pragma foreign_proc("C",
-    exit_failure(_IO0::di, _IO::uo),
-    [will_not_call_merkurius, promise_pure],
-"
-    fflush(stdout);
-    exit(1);
-").
 
 :- pred now(float::out, io::di, io::uo) is det.
 now(T, !IO) :-
@@ -183,30 +174,24 @@ now(T, !IO) :-
     T = 1.0e-9 * float(Nanoseconds).
 
 :- pred header(int::in, int::in, int::in, io::di, io::uo) is det.
-:- pragma foreign_proc("C",
-    header(N::in, Steps::in, Soup::in, _IO0::di, _IO::uo),
-    [will_not_call_merkurius, promise_pure],
-"
-    printf(\"Game of Life, Merkurius\\n\");
-    printf(\"Grid: %ld x %ld cells, %ld bytes a cell\\n\", (long) N, (long) N,
-        (long) sizeof(MR_Integer));
-    printf(\"Steps: %ld\\n\", (long) Steps);
-    if (Soup < N) {
-        printf(\"Soup: %ld x %ld cells at the centre\\n\", (long) Soup,
-            (long) Soup);
-    }
-").
+header(N, Steps, Soup, !IO) :-
+    io.write_string("Game of Life, Merkurius\n", !IO),
+    io.format("Grid: %d x %d cells, %d bytes a cell\n",
+        [i(N), i(N), i(int.bits_per_int / 8)], !IO),
+    io.format("Steps: %d\n", [i(Steps)], !IO),
+    ( if Soup < N then
+        io.format("Soup: %d x %d cells at the centre\n", [i(Soup), i(Soup)],
+            !IO)
+    else
+        true
+    ).
 
 :- pred write_results(int::in, int::in, float::in, float::in, float::in,
     float::in, io::di, io::uo) is det.
-:- pragma foreign_proc("C",
-    write_results(Population::in, Checksum::in, Rate::in, Min::in, Max::in,
-        Average::in, _IO0::di, _IO::uo),
-    [will_not_call_merkurius, promise_pure],
-"
-    printf(\"Population: %ld\\n\", (long) Population);
-    printf(\"Checksum: %ld\\n\", (long) Checksum);
-    printf(\"%-14s%-12s%-12s%-12s\\n\", \"Gcells/sec\", \"Min (sec)\", \"Max\",
-        \"Average\");
-    printf(\"%-14.3f%-12.6f%-12.6f%-12.6f\\n\", Rate, Min, Max, Average);
-").
+write_results(Population, Checksum, Rate, Min, Max, Average, !IO) :-
+    io.format("Population: %d\n", [i(Population)], !IO),
+    io.format("Checksum: %d\n", [i(Checksum)], !IO),
+    io.format("%-14s%-12s%-12s%-12s\n",
+        [s("Gcells/sec"), s("Min (sec)"), s("Max"), s("Average")], !IO),
+    io.format("%-14.3f%-12.6f%-12.6f%-12.6f\n",
+        [f(Rate), f(Min), f(Max), f(Average)], !IO).

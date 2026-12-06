@@ -19,6 +19,7 @@
 :- import_module array, float, int, string.
 :- import_module maybe.
 :- import_module time.
+:- import_module list.
 
     % The model (README.md): diffusion of heat, a loss of heat to the
     % surroundings, and two reactions, fuel to an intermediate and the
@@ -70,7 +71,7 @@ main(!IO) :-
 usage(!IO) :-
     io.write_string("FRONT_SIZE and FRONT_SUBSTEPS must be at least 1 " ++
         "and FRONT_STEPS at least 2.\n", !IO),
-    exit_failure(!IO).
+    io.set_exit_status(1, !IO).
 
     % Cold and full of fuel, but for a hot disc of radius 5 at a quarter of
     % the way along each side; the border is cold, and stays so.
@@ -220,8 +221,6 @@ results(N, Steps, Times, Burnt, Heat, Fuel, !IO) :-
     Rate = float(N) * float(N) / Min * 1.0e-9,
     write_results(Burnt, Heat, Fuel, Rate, Min, Max, Average, !IO).
 
-:- pragma foreign_decl("C", "#include <stdio.h>").
-:- pragma foreign_decl("C", "#include <stdlib.h>").
 
 :- pred setting(string::in, int::in, int::out, io::di, io::uo) is det.
 setting(Name, Default, Value, !IO) :-
@@ -232,14 +231,6 @@ setting(Name, Default, Value, !IO) :-
         Value = Default
     ).
 
-:- pred exit_failure(io::di, io::uo) is det.
-:- pragma foreign_proc("C",
-    exit_failure(_IO0::di, _IO::uo),
-    [will_not_call_merkurius, promise_pure],
-"
-    fflush(stdout);
-    exit(1);
-").
 
 :- pred now(float::out, io::di, io::uo) is det.
 now(T, !IO) :-
@@ -247,27 +238,19 @@ now(T, !IO) :-
     T = 1.0e-9 * float(Nanoseconds).
 
 :- pred header(int::in, int::in, int::in, io::di, io::uo) is det.
-:- pragma foreign_proc("C",
-    header(N::in, Steps::in, Substeps::in, _IO0::di, _IO::uo),
-    [will_not_call_merkurius, promise_pure],
-"
-    printf(\"Reacting front, Merkurius\\n\");
-    printf(\"Grid: %ld x %ld cells\\n\", (long) N, (long) N);
-    printf(\"Steps: %ld, of %ld substeps where a cell burns\\n\",
-        (long) Steps, (long) Substeps);
-").
+header(N, Steps, Substeps, !IO) :-
+    io.write_string("Reacting front, Merkurius\n", !IO),
+    io.format("Grid: %d x %d cells\n", [i(N), i(N)], !IO),
+    io.format("Steps: %d, of %d substeps where a cell burns\n",
+        [i(Steps), i(Substeps)], !IO).
 
 :- pred write_results(int::in, float::in, float::in, float::in, float::in,
     float::in, float::in, io::di, io::uo) is det.
-:- pragma foreign_proc("C",
-    write_results(Burnt::in, Heat::in, Fuel::in, Rate::in, Min::in, Max::in,
-        Average::in, _IO0::di, _IO::uo),
-    [will_not_call_merkurius, promise_pure],
-"
-    printf(\"Burnt cells: %ld\\n\", (long) Burnt);
-    printf(\"Heat: %.15e\\n\", Heat);
-    printf(\"Fuel: %.15e\\n\", Fuel);
-    printf(\"%-14s%-12s%-12s%-12s\\n\", \"Gcells/sec\", \"Min (sec)\", \"Max\",
-        \"Average\");
-    printf(\"%-14.3f%-12.6f%-12.6f%-12.6f\\n\", Rate, Min, Max, Average);
-").
+write_results(Burnt, Heat, Fuel, Rate, Min, Max, Average, !IO) :-
+    io.format("Burnt cells: %d\n", [i(Burnt)], !IO),
+    io.format("Heat: %.15e\n", [f(Heat)], !IO),
+    io.format("Fuel: %.15e\n", [f(Fuel)], !IO),
+    io.format("%-14s%-12s%-12s%-12s\n",
+        [s("Gcells/sec"), s("Min (sec)"), s("Max"), s("Average")], !IO),
+    io.format("%-14.3f%-12.6f%-12.6f%-12.6f\n",
+        [f(Rate), f(Min), f(Max), f(Average)], !IO).

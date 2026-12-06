@@ -22,6 +22,7 @@
 :- implementation.
 :- import_module int, list, process, string.
 :- import_module time.
+:- import_module float.
 
 :- func warm_up = int.
 
@@ -219,22 +220,14 @@ add_up(Box, !Sum, !Count, !IO) :-
     ).
 
 %---------------------------------------------------------------------------%
-% What C does for the program: printing.
-
-:- pragma foreign_decl("C", local, "
-#include <stdio.h>
-").
+% The output.
 
 :- pred report(string::in, int::in, int::in, int::in, int::in, int::in,
     io::di, io::uo) is det.
-:- pragma foreign_proc("C",
-    report(Shape::in, Teams::in, Rounds::in, Reported::in, Wrong::in,
-        Nanoseconds::in, _IO0::di, _IO::uo),
-    [will_not_call_merkurius, promise_pure],
-"
-    printf(\"%-8s %5ld teams %8ld rounds, %5ld reported, %ld wrong, \"
-        \"%10.2f us a barrier\\n\",
-        Shape, (long) Teams, (long) Rounds, (long) Reported, (long) Wrong,
-        Rounds > 0 ? Nanoseconds / 1000.0 / Rounds : 0.0);
-    fflush(stdout);
-").
+report(Shape, Teams, Rounds, Reported, Wrong, Nanoseconds, !IO) :-
+    io.format("%-8s %5d teams %8d rounds, %5d reported, %d wrong, " ++
+        "%10.2f us a barrier\n",
+        [s(Shape), i(Teams), i(Rounds), i(Reported), i(Wrong),
+        f(( if Rounds > 0 then float(Nanoseconds) / 1000.0 / float(Rounds)
+            else 0.0 ))], !IO),
+    io.flush_output(!IO).

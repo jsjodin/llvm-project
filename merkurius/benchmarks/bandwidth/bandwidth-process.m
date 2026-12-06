@@ -29,6 +29,7 @@
 :- import_module maybe.
 :- import_module string.
 :- import_module time.
+:- import_module list.
 
 :- func start_a = float.
 start_a = 0.1.
@@ -73,18 +74,18 @@ main(!IO) :-
                 row("Triad", 3, 3.0 * Size, Times, T, !IO),
                 row("Dot", 4, 2.0 * Size, Times, T, !IO)
             else
-                exit_failure(!IO)
+                io.set_exit_status(1, !IO)
             )
         else
             io.write_string("The GPU process did not answer.\n", !IO),
-            exit_failure(!IO)
+            io.set_exit_status(1, !IO)
         )
     ).
 
 :- pred usage(io::di, io::uo) is det.
 usage(!IO) :-
     io.write_string("BANDWIDTH_ARRAY_SIZE must be at least 1 and BANDWIDTH_NUM_TIMES at least 2.\n", !IO),
-    exit_failure(!IO).
+    io.set_exit_status(1, !IO).
 
 :- func kernels = int.
 kernels = 5.
@@ -279,10 +280,8 @@ stats(From, To, T, !Min, !Max, !Total) :-
     ).
 
 %---------------------------------------------------------------------------%
-% The clock and the environment, from the library, and printf, from C.
+% The clock, the environment and the output.
 
-:- pragma foreign_decl("C", "#include <stdio.h>").
-:- pragma foreign_decl("C", "#include <stdlib.h>").
 
 :- pred now(float::out, io::di, io::uo) is det.
 now(T, !IO) :-
@@ -300,61 +299,36 @@ setting(Name, Default, Value, !IO) :-
     ).
 
 % Exits with status 1, since io.set_exit_status is not implemented yet.
-:- pred exit_failure(io::di, io::uo) is det.
-:- pragma foreign_proc("C",
-    exit_failure(_IO0::di, _IO::uo),
-    [will_not_call_merkurius, promise_pure],
-"
-    fflush(stdout);
-    exit(1);
-").
 
 :- pred header(int::in, int::in, io::di, io::uo) is det.
-:- pragma foreign_proc("C",
-    header(N::in, Times::in, _IO0::di, _IO::uo),
-    [will_not_call_merkurius, promise_pure],
-"
-    double mb = 1.0e-6 * 8.0 * (double) N;
-    printf(\"Merkurius memory bandwidth benchmark, GPU process\\n\");
-    printf(\"Running kernels %ld times\\n\", (long) Times);
-    printf(\"Precision: double\\n\");
-    printf(\"Array size: %.1f MB (=%.1f GB)\\n\", mb, 1.0e-3 * mb);
-    printf(\"Total size: %.1f MB (=%.1f GB)\\n\", 3.0 * mb, 3.0e-3 * mb);
-").
+header(N, Times, !IO) :-
+    MB = 1.0e-6 * 8.0 * float(N),
+    io.write_string("Merkurius memory bandwidth benchmark, GPU process\n", !IO),
+    io.format("Running kernels %d times\n", [i(Times)], !IO),
+    io.write_string("Precision: double\n", !IO),
+    io.format("Array size: %.1f MB (=%.1f GB)\n", [f(MB), f(1.0e-3 * MB)],
+        !IO),
+    io.format("Total size: %.1f MB (=%.1f GB)\n",
+        [f(3.0 * MB), f(3.0e-3 * MB)], !IO).
 
 :- pred table_header(io::di, io::uo) is det.
-:- pragma foreign_proc("C",
-    table_header(_IO0::di, _IO::uo),
-    [will_not_call_merkurius, promise_pure],
-"
-    printf(\"%-12s%-12s%-12s%-12s%-12s\\n\",
-        \"Function\", \"MBytes/sec\", \"Min (sec)\", \"Max\", \"Average\");
-").
+table_header(!IO) :-
+    io.format("%-12s%-12s%-12s%-12s%-12s\n", [s("Function"),
+        s("MBytes/sec"), s("Min (sec)"), s("Max"), s("Average")], !IO).
 
 :- pred write_row(string::in, float::in, float::in, float::in, float::in,
     io::di, io::uo) is det.
-:- pragma foreign_proc("C",
-    write_row(Name::in, MBytes::in, Min::in, Max::in, Average::in,
-        _IO0::di, _IO::uo),
-    [will_not_call_merkurius, promise_pure],
-"
-    printf(\"%-12s%-12.3f%-12.5f%-12.5f%-12.5f\\n\",
-        Name, MBytes, Min, Max, Average);
-").
+write_row(Name, MBytes, Min, Max, Average, !IO) :-
+    io.format("%-12s%-12.3f%-12.5f%-12.5f%-12.5f\n",
+        [s(Name), f(MBytes), f(Min), f(Max), f(Average)], !IO).
 
 :- pred validation_array(string::in, float::in, io::di, io::uo) is det.
-:- pragma foreign_proc("C",
-    validation_array(Name::in, Err::in, _IO0::di, _IO::uo),
-    [will_not_call_merkurius, promise_pure],
-"
-    printf(\"Validation failed on %s[]. Average error %g\\n\", Name, Err);
-").
+validation_array(Name, Err, !IO) :-
+    io.format("Validation failed on %s[]. Average error %g\n",
+        [s(Name), f(Err)], !IO).
 
 :- pred validation_sum(float::in, float::in, io::di, io::uo) is det.
-:- pragma foreign_proc("C",
-    validation_sum(Sum::in, Gold::in, _IO0::di, _IO::uo),
-    [will_not_call_merkurius, promise_pure],
-"
-    printf(\"Validation failed on sum. Error %g\\nSum was %.17g but should be %.17g\\n\",
-        (Sum - Gold) / Gold, Sum, Gold);
-").
+validation_sum(Sum, Gold, !IO) :-
+    io.format("Validation failed on sum. Error %g\n" ++
+        "Sum was %.17g but should be %.17g\n",
+        [f((Sum - Gold) / Gold), f(Sum), f(Gold)], !IO).

@@ -271,19 +271,11 @@ finish(started(_, Report, Place), Ended, !IO) :-
         Ended = ended(Place, 0, 0, 0)
     ).
 
-:- pragma foreign_decl("C", "
-#include <stdio.h>
-").
-
 :- pred report(string::in, int::in, int::in, int::in, float::in, float::in,
     float::in, io::di, io::uo) is det.
-:- pragma foreign_proc("C",
-    report(Case::in, Words::in, Arrays::in, Right::in, DeviceRate::in,
-        HostRate::in, UsEach::in, _IO0::di, _IO::uo),
-    [will_not_call_merkurius, promise_pure],
-"
-    printf(\"%-7s %8ld words %6ld arrays %6ld right %10.1f device MB/s %10.1f host MB/s %10.2f us each\\n\",
-        Case, (long) Words, (long) Arrays, (long) Right, DeviceRate,
-        HostRate, UsEach);
-    fflush(stdout);
-").
+report(Case, Words, Arrays, Right, DeviceRate, HostRate, UsEach, !IO) :-
+    io.format("%-7s %8d words %6d arrays %6d right " ++
+        "%10.1f device MB/s %10.1f host MB/s %10.2f us each\n",
+        [s(Case), i(Words), i(Arrays), i(Right), f(DeviceRate),
+        f(HostRate), f(UsEach)], !IO),
+    io.flush_output(!IO).

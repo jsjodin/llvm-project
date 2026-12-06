@@ -99,7 +99,7 @@ main(!IO) :-
     else
         io.write_string("MANDEL_TILE must divide MANDEL_SIZE, and " ++
             "MANDEL_FRAMES and MANDEL_PLACES be at least 1.\n", !IO),
-        exit_failure(!IO)
+        io.set_exit_status(1, !IO)
     ).
 
     % What the host adds up for each place over the zoom: its tiles and its
@@ -400,11 +400,8 @@ escape(CX, CY, Limit, N, X, Y) = Iterations :-
     ).
 
 %---------------------------------------------------------------------------%
-% The clock and the environment, from the library, and exiting with an error
-% status, from C.
+% The clock and the environment.
 
-:- pragma foreign_decl("C", "#include <stdio.h>").
-:- pragma foreign_decl("C", "#include <stdlib.h>").
 
     % Seconds by a clock that only goes forward.
 :- pred now(float::out, io::di, io::uo) is det.
@@ -422,11 +419,3 @@ setting(Name, Default, Value, !IO) :-
         Value = Default
     ).
 
-:- pred exit_failure(io::di, io::uo) is det.
-:- pragma foreign_proc("C",
-    exit_failure(_IO0::di, _IO::uo),
-    [will_not_call_merkurius, promise_pure],
-"
-    fflush(stdout);
-    exit(1);
-").

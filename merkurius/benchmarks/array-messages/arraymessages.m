@@ -26,6 +26,7 @@
 :- implementation.
 :- import_module array, bool, int, list, maybe, process, string.
 :- import_module time.
+:- import_module float.
 
 :- type arrays == array(int).
 
@@ -292,20 +293,12 @@ measure_from(Where, Remote, Commands, To, From, Words, Rounds, !IO) :-
 
 %---------------------------------------------------------------------------%
 
-:- pragma foreign_decl("C", local, "
-#include <stdio.h>
-").
-
 :- pred report(string::in, string::in, int::in, int::in, int::in, int::in,
     io::di, io::uo) is det.
-:- pragma foreign_proc("C",
-    report(Where::in, Direction::in, Words::in, Rounds::in, Right::in,
-        Nanoseconds::in, _IO0::di, _IO::uo),
-    [will_not_call_merkurius, promise_pure],
-"
-    printf(\"%-10s %-5s %8ld words %6ld messages %6ld right %10.1f MB/s %12.2f us each\\n\",
-        Where, Direction, (long) Words, (long) Rounds, (long) Right,
-        8.0 * Words * Rounds * 1000.0 / Nanoseconds,
-        Nanoseconds / 1000.0 / Rounds);
-    fflush(stdout);
-").
+report(Where, Direction, Words, Rounds, Right, Nanoseconds, !IO) :-
+    io.format("%-10s %-5s %8d words %6d messages %6d right " ++
+        "%10.1f MB/s %12.2f us each\n",
+        [s(Where), s(Direction), i(Words), i(Rounds), i(Right),
+        f(8.0 * float(Words) * float(Rounds) * 1000.0 / float(Nanoseconds)),
+        f(float(Nanoseconds) / 1000.0 / float(Rounds))], !IO),
+    io.flush_output(!IO).

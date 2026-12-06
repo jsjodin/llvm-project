@@ -109,13 +109,13 @@ main(!IO) :-
         ;
             Outcome = failed(Message),
             io.write_string(Message, !IO),
-            exit_failure(!IO)
+            io.set_exit_status(1, !IO)
         )
     else
         io.write_string("MANDEL_TILE must be a power of two that divides " ++
             "MANDEL_SIZE, MANDEL_FRAMES, MANDEL_PLACES and MANDEL_CHUNK at " ++
             "least 1, and MANDEL_RESTARTS at least 0.\n", !IO),
-        exit_failure(!IO)
+        io.set_exit_status(1, !IO)
     ).
 
     % The log of N to base 2, if N is a power of two.
@@ -435,10 +435,8 @@ results(Total, Checksum, Lost, Back, Time, !IO) :-
     write_results(Total, Time, !IO).
 
 %---------------------------------------------------------------------------%
-% The clock and the environment, from the library, and printf, from C.
+% The clock, the environment and the output.
 
-:- pragma foreign_decl("C", "#include <stdio.h>").
-:- pragma foreign_decl("C", "#include <stdlib.h>").
 
 :- pred now(float::out, io::di, io::uo) is det.
 now(T, !IO) :-
@@ -466,30 +464,16 @@ text_setting(Name, Default, Value, !IO) :-
     ).
 
 % Exits with status 1, since io.set_exit_status is not implemented yet.
-:- pred exit_failure(io::di, io::uo) is det.
-:- pragma foreign_proc("C",
-    exit_failure(_IO0::di, _IO::uo),
-    [will_not_call_merkurius, promise_pure],
-"
-    fflush(stdout);
-    exit(1);
-").
 
 :- pred header(int::in, int::in, int::in, int::in, io::di, io::uo) is det.
-:- pragma foreign_proc("C",
-    header(K::in, Frames::in, Size::in, Tile::in, _IO0::di, _IO::uo),
-    [will_not_call_merkurius, promise_pure],
-"
-    printf(\"Mandelbrot zoom, Merkurius, %ld places, recovering\\n\", (long) K);
-    printf(\"Frames: %ld of %ld x %ld pixels, tiles of %ld x %ld\\n\",
-        (long) Frames, (long) Size, (long) Size, (long) Tile, (long) Tile);
-").
+header(K, Frames, Size, Tile, !IO) :-
+    io.format("Mandelbrot zoom, Merkurius, %d places, recovering\n", [i(K)],
+        !IO),
+    io.format("Frames: %d of %d x %d pixels, tiles of %d x %d\n",
+        [i(Frames), i(Size), i(Size), i(Tile), i(Tile)], !IO).
 
 :- pred write_results(int::in, float::in, io::di, io::uo) is det.
-:- pragma foreign_proc("C",
-    write_results(Total::in, Time::in, _IO0::di, _IO::uo),
-    [will_not_call_merkurius, promise_pure],
-"
-    printf(\"%-12s%-14s\\n\", \"Time (sec)\", \"Giterations/s\");
-    printf(\"%-12.6f%-14.3f\\n\", Time, (double) Total / Time * 1.0e-9);
-").
+write_results(Total, Time, !IO) :-
+    io.format("%-12s%-14s\n", [s("Time (sec)"), s("Giterations/s")], !IO),
+    io.format("%-12.6f%-14.3f\n", [f(Time), f(float(Total) / Time * 1.0e-9)],
+        !IO).

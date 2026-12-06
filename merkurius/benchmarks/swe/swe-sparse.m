@@ -64,6 +64,7 @@
 :- import_module string.
 :- import_module time.
 :- import_module uint64.
+:- import_module list.
 :- import_module array, float, int, int32, list, math, process, string,
     uint16, uint8.
 
@@ -130,17 +131,17 @@ main(!IO) :-
             else
                 io.write_string("The pool ran out of tiles: " ++
                     "raise SWE_CAPACITY.\n", !IO),
-                exit_failure(!IO)
+                io.set_exit_status(1, !IO)
             )
         else
             io.write_string("The GPU process did not answer.\n", !IO),
-            exit_failure(!IO)
+            io.set_exit_status(1, !IO)
         )
     else
         io.write_string("SWE_TILE must be a power of two of at least 4 " ++
             "that divides SWE_WORLD, SWE_STEPS at least 2, SWE_CAPACITY " ++
             "at least 2, and SWE_CASE 0 or 1.\n", !IO),
-        exit_failure(!IO)
+        io.set_exit_status(1, !IO)
     ).
 
     % The log of N to base 2, if N is a power of two.
@@ -1166,11 +1167,8 @@ results(Steps, Times, Counts, Case, Time, Wet, Volume, Checksum, Error,
         Keep / float(Steps - 1), !IO).
 
 %---------------------------------------------------------------------------%
-% A float's bits, the clock and the environment, from the library, and
-% printf, from C.
+% A float's bits, the clock, the environment and the output.
 
-:- pragma foreign_decl("C", "#include <stdio.h>").
-:- pragma foreign_decl("C", "#include <stdlib.h>").
 
     % The float's bits, -0.0 as 0.0.
     %
@@ -1193,59 +1191,41 @@ setting(Name, Default, Value, !IO) :-
     ).
 
 % Exits with status 1.
-:- pred exit_failure(io::di, io::uo) is det.
-:- pragma foreign_proc("C",
-    exit_failure(_IO0::di, _IO::uo),
-    [will_not_call_merkurius, promise_pure],
-"
-    fflush(stdout);
-    exit(1);
-").
 
 :- pred header(int::in, int::in, int::in, int::in, int::in, io::di, io::uo)
     is det.
-:- pragma foreign_proc("C",
-    header(World::in, Tile::in, Capacity::in, Case::in, Steps::in,
-        _IO0::di, _IO::uo),
-    [will_not_call_merkurius, promise_pure],
-"
-    printf(\"Shallow water, Merkurius, GPU process, sparse tiles\\n\");
-    printf(\"World: %ld x %ld cells, tiles of %ld x %ld, %ld in the pool\\n\",
-        (long) World, (long) World, (long) Tile, (long) Tile,
-        (long) Capacity - 1);
-    printf(\"Case: %s\\n\", Case == 0 ? \"a column in a bowl\" :
-        \"Thacker's bowl\");
-    printf(\"Steps: %ld\\n\", (long) Steps);
-").
+header(World, Tile, Capacity, Case, Steps, !IO) :-
+    io.write_string("Shallow water, Merkurius, GPU process, sparse tiles\n",
+        !IO),
+    io.format("World: %d x %d cells, tiles of %d x %d, %d in the pool\n",
+        [i(World), i(World), i(Tile), i(Tile), i(Capacity - 1)], !IO),
+    io.format("Case: %s\n", [s(( if Case = 0 then "a column in a bowl"
+        else "Thacker's bowl" ))], !IO),
+    io.format("Steps: %d\n", [i(Steps)], !IO).
 
 :- pred trace_line(int::in, int::in, float::in, float::in, io::di, io::uo)
     is det.
-:- pragma foreign_proc("C",
-    trace_line(S::in, Active::in, Time::in, Keep::in, _IO0::di, _IO::uo),
-    [will_not_call_merkurius, promise_pure],
-"
-    printf(\"step %ld: %ld tiles, %.6f s, bookkeeping %.6f s\\n\", (long) S,
-        (long) Active, Time, Keep);
-").
+trace_line(S, Active, Time, Keep, !IO) :-
+    io.format("step %d: %d tiles, %.6f s, bookkeeping %.6f s\n",
+        [i(S), i(Active), f(Time), f(Keep)], !IO).
 
 :- pred write_results(int::in, float::in, int::in, float::in, int::in,
     float::in, int::in, int::in, float::in, float::in, float::in, float::in,
     io::di, io::uo) is det.
-:- pragma foreign_proc("C",
-    write_results(Case::in, Time::in, Wet::in, Volume::in, Checksum::in,
-        Error::in, Peak::in, Final::in, Min::in, Max::in, Average::in,
-        Keep::in, _IO0::di, _IO::uo),
-    [will_not_call_merkurius, promise_pure],
-"
-    printf(\"Time: %.9f s\\n\", Time);
-    printf(\"Wet cells: %ld\\n\", (long) Wet);
-    printf(\"Volume: %.6e m^3\\n\", Volume);
-    printf(\"Checksum: %016llx\\n\", (unsigned long long) Checksum);
-    if (Case == 1)
-        printf(\"Error: %.4e\\n\", Error);
-    printf(\"Active tiles: %ld at most, %ld at the end\\n\", (long) Peak,
-        (long) Final);
-    printf(\"%-12s%-12s%-12s%-14s\\n\", \"Min (sec)\", \"Max\", \"Average\",
-        \"Bookkeeping\");
-    printf(\"%-12.6f%-12.6f%-12.6f%-14.6f\\n\", Min, Max, Average, Keep);
-").
+write_results(Case, Time, Wet, Volume, Checksum, Error,
+        Peak, Final, Min, Max, Average, Keep, !IO) :-
+    io.format("Time: %.9f s\n", [f(Time)], !IO),
+    io.format("Wet cells: %d\n", [i(Wet)], !IO),
+    io.format("Volume: %.6e m^3\n", [f(Volume)], !IO),
+    io.format("Checksum: %016x\n", [i(Checksum)], !IO),
+    ( if Case = 1 then
+        io.format("Error: %.4e\n", [f(Error)], !IO)
+    else
+        true
+    ),
+    io.format("Active tiles: %d at most, %d at the end\n",
+        [i(Peak), i(Final)], !IO),
+    io.format("%-12s%-12s%-12s%-14s\n",
+        [s("Min (sec)"), s("Max"), s("Average"), s("Bookkeeping")], !IO),
+    io.format("%-12.6f%-12.6f%-12.6f%-14.6f\n",
+        [f(Min), f(Max), f(Average), f(Keep)], !IO).

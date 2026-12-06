@@ -31,6 +31,7 @@
 :- implementation.
 :- import_module int, list, maybe, process, string.
 :- import_module time.
+:- import_module float.
 
 :- func warm_up = int.
 warm_up = 100.
@@ -358,7 +359,7 @@ processes(Where, Place, PartnerWhere, PartnerPlace, Rounds, !IO) :-
     ).
 
 %---------------------------------------------------------------------------%
-% What C does for the program: printing and the echo thread.
+% The output, and what C does for the program: the echo thread.
 
 :- pragma foreign_decl("C", local, "
 #include <pthread.h>
@@ -407,25 +408,18 @@ static void *run_echo(void *raw)
 ").
 
 :- pred report(string::in, int::in, int::in, int::in, io::di, io::uo) is det.
-:- pragma foreign_proc("C",
-    report(Where::in, Rounds::in, InOrder::in, Nanoseconds::in,
-        _IO0::di, _IO::uo),
-    [will_not_call_merkurius, promise_pure],
-"
-    printf(\"%-10s %8ld rounds, %8ld in order, %10.2f us a round\\n\",
-        Where, (long) Rounds, (long) InOrder,
-        Rounds > 0 ? Nanoseconds / 1000.0 / Rounds : 0.0);
-    fflush(stdout);
-").
+report(Where, Rounds, InOrder, Nanoseconds, !IO) :-
+    io.format("%-10s %8d rounds, %8d in order, %10.2f us a round\n",
+        [s(Where), i(Rounds), i(InOrder),
+        f(( if Rounds > 0 then float(Nanoseconds) / 1000.0 / float(Rounds)
+            else 0.0 ))], !IO),
+    io.flush_output(!IO).
 
 :- pred report_launch(int::in, io::di, io::uo) is det.
-:- pragma foreign_proc("C",
-    report_launch(Nanoseconds::in, _IO0::di, _IO::uo),
-    [will_not_call_merkurius, promise_pure],
-"
-    printf(\"%-10s %10.2f us\\n\", \"launch\", Nanoseconds / 1000.0);
-    fflush(stdout);
-").
+report_launch(Nanoseconds, !IO) :-
+    io.format("%-10s %10.2f us\n",
+        [s("launch"), f(float(Nanoseconds) / 1000.0)], !IO),
+    io.flush_output(!IO).
 
     % Starts the echo thread, which answers In's messages to Out. T is int;
     % the predicate is polymorphic for T's type_info.

@@ -91,7 +91,7 @@ main(!IO) :-
         worker(Port, !IO)
     else
         io.write_string("usage: coordinator WORKERS | worker PORT\n", !IO),
-        exit_failure(!IO)
+        io.set_exit_status(1, !IO)
     ).
 
 %---------------------------------------------------------------------------%
@@ -235,18 +235,18 @@ coordinator(Workers, !IO) :-
             ;
                 Outcome = failed(Message),
                 io.write_string(Message, !IO),
-                exit_failure(!IO)
+                io.set_exit_status(1, !IO)
             )
         ;
             Listening = error(Error),
             io.write_string("listen: " ++ Error ++ "\n", !IO),
-            exit_failure(!IO)
+            io.set_exit_status(1, !IO)
         )
     else
         io.write_string("MANDEL_TILE must be a power of two that divides " ++
             "MANDEL_SIZE, MANDEL_FRAMES, MANDEL_PLACES and MANDEL_CHUNK at " ++
             "least 1, and MANDEL_RESTARTS at least 0.\n", !IO),
-        exit_failure(!IO)
+        io.set_exit_status(1, !IO)
     ).
 
     % The agents of up to N more workers that join within 30 seconds.
@@ -617,10 +617,8 @@ escape(CX, CY, Limit, N, X, Y) = Iterations :-
     ).
 
 %---------------------------------------------------------------------------%
-% The clock and the environment, from the library, and printf, from C.
+% The clock, the environment and the output.
 
-:- pragma foreign_decl("C", "#include <stdio.h>").
-:- pragma foreign_decl("C", "#include <stdlib.h>").
 
 :- pred now(float::out, io::di, io::uo) is det.
 now(T, !IO) :-
@@ -638,12 +636,4 @@ setting(Name, Default, Value, !IO) :-
     ).
 
 % Exits with status 1, since io.set_exit_status is not implemented yet.
-:- pred exit_failure(io::di, io::uo) is det.
-:- pragma foreign_proc("C",
-    exit_failure(_IO0::di, _IO::uo),
-    [will_not_call_merkurius, promise_pure],
-"
-    fflush(stdout);
-    exit(1);
-").
 

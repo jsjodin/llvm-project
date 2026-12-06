@@ -25,6 +25,7 @@
 :- implementation.
 :- import_module array, int, list, process, string.
 :- import_module time.
+:- import_module float.
 
     % Forwards each array to To, and ends after an empty one, which it
     % forwards too.
@@ -241,20 +242,12 @@ receive_all(From, Words, Rounds, !Right, !IO) :-
         true
     ).
 
-:- pragma foreign_decl("C", "
-#include <stdio.h>
-").
-
 :- pred report(string::in, string::in, int::in, int::in, int::in, int::in,
     io::di, io::uo) is det.
-:- pragma foreign_proc("C",
-    report(Chain::in, Mode::in, Words::in, Rounds::in, Right::in,
-        Nanoseconds::in, _IO0::di, _IO::uo),
-    [will_not_call_merkurius, promise_pure],
-"
-    printf(\"%-5s %-6s %8ld words %6ld arrays %6ld right %10.1f MB/s %12.2f us each\\n\",
-        Chain, Mode, (long) Words, (long) Rounds, (long) Right,
-        8.0 * Words * Rounds * 1000.0 / Nanoseconds,
-        Nanoseconds / 1000.0 / Rounds);
-    fflush(stdout);
-").
+report(Chain, Mode, Words, Rounds, Right, Nanoseconds, !IO) :-
+    io.format("%-5s %-6s %8d words %6d arrays %6d right " ++
+        "%10.1f MB/s %12.2f us each\n",
+        [s(Chain), s(Mode), i(Words), i(Rounds), i(Right),
+        f(8.0 * float(Words) * float(Rounds) * 1000.0 / float(Nanoseconds)),
+        f(float(Nanoseconds) / 1000.0 / float(Rounds))], !IO),
+    io.flush_output(!IO).

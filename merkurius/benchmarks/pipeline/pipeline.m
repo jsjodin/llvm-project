@@ -290,10 +290,8 @@ results(Frames, Checksum, First, Last, !IO) :-
     write_results(Checksum, (Last - First) / float(Frames - 1), !IO).
 
 %---------------------------------------------------------------------------%
-% A float's bits, the clock and the environment, from the library, and
-% printf, from C.
+% A float's bits, the clock, the environment and the output.
 
-:- pragma foreign_decl("C", "#include <stdio.h>").
 
     % The float's bits, -0.0 as 0.0.
     %
@@ -327,26 +325,18 @@ get_mode(Mode, !IO) :-
 
 :- pred header(int::in, int::in, int::in, int::in, int::in, io::di, io::uo)
     is det.
-:- pragma foreign_proc("C",
-    header(Words::in, Work::in, Frames::in, Feedback::in, Single::in,
-        _IO0::di, _IO::uo),
-    [will_not_call_merkurius, promise_pure],
-"
-    printf(\"Pipeline, Merkurius, %s\\n\", Single ? \"one GPU process\" :
-        \"three GPU processes\");
-    printf(\"Frames: %ld of %ld words, %ld rounds a stage\\n\",
-        (long) Frames, (long) Words, (long) Work);
-    if (Feedback > 0)
-        printf(\"Feedback: %ld frames in flight\\n\", (long) Feedback);
+header(Words, Work, Frames, Feedback, Single, !IO) :-
+    io.format("Pipeline, Merkurius, %s\n", [s(( if Single = 0
+        then "three GPU processes" else "one GPU process" ))], !IO),
+    io.format("Frames: %d of %d words, %d rounds a stage\n",
+        [i(Frames), i(Words), i(Work)], !IO),
+    ( if Feedback > 0 then
+        io.format("Feedback: %d frames in flight\n", [i(Feedback)], !IO)
     else
-        printf(\"Feedback: none\\n\");
-").
+        io.write_string("Feedback: none\n", !IO)
+    ).
 
 :- pred write_results(int::in, float::in, io::di, io::uo) is det.
-:- pragma foreign_proc("C",
-    write_results(Checksum::in, Frame::in, _IO0::di, _IO::uo),
-    [will_not_call_merkurius, promise_pure],
-"
-    printf(\"Checksum: %016llx\\n\", (unsigned long long) Checksum);
-    printf(\"Time a frame: %.1f us\\n\", Frame * 1.0e6);
-").
+write_results(Checksum, Frame, !IO) :-
+    io.format("Checksum: %016x\n", [i(Checksum)], !IO),
+    io.format("Time a frame: %.1f us\n", [f(Frame * 1.0e6)], !IO).

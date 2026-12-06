@@ -41,7 +41,7 @@ main(!IO) :-
 usage(!IO) :-
     io.write_string("usage: life_two partner | life_two first PORT\n" ++
         "LIFE_SIZE must be at least 2 and LIFE_STEPS at least 2.\n", !IO),
-    exit_failure(!IO).
+    io.set_exit_status(1, !IO).
 
     % Node 2: the bottom rows. It waits for node 1's mailboxes, for its rows
     % and for the results, and sends its rows to `halo`.
@@ -69,12 +69,12 @@ partner(N, Steps, !IO) :-
             send(Results, array.from_list([Ok, Population, Checksum]), !IO)
         else
             io.write_string("node 1 did not say hello\n", !IO),
-            exit_failure(!IO)
+            io.set_exit_status(1, !IO)
         )
     ;
         Listening = error(Error),
         io.write_string("listen: " ++ Error ++ "\n", !IO),
-        exit_failure(!IO)
+        io.set_exit_status(1, !IO)
     ).
 
     % Node 1: the top rows. It adds node 2's population and checksum to its
@@ -108,16 +108,16 @@ first(N, Steps, Port, !IO) :-
                     Checksum + Theirs ^ elem(2), !IO)
             else
                 io.write_string("the halo exchange failed\n", !IO),
-                exit_failure(!IO)
+                io.set_exit_status(1, !IO)
             )
         else
             io.write_string("lookups failed\n", !IO),
-            exit_failure(!IO)
+            io.set_exit_status(1, !IO)
         )
     ;
         Connected = error(Error),
         io.write_string("connect: " ++ Error ++ "\n", !IO),
-        exit_failure(!IO)
+        io.set_exit_status(1, !IO)
     ).
 
     % A node's part: H rows of the grid from row R0, in an array of H + 2
@@ -300,8 +300,6 @@ summary(N, Steps, T, X, Population, Checksum, !IO) :-
     write_results(Population, Checksum, Rate, Min, Max, Average, !IO),
     write_exchange(XMin, XSum / float(Steps - 1), !IO).
 
-:- pragma foreign_decl("C", "#include <stdio.h>").
-:- pragma foreign_decl("C", "#include <stdlib.h>").
 
 :- pred setting(string::in, int::in, int::out, io::di, io::uo) is det.
 setting(Name, Default, Value, !IO) :-
@@ -312,14 +310,6 @@ setting(Name, Default, Value, !IO) :-
         Value = Default
     ).
 
-:- pred exit_failure(io::di, io::uo) is det.
-:- pragma foreign_proc("C",
-    exit_failure(_IO0::di, _IO::uo),
-    [will_not_call_merkurius, promise_pure],
-"
-    fflush(stdout);
-    exit(1);
-").
 
 :- pred now(float::out, io::di, io::uo) is det.
 now(T, !IO) :-
@@ -327,36 +317,25 @@ now(T, !IO) :-
     T = 1.0e-9 * float(Nanoseconds).
 
 :- pred header(int::in, int::in, io::di, io::uo) is det.
-:- pragma foreign_proc("C",
-    header(N::in, Steps::in, _IO0::di, _IO::uo),
-    [will_not_call_merkurius, promise_pure],
-"
-    printf(\"Game of Life, Merkurius, two nodes\\n\");
-    printf(\"Grid: %ld x %ld cells, %ld bytes a cell\\n\", (long) N, (long) N,
-        (long) sizeof(MR_Integer));
-    printf(\"Steps: %ld\\n\", (long) Steps);
-").
+header(N, Steps, !IO) :-
+    io.write_string("Game of Life, Merkurius, two nodes\n", !IO),
+    io.format("Grid: %d x %d cells, %d bytes a cell\n",
+        [i(N), i(N), i(int.bits_per_int / 8)], !IO),
+    io.format("Steps: %d\n", [i(Steps)], !IO).
 
 :- pred write_results(int::in, int::in, float::in, float::in, float::in,
     float::in, io::di, io::uo) is det.
-:- pragma foreign_proc("C",
-    write_results(Population::in, Checksum::in, Rate::in, Min::in, Max::in,
-        Average::in, _IO0::di, _IO::uo),
-    [will_not_call_merkurius, promise_pure],
-"
-    printf(\"Population: %ld\\n\", (long) Population);
-    printf(\"Checksum: %ld\\n\", (long) Checksum);
-    printf(\"%-14s%-12s%-12s%-12s\\n\", \"Gcells/sec\", \"Min (sec)\", \"Max\",
-        \"Average\");
-    printf(\"%-14.3f%-12.6f%-12.6f%-12.6f\\n\", Rate, Min, Max, Average);
-").
+write_results(Population, Checksum, Rate, Min, Max, Average, !IO) :-
+    io.format("Population: %d\n", [i(Population)], !IO),
+    io.format("Checksum: %d\n", [i(Checksum)], !IO),
+    io.format("%-14s%-12s%-12s%-12s\n",
+        [s("Gcells/sec"), s("Min (sec)"), s("Max"), s("Average")], !IO),
+    io.format("%-14.3f%-12.6f%-12.6f%-12.6f\n",
+        [f(Rate), f(Min), f(Max), f(Average)], !IO).
 
     % The exchanges' part of the steps, as their min and average.
     %
 :- pred write_exchange(float::in, float::in, io::di, io::uo) is det.
-:- pragma foreign_proc("C",
-    write_exchange(Min::in, Average::in, _IO0::di, _IO::uo),
-    [will_not_call_merkurius, promise_pure],
-"
-    printf(\"Exchange: min %.6f, average %.6f sec\\n\", Min, Average);
-").
+write_exchange(Min, Average, !IO) :-
+    io.format("Exchange: min %.6f, average %.6f sec\n", [f(Min), f(Average)],
+        !IO).

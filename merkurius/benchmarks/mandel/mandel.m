@@ -56,12 +56,12 @@ main(!IO) :-
             write_results(Total, Checksum, End - Start, !IO)
         else
             io.write_string("The GPU process did not answer.\n", !IO),
-            exit_failure(!IO)
+            io.set_exit_status(1, !IO)
         )
     else
         io.write_string("MANDEL_SIZE must be at least 2 and MANDEL_FRAMES " ++
             "at least 1.\n", !IO),
-        exit_failure(!IO)
+        io.set_exit_status(1, !IO)
     ).
 
     % The centre of the zoom, on the set's boundary.
@@ -137,10 +137,8 @@ escape(CX, CY, Limit, N, X, Y) = Iterations :-
     ).
 
 %---------------------------------------------------------------------------%
-% The clock and the environment, from the library, and printf, from C.
+% The clock, the environment and the output.
 
-:- pragma foreign_decl("C", "#include <stdio.h>").
-:- pragma foreign_decl("C", "#include <stdlib.h>").
 
 :- pred now(float::out, io::di, io::uo) is det.
 now(T, !IO) :-
@@ -158,44 +156,25 @@ setting(Name, Default, Value, !IO) :-
     ).
 
 % Exits with status 1, since io.set_exit_status is not implemented yet.
-:- pred exit_failure(io::di, io::uo) is det.
-:- pragma foreign_proc("C",
-    exit_failure(_IO0::di, _IO::uo),
-    [will_not_call_merkurius, promise_pure],
-"
-    fflush(stdout);
-    exit(1);
-").
 
 :- pred header(int::in, int::in, io::di, io::uo) is det.
-:- pragma foreign_proc("C",
-    header(Frames::in, Size::in, _IO0::di, _IO::uo),
-    [will_not_call_merkurius, promise_pure],
-"
-    printf(\"Mandelbrot zoom, Merkurius, GPU process\\n\");
-    printf(\"Frames: %ld of %ld x %ld pixels\\n\", (long) Frames, (long) Size,
-        (long) Size);
-").
+header(Frames, Size, !IO) :-
+    io.write_string("Mandelbrot zoom, Merkurius, GPU process\n", !IO),
+    io.format("Frames: %d of %d x %d pixels\n", [i(Frames), i(Size), i(Size)],
+        !IO).
 
 :- pred trace_line(int::in, int::in, int::in, float::in, io::di, io::uo)
     is det.
-:- pragma foreign_proc("C",
-    trace_line(F::in, Limit::in, Iterations::in, Time::in, _IO0::di, _IO::uo),
-    [will_not_call_merkurius, promise_pure],
-"
-    printf(\"frame %ld: limit %ld, %ld iterations, %.6f s\\n\", (long) F,
-        (long) Limit, (long) Iterations, Time);
-").
+trace_line(F, Limit, Iterations, Time, !IO) :-
+    io.format("frame %d: limit %d, %d iterations, %.6f s\n",
+        [i(F), i(Limit), i(Iterations), f(Time)], !IO).
 
     % The time is the host's, from before the spawn to the last answer, as
     % mandel.c's covers its frames' kernels and their launches.
 :- pred write_results(int::in, int::in, float::in, io::di, io::uo) is det.
-:- pragma foreign_proc("C",
-    write_results(Total::in, Checksum::in, Time::in, _IO0::di, _IO::uo),
-    [will_not_call_merkurius, promise_pure],
-"
-    printf(\"Iterations: %ld\\n\", (long) Total);
-    printf(\"Checksum: %ld\\n\", (long) Checksum);
-    printf(\"%-12s%-14s\\n\", \"Time (sec)\", \"Giterations/s\");
-    printf(\"%-12.6f%-14.3f\\n\", Time, (double) Total / Time * 1.0e-9);
-").
+write_results(Total, Checksum, Time, !IO) :-
+    io.format("Iterations: %d\n", [i(Total)], !IO),
+    io.format("Checksum: %d\n", [i(Checksum)], !IO),
+    io.format("%-12s%-14s\n", [s("Time (sec)"), s("Giterations/s")], !IO),
+    io.format("%-12.6f%-14.3f\n", [f(Time), f(float(Total) / Time * 1.0e-9)],
+        !IO).

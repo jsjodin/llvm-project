@@ -52,6 +52,7 @@
 :- import_module maybe.
 :- import_module string.
 :- import_module time.
+:- import_module list.
 :- import_module array, float, int, int32, list, process, string, uint16,
     uint8.
 
@@ -112,17 +113,17 @@ main(!IO) :-
             else
                 io.write_string("The pool ran out of tiles: " ++
                     "raise LIFE_CAPACITY.\n", !IO),
-                exit_failure(!IO)
+                io.set_exit_status(1, !IO)
             )
         else
             io.write_string("The GPU process did not answer.\n", !IO),
-            exit_failure(!IO)
+            io.set_exit_status(1, !IO)
         )
     else
         io.write_string("LIFE_TILE must be a power of two of at least 4 " ++
             "that divides LIFE_WORLD, LIFE_SOUP from 0 to LIFE_WORLD, " ++
             "LIFE_STEPS at least 2, and LIFE_CAPACITY at least 2.\n", !IO),
-        exit_failure(!IO)
+        io.set_exit_status(1, !IO)
     ).
 
     % The log of N to base 2, if N is a power of two.
@@ -759,10 +760,8 @@ results(Steps, Times, Counts, Population, Checksum, Peak, !IO) :-
         Max, Average, Keep / float(Steps - 1), !IO).
 
 %---------------------------------------------------------------------------%
-% The clock and the environment, from the library, and printf, from C.
+% The clock, the environment and the output.
 
-:- pragma foreign_decl("C", "#include <stdio.h>").
-:- pragma foreign_decl("C", "#include <stdlib.h>").
 
 :- pred now(float::out, io::di, io::uo) is det.
 now(T, !IO) :-
@@ -780,53 +779,33 @@ setting(Name, Default, Value, !IO) :-
     ).
 
 % Exits with status 1, since io.set_exit_status is not implemented yet.
-:- pred exit_failure(io::di, io::uo) is det.
-:- pragma foreign_proc("C",
-    exit_failure(_IO0::di, _IO::uo),
-    [will_not_call_merkurius, promise_pure],
-"
-    fflush(stdout);
-    exit(1);
-").
 
 :- pred header(int::in, int::in, int::in, int::in, int::in, io::di, io::uo)
     is det.
-:- pragma foreign_proc("C",
-    header(World::in, Tile::in, Capacity::in, Soup::in, Steps::in,
-        _IO0::di, _IO::uo),
-    [will_not_call_merkurius, promise_pure],
-"
-    printf(\"Game of Life, Merkurius, GPU process, sparse tiles\\n\");
-    printf(\"World: %ld x %ld cells, tiles of %ld x %ld, %ld in the pool\\n\",
-        (long) World, (long) World, (long) Tile, (long) Tile,
-        (long) Capacity - 1);
-    printf(\"Soup: %ld x %ld cells at the centre\\n\", (long) Soup,
-        (long) Soup);
-    printf(\"Steps: %ld\\n\", (long) Steps);
-").
+header(World, Tile, Capacity, Soup, Steps, !IO) :-
+    io.write_string("Game of Life, Merkurius, GPU process, sparse tiles\n",
+        !IO),
+    io.format("World: %d x %d cells, tiles of %d x %d, %d in the pool\n",
+        [i(World), i(World), i(Tile), i(Tile), i(Capacity - 1)], !IO),
+    io.format("Soup: %d x %d cells at the centre\n", [i(Soup), i(Soup)],
+        !IO),
+    io.format("Steps: %d\n", [i(Steps)], !IO).
 
 :- pred trace_line(int::in, int::in, float::in, float::in, io::di, io::uo)
     is det.
-:- pragma foreign_proc("C",
-    trace_line(S::in, Active::in, Time::in, Keep::in, _IO0::di, _IO::uo),
-    [will_not_call_merkurius, promise_pure],
-"
-    printf(\"step %ld: %ld tiles, %.6f s, bookkeeping %.6f s\\n\", (long) S,
-        (long) Active, Time, Keep);
-").
+trace_line(S, Active, Time, Keep, !IO) :-
+    io.format("step %d: %d tiles, %.6f s, bookkeeping %.6f s\n",
+        [i(S), i(Active), f(Time), f(Keep)], !IO).
 
 :- pred write_results(int::in, int::in, int::in, int::in, float::in,
     float::in, float::in, float::in, io::di, io::uo) is det.
-:- pragma foreign_proc("C",
-    write_results(Population::in, Checksum::in, Peak::in, Final::in, Min::in,
-        Max::in, Average::in, Keep::in, _IO0::di, _IO::uo),
-    [will_not_call_merkurius, promise_pure],
-"
-    printf(\"Population: %ld\\n\", (long) Population);
-    printf(\"Checksum: %ld\\n\", (long) Checksum);
-    printf(\"Active tiles: %ld at most, %ld at the end\\n\", (long) Peak,
-        (long) Final);
-    printf(\"%-12s%-12s%-12s%-14s\\n\", \"Min (sec)\", \"Max\", \"Average\",
-        \"Bookkeeping\");
-    printf(\"%-12.6f%-12.6f%-12.6f%-14.6f\\n\", Min, Max, Average, Keep);
-").
+write_results(Population, Checksum, Peak, Final,
+        Min, Max, Average, Keep, !IO) :-
+    io.format("Population: %d\n", [i(Population)], !IO),
+    io.format("Checksum: %d\n", [i(Checksum)], !IO),
+    io.format("Active tiles: %d at most, %d at the end\n",
+        [i(Peak), i(Final)], !IO),
+    io.format("%-12s%-12s%-12s%-14s\n",
+        [s("Min (sec)"), s("Max"), s("Average"), s("Bookkeeping")], !IO),
+    io.format("%-12.6f%-12.6f%-12.6f%-14.6f\n",
+        [f(Min), f(Max), f(Average), f(Keep)], !IO).
