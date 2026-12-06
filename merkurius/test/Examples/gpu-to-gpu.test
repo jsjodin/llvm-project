@@ -1,30 +1,25 @@
-The GPU to GPU demo, with its regions on the CPU. Two nodes' lines interleave
-as they happen, so each node's are checked in order after a stable sort.
+The GPU to GPU demo, with its GPU processes on the CPU: a job of two nodes
+that merkrun starts, each node's lines under its rank.
 
 The program is built afresh: the Makefile rebuilds it only when its sources
 change, not merkc or the runtime, and %t outlives a run.
-RUN: rm -rf %t
-RUN: make -s -C %S/../../examples run-gpu-to-gpu-cpu MERKC=merkc BUILD=%t O=2 PORT=47101 | grep "^.[nG]" | sort -s -k1,2 | FileCheck %s --match-full-lines
+RUN: rm -rf %t %t.home && mkdir %t.home
+RUN: env HOME=%t.home make -s -C %S/../../examples run-gpu-to-gpu-cpu MERKC=merkc BUILD=%t O=2 PORT=47101 | grep -v '^merkc' | FileCheck %s --match-full-lines --strict-whitespace
 
-CHECK:[GPU A] sending numbers, each 1
+CHECK:== rank 0
+CHECK-NEXT:[node A] spawning GPU A here and GPU B on node B
+CHECK-NEXT:[GPU A] sending numbers, each 1
 CHECK-NEXT:[GPU A] got the sum 1000
 CHECK-NEXT:[GPU A] sending numbers, each 2
 CHECK-NEXT:[GPU A] got the sum 2000
 CHECK-NEXT:[GPU A] sending numbers, each 3
 CHECK-NEXT:[GPU A] got the sum 3000
+CHECK-NEXT:[node A] every sum was right
+CHECK-NEXT:== rank 1
 CHECK-NEXT:[GPU B] got this many numbers: 1000
 CHECK-NEXT:[GPU B] sending back their sum 1000
 CHECK-NEXT:[GPU B] got this many numbers: 1000
 CHECK-NEXT:[GPU B] sending back their sum 2000
 CHECK-NEXT:[GPU B] got this many numbers: 1000
 CHECK-NEXT:[GPU B] sending back their sum 3000
-CHECK-NEXT:[node A] connecting to node B at 127.0.0.1:{{[0-9]+}}
-CHECK-NEXT:[node A] found node B's mailboxes
-CHECK-NEXT:[node A] round 1
-CHECK-NEXT:[node A] round 2
-CHECK-NEXT:[node A] round 3
-CHECK-NEXT:[node B] listening on port {{[0-9]+}}
-CHECK-NEXT:[node B] node A has connected
-CHECK-NEXT:[node B] round 1
-CHECK-NEXT:[node B] round 2
-CHECK-NEXT:[node B] round 3
+CHECK-NOT:{{.}}

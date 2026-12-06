@@ -1,31 +1,32 @@
-The GPU to GPU demo, on the machine's GPU. Two nodes' lines interleave
-as they happen, so each node's are checked in order after a stable sort.
+The GPU to GPU demo on the machine's GPU: a job of two nodes that merkrun
+starts, two OS processes that share the GPU, each with its GPU process in a
+persistent kernel on half of the Makefile's eight compute units.
+
+By default the two GPUs' sends go directly, through memory the nodes share
+(MERK_GPU_PEER=1): GPU A's arrays to GPU B and GPU B's sums to GPU A are one
+route between the nodes each, and only GPU A's reports to node A's main go
+through its host. With PEER=0 every route goes through the hosts. Each
+node's routes are printed at its end, where its GPU process's last lines may
+come before or after them, so they are checked apart.
 REQUIRES: amdgpu-gpu
 
 The program is built afresh: the Makefile rebuilds it only when its sources
 change, not merkc or the runtime, and %t outlives a run.
-RUN: rm -rf %t
-RUN: %libomp-env make -s -C %S/../../examples run-gpu-to-gpu MERKC=merkc BUILD=%t O=2 PORT=47102 ARCH=%offload-arch "LIBOMP_FLAGS=%libomp-flags" | grep "^.[nG]" | sort -s -k1,2 | FileCheck %s --match-full-lines
+RUN: rm -rf %t %t.home && mkdir %t.home
+RUN: %gpu-env env HOME=%t.home make -s -C %S/../../examples run-gpu-to-gpu MERKC=merkc BUILD=%t PORT=47102 ARCH=%offload-arch "LIBOMP_FLAGS=%libomp-flags" > %t.direct
+RUN: grep -v -e '^merkc' -e '^routes:' -e '^GPU memory' %t.direct | FileCheck %S/gpu-to-gpu.test --match-full-lines --strict-whitespace
+RUN: grep -e '^== rank' -e '^routes:' %t.direct | FileCheck %s --check-prefix=DIRECT --match-full-lines
 
-CHECK:[GPU A] sending numbers, each 1
-CHECK-NEXT:[GPU A] got the sum 1000
-CHECK-NEXT:[GPU A] sending numbers, each 2
-CHECK-NEXT:[GPU A] got the sum 2000
-CHECK-NEXT:[GPU A] sending numbers, each 3
-CHECK-NEXT:[GPU A] got the sum 3000
-CHECK-NEXT:[GPU B] got this many numbers: 1000
-CHECK-NEXT:[GPU B] sending back their sum 1000
-CHECK-NEXT:[GPU B] got this many numbers: 1000
-CHECK-NEXT:[GPU B] sending back their sum 2000
-CHECK-NEXT:[GPU B] got this many numbers: 1000
-CHECK-NEXT:[GPU B] sending back their sum 3000
-CHECK-NEXT:[node A] connecting to node B at 127.0.0.1:{{[0-9]+}}
-CHECK-NEXT:[node A] found node B's mailboxes
-CHECK-NEXT:[node A] round 1
-CHECK-NEXT:[node A] round 2
-CHECK-NEXT:[node A] round 3
-CHECK-NEXT:[node B] listening on port {{[0-9]+}}
-CHECK-NEXT:[node B] node A has connected
-CHECK-NEXT:[node B] round 1
-CHECK-NEXT:[node B] round 2
-CHECK-NEXT:[node B] round 3
+RUN: %gpu-env env HOME=%t.home make -s -C %S/../../examples run-gpu-to-gpu MERKC=merkc BUILD=%t PORT=47102 ARCH=%offload-arch "LIBOMP_FLAGS=%libomp-flags" PEER=0 > %t.hosts
+RUN: grep -v -e '^merkc' -e '^routes:' -e '^GPU memory' %t.hosts | FileCheck %S/gpu-to-gpu.test --match-full-lines --strict-whitespace
+RUN: grep -e '^== rank' -e '^routes:' %t.hosts | FileCheck %s --check-prefix=HOSTS --match-full-lines
+
+DIRECT:      == rank 0
+DIRECT-NEXT: routes: 0 in a kernel, 0 between GPUs, 1 between nodes, 1 through the hosts
+DIRECT-NEXT: == rank 1
+DIRECT-NEXT: routes: 0 in a kernel, 0 between GPUs, 1 between nodes, 0 through the hosts
+
+HOSTS:      == rank 0
+HOSTS-NEXT: routes: 0 in a kernel, 0 between GPUs, 0 between nodes, 2 through the hosts
+HOSTS-NEXT: == rank 1
+HOSTS-NEXT: routes: 0 in a kernel, 0 between GPUs, 0 between nodes, 1 through the hosts

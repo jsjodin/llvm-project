@@ -47,7 +47,7 @@ help:
 	@echo "Two GPUs playing ping-pong (gpu-to-gpu/README.md):"
 	@echo "  make gpu-to-gpu          Compile it for the GPU"
 	@echo "  make run-gpu-to-gpu      Compile it and run both nodes on this machine"
-	@echo "  make run-gpu-to-gpu-cpu  The same with the GPU regions on the CPU"
+	@echo "  make run-gpu-to-gpu-cpu  The same with the GPU processes on the CPU"
 	@echo ""
 	@echo "Work stealing between GPU processes (work-stealing/README.md):"
 	@echo "  make work-stealing                Compile it for the GPU, at -O2"
@@ -68,7 +68,10 @@ help:
 	@echo "                  (the triple, data layout and address spaces)"
 	@echo "  MERKC=path      The compiler (now $(MERKC))"
 	@echo "  ARCH=name       The GPU's architecture (now $(ARCH))"
-	@echo "  PORT=N          The port node B listens on (now $(PORT))"
+	@echo "  PORT=N          The port the GPU to GPU demo's nodes meet on (now $(PORT))"
+	@echo "  CU_MASK=list    The GPU's compute units the demo's two nodes share"
+	@echo "                  (now $(CU_MASK))"
+	@echo "  PEER=0          Send between the demo's GPUs through the hosts"
 	@echo "  WHERE=host      Run the work-stealing places on the CPU"
 
 check-merkc:
@@ -102,13 +105,19 @@ $(addprefix mlir-,$(PROGRAMS)): mlir-%: $(DEMO_DIR)%.m | check-merkc
 $(addprefix llvm-,$(PROGRAMS)): llvm-%: $(DEMO_DIR)%.m | check-merkc
 	@$(MERKC) -fc1 -O$(O) -emit-llvm $< -o -
 
-# GPU to GPU: two modules, and two nodes to run.
-GPU_DIR := $(DEMO_DIR)gpu-to-gpu/
-GPU_SOURCES := $(GPU_DIR)gpu_to_gpu.m $(GPU_DIR)demo_node.m
+# GPU to GPU: two GPU processes, on the two nodes of a job that merkrun
+# starts on this machine.
+GPU_SOURCES := $(DEMO_DIR)gpu-to-gpu/gpu_to_gpu.m
+MERKRUN := $(DEMO_DIR)../utils/merkrun
 # This machine's GPU, as amdgpu-arch beside merkc, or on the PATH, finds it.
 ARCH ?= $(firstword $(shell $(dir $(MERKC))amdgpu-arch 2>/dev/null || \
           amdgpu-arch 2>/dev/null))
 PORT ?= 47100
+# Half of these compute units for each node: few, as it tests messages, not
+# throughput, and whole work group processors on a gfx10.
+CU_MASK ?= 0-7
+# Direct sends between the two nodes' GPUs, through memory they share.
+PEER ?= 1
 # Where libomp is in the build tree that merkc is in.
 LLVM_BUILD := $(abspath $(dir $(MERKC))..)
 LIBOMP_DIRS := $(LLVM_BUILD)/runtimes/runtimes-bins/openmp/runtime/src \
@@ -116,30 +125,28 @@ LIBOMP_DIRS := $(LLVM_BUILD)/runtimes/runtimes-bins/openmp/runtime/src \
 LIBOMP_FLAGS ?= $(addprefix -L,$(LIBOMP_DIRS))
 LIBOMP_PATH := $(subst $(eval) ,:,$(strip $(LIBOMP_DIRS)))
 
-$(BUILD)/gpu_to_gpu: $(GPU_SOURCES) $(BUILD)/.O$(O) | check-merkc $(BUILD)
-	@echo "merkc -O$(O) -fopenmp --offload-arch=$(ARCH) gpu_to_gpu.m demo_node.m -o build/gpu_to_gpu"
-	@cd $(BUILD) && $(MERKC) -O$(O) -fdo-loops -fopenmp --offload-arch=$(ARCH) $(LIBOMP_FLAGS) $(GPU_SOURCES) -o $@
+# At -O2 whatever O is, as a GPU process's stack at -O0 is too big.
+$(BUILD)/gpu_to_gpu: $(GPU_SOURCES) | check-merkc $(BUILD)
+	@echo "merkc -O2 -fprocess-declarations -fdo-loops -fopenmp --offload-arch=$(ARCH) gpu_to_gpu.m -o build/gpu_to_gpu"
+	@cd $(BUILD) && $(MERKC) -O2 -fprocess-declarations -fdo-loops -fopenmp --offload-arch=$(ARCH) $(LIBOMP_FLAGS) $(GPU_SOURCES) -o $@
 
 $(BUILD)/gpu_to_gpu_cpu: $(GPU_SOURCES) $(BUILD)/.O$(O) | check-merkc $(BUILD)
-	@echo "merkc -O$(O) gpu_to_gpu.m demo_node.m -o build/gpu_to_gpu_cpu"
-	@cd $(BUILD) && $(MERKC) -O$(O) -fdo-loops $(GPU_SOURCES) -o $@
+	@echo "merkc -O$(O) -fprocess-declarations -fdo-loops gpu_to_gpu.m -o build/gpu_to_gpu_cpu"
+	@cd $(BUILD) && $(MERKC) -O$(O) -fprocess-declarations -fdo-loops $(GPU_SOURCES) -o $@
 
 gpu-to-gpu: $(BUILD)/gpu_to_gpu
 gpu-to-gpu-cpu: $(BUILD)/gpu_to_gpu_cpu
 
-# Node B in the background and node A here; fails if either does.
-define run_two_nodes
-	@export MERK_COOKIE=demo LD_LIBRARY_PATH="$(LIBOMP_PATH):$$LD_LIBRARY_PATH"; \
-	$(1) $< b 127.0.0.1:$(PORT) & b=$$!; \
-	$(1) $< a 127.0.0.1:$(PORT); a=$$?; \
-	wait $$b; exit $$((a | $$?))
-endef
-
+# Each node's lines under its rank, and each node's routes at its end.
 run-gpu-to-gpu: $(BUILD)/gpu_to_gpu
-	$(call run_two_nodes,OMP_TARGET_OFFLOAD=MANDATORY)
+	@LD_LIBRARY_PATH="$(LIBOMP_PATH):$$LD_LIBRARY_PATH" \
+	  OMP_TARGET_OFFLOAD=MANDATORY MERK_GPU_PEER=$(PEER) MERK_ROUTE_STATS=1 \
+	  python3 -I $(MERKRUN) -n 2 --port $(PORT) --cu-mask $(CU_MASK) \
+	  --output ranks --timeout 120 $<
 
 run-gpu-to-gpu-cpu: $(BUILD)/gpu_to_gpu_cpu
-	$(call run_two_nodes,)
+	@python3 -I $(MERKRUN) -n 2 --port $(PORT) --output ranks --timeout 120 \
+	  $< host
 
 # Work stealing: one module, at -O2 whatever O is, as it compares times and
 # a GPU process's stack at -O0 is too big.

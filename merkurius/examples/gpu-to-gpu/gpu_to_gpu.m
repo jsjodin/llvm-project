@@ -1,11 +1,13 @@
 % One GPU sends an array to another GPU, on another node, and gets an answer.
 %
 % Each round, GPU A sends an array of numbers. GPU B adds them up and sends the
-% sum back. The sends and receives run inside the target regions below; the
-% network, the two hosts and the copies in between are the runtime's job.
+% sum back. GPU A and GPU B are GPU processes: each runs on its node's GPU for
+% as long as the demo does, and sends and receives with no host code of the
+% program in between. Node A's main only starts them and checks the sums.
 %
-% How the nodes find each other, and what the hosts check, are in demo_node.m.
-% Run it with the Makefile in the directory above (README.md).
+% It runs as a job of two nodes, which utils/merkrun starts: on one machine
+% or, with merkrun's --hosts, on two. Run it with the Makefile in the
+% directory above (README.md).
 
 :- module gpu_to_gpu.
 :- interface.
@@ -13,14 +15,19 @@
 :- pred main(io::di, io::uo) is det.
 
 :- implementation.
-:- import_module array, demo_node, int, io, process.
+:- import_module array, int, list, process, string.
 
 :- type numbers == array(int).
 
-    % How a GPU's wait ended, which its node's host acts on.
-:- type outcome
-    --->    arrived
-    ;       timed_out.
+    % What GPU A receives: GPU B's mailbox, first, then each round's sum.
+:- type to_a
+    --->    start(mailbox(numbers))
+    ;       sum(int).
+
+    % What GPU A tells node A's main after each round.
+:- type report
+    --->    round(int, int)
+    ;       timed_out(int).
 
 :- func rounds = int.
 rounds = 3.
@@ -28,143 +35,165 @@ rounds = 3.
 :- func array_size = int.
 array_size = 1000.
 
-main(!IO) :-
-    demo_node.start(Node, !IO),
-    (
-        Node = node_a(Links),
-        node_a(Links, 1, !IO)
-    ;
-        Node = node_b(Links),
-        node_b(Links, 1, !IO)
-    ;
-        Node = not_started
-    ).
+    % The wait for any message, in milliseconds.
+:- func wait = timeout.
+wait = after(10000).
 
 %---------------------------------------------------------------------------%
-% Each node's host: runs its GPU's region once a round, until one times out.
+% Node A's main. Node B runs no code of its own: it spawns GPU B when node A
+% asks it to.
 
-:- pred node_a(links(numbers, int)::in, int::in, io::di, io::uo) is det.
-node_a(Links, Round, !IO) :-
-    ( if Round > rounds then
-        true
+main(!IO) :-
+    io.command_line_arguments(Arguments, !IO),
+    nodes(Nodes, !IO),
+    ( if
+        Nodes = [_, NodeB],
+        ( Arguments = [], Place = gpu(0)
+        ; Arguments = ["host"], Place = host
+        )
+    then
+        say("spawning GPU A here and GPU B on node B", !IO),
+        new_mailbox(Reports, !IO),
+        spawn(Place, gpu_a(Reports), A, !IO),
+        spawn(at(NodeB, Place), gpu_b(A), B, !IO),
+        send(A, start(B), !IO),
+        check_rounds(Reports, 1, !IO)
     else
-        report_round("A", Round, !IO),
-        gpu_a(Links, Round, Outcome, Sum, !IO),
-        (
-            Outcome = arrived,
-            check_sum(Sum, array_size * Round, !IO),
-            node_a(Links, Round + 1, !IO)
-        ;
-            Outcome = timed_out,
-            report_timeout("GPU A waiting for the sum", !IO)
+        fail_with("run it as a job of two nodes: merkrun -n 2 gpu_to_gpu " ++
+            "[host]", !IO)
+    ).
+
+    % Checks each round's sum as GPU A reports it.
+:- pred check_rounds(mailbox(report)::in, int::in, io::di, io::uo) is det.
+check_rounds(Reports, Round, !IO) :-
+    ( if Round > rounds then
+        say("every sum was right", !IO)
+    else
+        receive(Reports, any, after(30000), Got, !IO),
+        ( if Got = message(round(Round, Sum)) then
+            ( if Sum = array_size * Round then
+                check_rounds(Reports, Round + 1, !IO)
+            else
+                fail_with(string.format("GPU A got the sum %d, expected %d",
+                    [i(Sum), i(array_size * Round)]), !IO)
+            )
+        else if Got = message(timed_out(_)) then
+            fail_with("GPU A waiting for the sum: nothing arrived in time",
+                !IO)
+        else
+            fail_with("GPU A did not report", !IO)
         )
     ).
 
-:- pred node_b(links(numbers, int)::in, int::in, io::di, io::uo) is det.
-node_b(Links, Round, !IO) :-
-    ( if Round > rounds then
-        true
-    else
-        report_round("B", Round, !IO),
-        gpu_b(Links, Outcome, !IO),
-        (
-            Outcome = arrived,
-            node_b(Links, Round + 1, !IO)
-        ;
-            Outcome = timed_out,
-            report_timeout("GPU B waiting for the numbers", !IO)
-        )
-    ).
+:- pred say(string::in, io::di, io::uo) is det.
+say(Text, !IO) :-
+    io.write_string("[node A] " ++ Text ++ "\n", !IO),
+    io.flush_output(!IO).
+
+:- pred fail_with(string::in, io::di, io::uo) is det.
+fail_with(Text, !IO) :-
+    io.write_string("error: " ++ Text ++ "\n", !IO),
+    io.set_exit_status(1, !IO).
 
 %---------------------------------------------------------------------------%
 % How a message gets from one GPU to the other.
 %
 % The program only sees mailboxes: new_mailbox, send and receive, from
-% library/process.m, the same on a GPU and on a CPU. A mailbox lives on the
-% host of the node that made it, and a handle to it says which node that is, so
-% `send` needs no address and the runtime picks the route.
+% library/process.m, the same on a GPU and on a CPU. A handle to a mailbox
+% says which node, and which process there, it is for, so `send` needs no
+% address and the runtime picks the route at a sender's first send to it.
 %
-% An array from GPU A to GPU B:
+% The host route, between any two nodes:
 %
 %   GPU A          send: a call to its host through LLVM's GPU RPC, in memory
-%                  both can reach. The region waits for the answer.
-%   host A         The offload plugin's RPC server thread takes the call. It
-%                  copies the array from the GPU (omp_target_memcpy), encodes
-%                  it, and writes it to the node's TCP socket, all on that
-%                  thread. There is no separate forwarding thread.
+%                  both can reach.
+%   host A         The offload plugin's RPC server thread takes the call,
+%                  copies the message from the GPU, and writes it to the
+%                  node's TCP socket.
 %   TCP            A plain socket between the two nodes.
-%   host B         A reader thread, one for each connection, decodes the bytes
-%                  into a message and queues it in the mailbox. If a region is
-%                  receiving from that mailbox, it also writes the array's size
-%                  to the mailbox's ring, in host memory that the GPU can read.
-%   GPU B          receive: polls the ring, with no call to the host. It sees
-%                  the size, makes an array, and asks by RPC for the contents,
-%                  which host B's RPC server thread copies to the GPU
-%                  (omp_target_memcpy).
+%   host B         A reader thread decodes the message and copies it into
+%                  GPU B's ring, where GPU B's receive finds it.
 %
-% The sum, a single word, goes the same way without the copies to and from the
-% GPU: its value is in the RPC call and then in the ring's slot, so GPU A reads
-% it straight from the ring.
-%
-% One RPC server thread serves all of a node's GPUs, so a send that is
-% stalled writing to the socket holds up that node's other GPU calls.
+% The direct route, between two nodes on one machine, with MERK_GPU_PEER=1
+% (docs/INPROGRESS.md, Direct sends between the nodes of one machine): the
+% nodes share GPU memory by GPU IPC. GPU A copies the message into its send
+% pool and writes its address into GPU B's queue, and GPU B pulls the copy
+% from GPU A's pool, with no host on the way. The first send asks the hosts
+% for the route, once for each sender and mailbox.
 
 %---------------------------------------------------------------------------%
 % What runs on the GPUs.
 
-    % GPU A: makes an array, sends it to GPU B, and waits for the sum.
-:- pred gpu_a(links(numbers, int)::in, int::in, outcome::out, int::out,
-    io::di, io::uo) is det.
-gpu_a(links(ToB, ToA), Round, Outcome, Sum, !IO) :-
-    %$omp target
-    (
-        Numbers = array.init(array_size, Round),
-        say("[GPU A] sending numbers, each", Round, !IO),
+    % GPU A: waits for GPU B's mailbox; then, each round, makes an array,
+    % sends it to GPU B, and waits for the sum.
+:- process gpu_a(mailbox(report)) receives to_a on gpu.
+
+gpu_a(Reports, Self, !IO) :-
+    receive(Self, any, wait, Got, !IO),
+    ( if Got = message(start(ToB)) then
+        rounds_a(Reports, ToB, Self, 1, !IO)
+    else
+        true
+    ).
+
+:- pred rounds_a(mailbox(report)::in, mailbox(numbers)::in,
+    mailbox(to_a)::in, int::in, io::di, io::uo) is det.
+rounds_a(Reports, ToB, Self, Round, !IO) :-
+    ( if Round > rounds then
+        true
+    else
+        array.init(array_size, Round, Numbers),
+        say_number("[GPU A] sending numbers, each", Round, !IO),
         send(ToB, Numbers, !IO),
-        receive(ToA, any, after(10000), Answer, !IO),
-        (
-            Answer = message(Sum),
-            say("[GPU A] got the sum", Sum, !IO),
-            Outcome = arrived
-        ;
-            Answer = timeout,
-            Sum = 0,
-            Outcome = timed_out
+        receive(Self, any, wait, Answer, !IO),
+        ( if Answer = message(sum(Sum)) then
+            say_number("[GPU A] got the sum", Sum, !IO),
+            send(Reports, round(Round, Sum), !IO),
+            rounds_a(Reports, ToB, Self, Round + 1, !IO)
+        else
+            send(Reports, timed_out(Round), !IO)
         )
     ).
 
-    % GPU B: waits for an array, adds it up, and sends the sum to GPU A.
-:- pred gpu_b(links(numbers, int)::in, outcome::out, io::di, io::uo) is det.
-gpu_b(links(ToB, ToA), Outcome, !IO) :-
-    %$omp target
-    (
-        receive(ToB, any, after(10000), Got, !IO),
-        (
-            Got = message(Numbers),
-            say("[GPU B] got this many numbers:", array.size(Numbers), !IO),
+    % GPU B: each round, waits for an array, adds it up, and sends the sum to
+    % GPU A.
+:- process gpu_b(mailbox(to_a)) receives numbers on gpu.
+
+gpu_b(ToA, Self, !IO) :-
+    rounds_b(ToA, Self, 1, !IO).
+
+:- pred rounds_b(mailbox(to_a)::in, mailbox(numbers)::in, int::in,
+    io::di, io::uo) is det.
+rounds_b(ToA, Self, Round, !IO) :-
+    ( if Round > rounds then
+        true
+    else
+        receive(Self, any, wait, Got, !IO),
+        ( if Got = message(Numbers) then
+            say_number("[GPU B] got this many numbers:", array.size(Numbers),
+                !IO),
             Sum = sum_of(Numbers),
-            say("[GPU B] sending back their sum", Sum, !IO),
-            send(ToA, Sum, !IO),
-            Outcome = arrived
-        ;
-            Got = timeout,
-            Outcome = timed_out
+            say_number("[GPU B] sending back their sum", Sum, !IO),
+            send(ToA, sum(Sum), !IO),
+            rounds_b(ToA, Self, Round + 1, !IO)
+        else
+            true
         )
     ).
 
-    % Printed by the host, over the same route as a send.
-:- pred say(string::in, int::in, io::di, io::uo) is det.
-say(Text, Number, !IO) :-
+    % Printed from the GPU, through its host.
+:- pred say_number(string::in, int::in, io::di, io::uo) is det.
+say_number(Text, Number, !IO) :-
     io.write_string(Text, !IO),
     io.write_string(" ", !IO),
     io.write_int(Number, !IO),
     io.nl(!IO).
 
-    % Adds up an array with all of the GPU's threads in the region's team.
+    % Adds up an array with all of the GPU process's teams.
 :- func sum_of(numbers) = int.
 sum_of(Numbers) = Sum :-
     Last = array.size(Numbers) - 1,
-    %$omp parallel do reduction((+) : Sum)
+    %$omp teams distribute parallel do reduction((+) : Sum)
     ( for(I, 0, Last), fromto(0, S0, S1, Sum) do
         S1 = S0 + Numbers ^ elem(I)
     ).

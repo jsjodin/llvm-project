@@ -1,31 +1,21 @@
-The GPU to GPU demo, with its regions on the CPU, when node B never answers: node
-A reports the timeout and stops at the first round, then so does node B. Each
-node's lines are checked in order after a stable sort, and the errors, which the
-nodes report in either order, after a full sort. Its port is its own, as lit
-runs the other gpu-to-gpu tests at the same time.
+The GPU to GPU demo, with its GPU processes on the CPU, when GPU B never
+answers: GPU A times out at the first round and tells node A's main, which
+reports it, and the job fails. Its port is its own, as lit runs the other
+gpu-to-gpu tests at the same time.
 
 The program is built afresh: the Makefile rebuilds it only when its sources
 change, not merkc or the runtime, and %t outlives a run.
-RUN: rm -rf %t
-RUN: rm -rf %t.src && mkdir -p %t.src
-RUN: sed 's/send(ToA, Sum, !IO)/true/; s/after(10000)/after(300)/' %S/../../examples/gpu-to-gpu/gpu_to_gpu.m > %t.src/gpu_to_gpu.m
-RUN: cp %S/../../examples/gpu-to-gpu/demo_node.m %t.src/
-RUN: not make -s -C %S/../../examples run-gpu-to-gpu-cpu MERKC=merkc BUILD=%t O=0 PORT=47103 GPU_SOURCES="%t.src/gpu_to_gpu.m %t.src/demo_node.m" > %t.out
-RUN: grep "^.[nG]" %t.out | sort -s -k1,2 | FileCheck %s --match-full-lines --strict-whitespace
-RUN: grep "^error" %t.out | sort | FileCheck %s --check-prefix=ERRORS --match-full-lines --strict-whitespace
+RUN: rm -rf %t %t.home %t.src && mkdir %t.home %t.src
+RUN: sed 's/send(ToA, sum(Sum), !IO)/true/; s/after(10000)/after(300)/' %S/../../examples/gpu-to-gpu/gpu_to_gpu.m > %t.src/gpu_to_gpu.m
+RUN: env HOME=%t.home not make -s -C %S/../../examples run-gpu-to-gpu-cpu MERKC=merkc BUILD=%t O=0 PORT=47103 GPU_SOURCES=%t.src/gpu_to_gpu.m > %t.out 2>&1
+RUN: grep -v -e '^merkc' -e '^make' %t.out | FileCheck %s --match-full-lines --strict-whitespace
 
-CHECK:[GPU A] sending numbers, each 1
+CHECK:== rank 0
+CHECK-NEXT:[node A] spawning GPU A here and GPU B on node B
+CHECK-NEXT:[GPU A] sending numbers, each 1
+CHECK-NEXT:error: GPU A waiting for the sum: nothing arrived in time
+CHECK-NEXT:== rank 1
 CHECK-NEXT:[GPU B] got this many numbers: 1000
 CHECK-NEXT:[GPU B] sending back their sum 1000
-CHECK-NEXT:[node A] connecting to node B at 127.0.0.1:{{[0-9]+}}
-CHECK-NEXT:[node A] found node B's mailboxes
-CHECK-NEXT:[node A] round 1
-CHECK-NEXT:[node B] listening on port {{[0-9]+}}
-CHECK-NEXT:[node B] node A has connected
-CHECK-NEXT:[node B] round 1
-CHECK-NEXT:[node B] round 2
+CHECK-NEXT:merkrun: rank 0 exited with 1
 CHECK-NOT:{{.}}
-
-ERRORS:error: GPU A waiting for the sum: nothing arrived in time
-ERRORS-NEXT:error: GPU B waiting for the numbers: nothing arrived in time
-ERRORS-NOT:{{.}}
