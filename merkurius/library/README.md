@@ -86,7 +86,11 @@ change; so a program checked with `-fmmc-uniqueness` cannot call them.
 (a Merkurius extension; docs/INPROGRESS.md, Sized floating point types),
 so it needs no implementation. `float.m` implements its
 functions but `hash`, and `math.m` all of its
-functions but `solve_quadratic`, with C's math library. `float32.m` and
+functions but `solve_quadratic`, with C's math library. `math.m` also has
+`cbrt`, the cube root, a Merkurius extension, as Mercury has none; every
+math module has it, and code generation makes it the math dialect's
+`math.cbrt`, a call of libm's `cbrt` on the host as on a GPU, as LLVM has
+no intrinsic for it. `float32.m` and
 `math_float32.m` are the same for `float32`, IEEE single precision, also
 an extension, with C's single-precision functions; `math_float32` has
 `math`'s names, which overload `math`'s by the argument's type.

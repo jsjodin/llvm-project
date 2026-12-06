@@ -535,7 +535,7 @@ private:
       mlir::Value array, mlir::Value index, std::int64_t width, mlir::Location);
   // A function of the runtime library, declared once.
   llvm::DenseMap<mlir::Operation *, llvm::SmallVector<bool>> foreignWords_;
-  void LowerMathToCalls();
+  void LowerMathToCalls(bool all);
   // The libm functions LowerMathToCalls calls, which the device link
   // resolves from LLVM libc's libm.
   llvm::StringSet<> libmFunctions_;
@@ -4675,10 +4675,15 @@ void Lowerer::Flatten(mlir::LLVM::LLVMFuncOp func) {
 // float's or of float32's, sin or sinf, which the device link resolves from
 // LLVM libc's libm, as the library's C called them. The host's backend
 // makes the same calls of LLVM's intrinsics. sqrt, floor, ceil, trunc and
-// fma stay intrinsics, which the backend expands as Clang's do.
-void Lowerer::LowerMathToCalls() {
+// fma stay intrinsics, which the backend expands as Clang's do. Without
+// `all`, as on the host, only the operations that LLVM has no intrinsic
+// for: cbrt, which the host's libm has.
+void Lowerer::LowerMathToCalls(bool all) {
   llvm::SmallVector<mlir::Operation *> ops;
   module_.walk([&](mlir::Operation *op) {
+    if (!all && !mlir::isa<mlir::math::CbrtOp>(op)) {
+      return;
+    }
     if (mlir::isa<mlir::math::MathDialect>(op->getDialect()) &&
         !mlir::isa<mlir::math::SqrtOp, mlir::math::FloorOp,
             mlir::math::CeilOp, mlir::math::TruncOp, mlir::math::FmaOp>(op)) {
@@ -4703,6 +4708,7 @@ void Lowerer::LowerMathToCalls() {
             .Case([](mlir::math::SinhOp) { return "sinh"; })
             .Case([](mlir::math::CoshOp) { return "cosh"; })
             .Case([](mlir::math::TanhOp) { return "tanh"; })
+            .Case([](mlir::math::CbrtOp) { return "cbrt"; })
             .Default([](mlir::Operation *) { return ""; })};
     mlir::Type type{op->getResult(0).getType()};
     if (base.empty() || !(type.isF32() || type.isF64())) {
@@ -7062,11 +7068,9 @@ llvm::LogicalResult Lowerer::Lower() {
     EmitRootTable();
   }
   // Arithmetic, which is the arith dialect's, and math, the math
-  // dialect's: on a device the calls of libm's functions first, and the
-  // rest of math LLVM's intrinsics.
-  if (device_) {
-    LowerMathToCalls();
-  }
+  // dialect's: the calls of libm's functions first, on a device all but a
+  // few, and the rest of math LLVM's intrinsics.
+  LowerMathToCalls(device_);
   mlir::LLVMTypeConverter converter{module_.getContext()};
   mlir::RewritePatternSet patterns{module_.getContext()};
   mlir::arith::populateArithToLLVMConversionPatterns(converter, patterns);

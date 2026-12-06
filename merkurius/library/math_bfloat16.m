@@ -43,6 +43,8 @@
 :- func sinh(bfloat16) = bfloat16.
 :- func cosh(bfloat16) = bfloat16.
 :- func tanh(bfloat16) = bfloat16.
+    % The cube root, defined everywhere: a Merkurius extension.
+:- func cbrt(bfloat16) = bfloat16.
 :- pred have_fma is semidet.
 :- func fma(bfloat16, bfloat16, bfloat16) = bfloat16.
 
@@ -324,6 +326,13 @@ static MR_BFloat16 merk_double_to_bfloat16(double d)
     [will_not_call_merkurius, promise_pure, thread_safe],
 "
     Y = tanhf(X);
+").
+
+:- pragma foreign_proc("C",
+    cbrt(X::in) = (Y::out),
+    [will_not_call_merkurius, promise_pure, thread_safe],
+"
+    Y = cbrtf(X);
 ").
 
 :- pragma foreign_proc("C",

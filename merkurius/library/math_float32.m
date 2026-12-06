@@ -40,6 +40,8 @@
 :- func sinh(float32) = float32.
 :- func cosh(float32) = float32.
 :- func tanh(float32) = float32.
+    % The cube root, defined everywhere: a Merkurius extension.
+:- func cbrt(float32) = float32.
 :- pred have_fma is semidet.
 :- func fma(float32, float32, float32) = float32.
 
@@ -301,6 +303,13 @@ static void merk_domain_error(const char *what)
     [will_not_call_merkurius, promise_pure, thread_safe],
 "
     Y = tanhf(X);
+").
+
+:- pragma foreign_proc("C",
+    cbrt(X::in) = (Y::out),
+    [will_not_call_merkurius, promise_pure, thread_safe],
+"
+    Y = cbrtf(X);
 ").
 
 :- pragma foreign_proc("C",

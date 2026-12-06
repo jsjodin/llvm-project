@@ -745,7 +745,7 @@ namespace {
 // unchecked forms and the functions defined everywhere.
 enum class MathOp {
   Sqrt, Pow, Exp, Ln, Log10, Log2, Log, Sin, Cos, Tan, Asin, Acos, Atan,
-  Atan2, Sinh, Cosh, Tanh, Ceiling, Floor, Round, Truncate, Fma, Pi, E
+  Atan2, Sinh, Cosh, Tanh, Cbrt, Ceiling, Floor, Round, Truncate, Fma, Pi, E
 };
 } // namespace
 
@@ -770,6 +770,7 @@ static std::optional<std::pair<MathOp, unsigned>> MathFunction(
       .Case("sinh", std::pair{MathOp::Sinh, 1u})
       .Case("cosh", std::pair{MathOp::Cosh, 1u})
       .Case("tanh", std::pair{MathOp::Tanh, 1u})
+      .Case("cbrt", std::pair{MathOp::Cbrt, 1u})
       .Case("ceiling", std::pair{MathOp::Ceiling, 1u})
       .Case("floor", std::pair{MathOp::Floor, 1u})
       .Case("round", std::pair{MathOp::Round, 1u})
@@ -935,6 +936,9 @@ bool MerkGenerator::MathBuiltin(const Body &goal, const Procedure &callee,
     break;
   case MathOp::Tanh:
     result = math::TanhOp::create(builder_, loc, in[0]);
+    break;
+  case MathOp::Cbrt:
+    result = math::CbrtOp::create(builder_, loc, in[0]);
     break;
   case MathOp::Ceiling:
     result = math::CeilOp::create(builder_, loc, in[0]);

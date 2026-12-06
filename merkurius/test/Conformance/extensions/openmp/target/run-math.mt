@@ -1,7 +1,7 @@
 % DESIGN: Target regions
 % DESIGN: Sized floating point types
-% The math library's functions in target regions, for each floating point
-% type, on arguments whose results are exact, so that every library, the
+% The math library's functions in target regions, cbrt, a Merkurius
+% extension, among them, for each floating point type, on arguments whose results are exact, so that every library, the
 % host's and the device's, gives the same: a function of math or of a sized
 % float's math module is code generation's math operation after the
 % library's domain check, an intrinsic or a call of libm's function
@@ -29,6 +29,7 @@
 % OUTPUT-FLOAT-NEXT:10.5
 % OUTPUT-FLOAT-NEXT:3.141592653589793
 % OUTPUT-FLOAT-NEXT:2.718281828459045
+% OUTPUT-FLOAT-NEXT:2.0
 % OUTPUT-FLOAT-NEXT:0.0
 % OUTPUT-FLOAT-NEXT:2.0
 % OUTPUT-FLOAT-NEXT:3.0
@@ -73,6 +74,7 @@
 % OUTPUT-FLOAT32-NEXT:10.5
 % OUTPUT-FLOAT32-NEXT:3.1415927
 % OUTPUT-FLOAT32-NEXT:2.7182817
+% OUTPUT-FLOAT32-NEXT:2.0
 % OUTPUT-FLOAT32-NEXT:0.0
 % OUTPUT-FLOAT32-NEXT:2.0
 % OUTPUT-FLOAT32-NEXT:3.0
@@ -117,6 +119,7 @@
 % OUTPUT-FLOAT16-NEXT:10.5
 % OUTPUT-FLOAT16-NEXT:3.140625
 % OUTPUT-FLOAT16-NEXT:2.71875
+% OUTPUT-FLOAT16-NEXT:2.0
 % OUTPUT-FLOAT16-NEXT:0.0
 % OUTPUT-FLOAT16-NEXT:2.0
 % OUTPUT-FLOAT16-NEXT:3.0
@@ -161,6 +164,7 @@
 % OUTPUT-BFLOAT16-NEXT:10.5
 % OUTPUT-BFLOAT16-NEXT:3.140625
 % OUTPUT-BFLOAT16-NEXT:2.71875
+% OUTPUT-BFLOAT16-NEXT:2.0
 % OUTPUT-BFLOAT16-NEXT:0.0
 % OUTPUT-BFLOAT16-NEXT:2.0
 % OUTPUT-BFLOAT16-NEXT:3.0
@@ -195,8 +199,8 @@
 :- import_module @TM@, @MATHM@.
 
 :- pred powers(@T@::in, @T@::in, @T@::in, @T@::out, @T@::out, @T@::out,
-    @T@::out, @T@::out, @T@::out, @T@::out) is det.
-powers(X, Two, Three, Sqrt, Pow, Exp, Fma, Unchecked, Pi, E) :-
+    @T@::out, @T@::out, @T@::out, @T@::out, @T@::out) is det.
+powers(X, Two, Three, Sqrt, Pow, Exp, Fma, Unchecked, Pi, E, Cbrt) :-
     %$omp target
     (
         Sqrt = @MATH@.sqrt(X),
@@ -205,7 +209,8 @@ powers(X, Two, Three, Sqrt, Pow, Exp, Fma, Unchecked, Pi, E) :-
         Fma = @MATH@.fma(Two, Three, X),
         Unchecked = @MATH@.unchecked_sqrt(X) + @MATH@.unchecked_pow(Three, Two),
         Pi = @MATH@.pi,
-        E = @MATH@.e
+        E = @MATH@.e,
+        Cbrt = @MATH@.cbrt(Two * Two * Two)
     ).
 
 :- pred logs(@T@::in, @T@::in, @T@::out, @T@::out, @T@::out, @T@::out,
@@ -263,9 +268,10 @@ w(X, !IO) :-
     io.nl(!IO).
 
 main(!IO) :-
-    powers(2.25@S@, 2.0@S@, 3.0@S@, Sqrt, Pow, Exp, Fma, Unchecked, Pi, E),
+    powers(2.25@S@, 2.0@S@, 3.0@S@, Sqrt, Pow, Exp, Fma, Unchecked, Pi, E,
+        Cbrt),
     w(Sqrt, !IO), w(Pow, !IO), w(Exp, !IO), w(Fma, !IO), w(Unchecked, !IO),
-    w(Pi, !IO), w(E, !IO),
+    w(Pi, !IO), w(E, !IO), w(Cbrt, !IO),
     logs(1.0@S@, 8.0@S@, Ln, Log10, Log2, Log, UncheckedLog),
     w(Ln, !IO), w(Log10, !IO), w(Log2, !IO), w(Log, !IO),
     w(UncheckedLog, !IO),

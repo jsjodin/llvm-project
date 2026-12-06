@@ -1,6 +1,7 @@
 % A stub of the standard library module math, with its functions
 % implemented with C's math library but solve_quadratic. The declarations
-% are those of the library reference manual (22.01); see README.md. A
+% are those of the library reference manual (22.01), and cbrt, a Merkurius
+% extension, as Mercury has no cube root; see README.md. A
 % function with a domain restriction checks it, as mmc's programs do, and
 % throws domain_error("math.Name") if it does not hold.
 
@@ -43,6 +44,8 @@
 :- func sinh(float) = float.
 :- func cosh(float) = float.
 :- func tanh(float) = float.
+    % The cube root, defined everywhere: a Merkurius extension.
+:- func cbrt(float) = float.
 :- pred have_fma is semidet.
 :- func fma(float, float, float) = float.
 
@@ -305,6 +308,13 @@ static void merk_domain_error(const char *what)
     [will_not_call_merkurius, promise_pure, thread_safe],
 "
     Y = tanh(X);
+").
+
+:- pragma foreign_proc("C",
+    cbrt(X::in) = (Y::out),
+    [will_not_call_merkurius, promise_pure, thread_safe],
+"
+    Y = cbrt(X);
 ").
 
 :- pragma foreign_proc("C",

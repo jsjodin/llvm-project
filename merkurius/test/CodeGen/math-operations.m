@@ -5,7 +5,8 @@
 % bfloat16 through float32 rounded to odd. Lowered on the host to LLVM's
 % intrinsics, and on a device to intrinsics for what the backend expands,
 % sqrt, floor, ceil, trunc and fma, and to calls of libm's functions,
-% float32's with the suffix f, for the rest.
+% float32's with the suffix f, for the rest. cbrt, a Merkurius extension,
+% has no LLVM intrinsic, and is a call of libm's on the host too.
 %
 % RUN: merkc -fc1 -emit-merk -triple x86_64-unknown-linux-gnu %s | FileCheck %s --check-prefix=MERK
 % RUN: merkc -fc1 -emit-llvm -triple x86_64-unknown-linux-gnu %s | FileCheck %s --check-prefix=HOST
@@ -39,39 +40,53 @@
 % MERK-NEXT:    %{{.*}} = arith.truncf %[[FMA]] : f64 to f32
 % MERK:         %[[ODD:.*]] = arith.bitcast %{{.*}} : i32 to f32
 % MERK-NEXT:    %{{.*}} = arith.truncf %[[ODD]] : f32 to bf16
+% MERK-NOT:     merk.throw_if
+% MERK:         %{{.*}} = math.cbrt %{{.*}} : f64
+% MERK:         %{{.*}} = math.cbrt %{{.*}} : f32
 
 % HOST-LABEL: define {{.*}} @math_operations.region
 % HOST-DAG:     call double @llvm.log.f64(
 % HOST-DAG:     call float @llvm.tanh.f32(
 % HOST-DAG:     call float @llvm.sqrt.f32(
 % HOST-DAG:     call double @llvm.fma.f64(
+% HOST-DAG:     call double @cbrt(
+% HOST-DAG:     call float @cbrtf(
 
 % DEVICE-LABEL: define {{.*}}math_operations.region
 % DEVICE-DAG:     call double @log(
 % DEVICE-DAG:     call float @tanhf(
 % DEVICE-DAG:     call float @llvm.sqrt.f32(
 % DEVICE-DAG:     call double @llvm.fma.f64(
+% DEVICE-DAG:     call double @cbrt(
+% DEVICE-DAG:     call float @cbrtf(
 
 :- pred region(float::in, float32::in, float16::in, bfloat16::in,
-    float::out, float32::out, float16::out, bfloat16::out) is det.
-:- pragma no_inline(region/8).
-region(X, Y, Z, W, Ln, Tanh, Sqrt, Fma) :-
+    float::out, float32::out, float16::out, bfloat16::out, float::out,
+    float32::out) is det.
+:- pragma no_inline(region/10).
+region(X, Y, Z, W, Ln, Tanh, Sqrt, Fma, Cbrt, Cbrt32) :-
     %$omp target
     (
         Ln = math.ln(X),
         Tanh = math_float32.tanh(float32.from_float(X) - Y),
         Sqrt = math_float16.sqrt(Z),
-        Fma = math_bfloat16.fma(W, W, W)
+        Fma = math_bfloat16.fma(W, W, W),
+        Cbrt = math.cbrt(-8.0 * X),
+        Cbrt32 = math_float32.cbrt(64.0f32 * Y)
     ).
 
 % OUTPUT:0.0
 % OUTPUT-NEXT:0.0f32
 % OUTPUT-NEXT:1.5f16
 % OUTPUT-NEXT:12.0bf16
+% OUTPUT-NEXT:-2.0
+% OUTPUT-NEXT:4.0f32
 % OUTPUT-NOT:{{.}}
 main(!IO) :-
-    region(1.0, 1.0f32, 2.25f16, 3.0bf16, Ln, Tanh, Sqrt, Fma),
+    region(1.0, 1.0f32, 2.25f16, 3.0bf16, Ln, Tanh, Sqrt, Fma, Cbrt, Cbrt32),
     io.write_line(Ln, !IO),
     io.write_line(Tanh, !IO),
     io.write_line(Sqrt, !IO),
-    io.write_line(Fma, !IO).
+    io.write_line(Fma, !IO),
+    io.write_line(Cbrt, !IO),
+    io.write_line(Cbrt32, !IO).
