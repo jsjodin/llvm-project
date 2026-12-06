@@ -809,8 +809,11 @@ void TypeChecker::SeeThroughHidden() {
   for (MethodDefinition &method : result_.methods_) {
     SeeThrough(method.signature);
   }
+  // A type that is not a subtype has none (SupertypeOf).
   for (auto &entry : result_.supertypes_) {
-    entry.second = SeeThrough(entry.second);
+    if (entry.second) {
+      entry.second = SeeThrough(entry.second);
+    }
   }
 }
 
