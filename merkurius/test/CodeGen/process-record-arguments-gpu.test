@@ -1,0 +1,6 @@
+process-record-arguments.m's echo spawned on the machine's GPU: its records,
+tuple, enumeration, float32, notag and mailbox go to the kernel as words.
+REQUIRES: amdgpu-gpu
+
+RUN: merkc -O2 -fprocess-declarations --offload-arch=%offload-arch %libomp-flags %S/process-record-arguments.m -o %t2
+RUN: %gpu-env timeout -k 1 60 %t2 gpu | FileCheck %S/process-record-arguments.m --check-prefix=OUTPUT --match-full-lines --strict-whitespace

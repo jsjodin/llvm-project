@@ -2791,7 +2791,10 @@ the process asks the host to launch. The first version has neither.
        another type is a type class error at compile time (because: "a
        process kind that runs on a GPU takes integers, floats, characters
        and mailboxes so far"), not the kernels' compile's "not yet
-       implemented". AMDGPU's plugin copies the arguments by the kernel's
+       implemented". (Superseded 2026-12-06: `process.gpu_words` of the
+       arguments' tuple, built into code generation, takes records too, and
+       reports other types as not yet implemented; design document, "The
+       library".) AMDGPU's plugin copies the arguments by the kernel's
        metadata, ignoring the sizes passed, so each is an 8-byte word.
        `array.from_reverse_list` got code generation for it
        (`merk.array_from_list reversed`).
@@ -6576,8 +6579,10 @@ bits taken as collector roots (80a26a741615).
   the demo's section): 2.9 ms for 8 MiB.
 - Copying a message's block from one lane, 32 loads in flight: the whole
   wave, or the worker teams, for a large block.
-- A GPU process kind takes no records as arguments: `pipeline.m` passes its
-  four settings as integers.
+- ~~A GPU process kind takes no records as arguments~~: done 2026-12-06, a
+  kind takes records, tuples and enumerations (design document, "The
+  library"); `pipeline.m` still passes its four settings as integers, until
+  the programs are simplified.
 - At the host, feedback with 2 frames in flight made a frame of 1000 words
   2.4 ms against 0.43 without, and 0.27 in one process: a wake-up of a
   waiting receive, to look into.

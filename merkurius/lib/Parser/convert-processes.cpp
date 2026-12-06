@@ -54,8 +54,10 @@
 // processes without omp target, step 4c):
 //
 //           process.spawn_kernel(GPU, "process.spawn", "m", "counter",
-//               process.gpu_words(A1, process.no_gpu_words), Mailbox, IO0,
-//               IO)
+//               process.gpu_words({A1}), Mailbox, IO0, IO)
+//
+// where code generation makes the words of the tuple of the kind's
+// arguments, and a kind without arguments has process.no_gpu_words.
 //
 // A program does not call them by these names, which an unquoted name cannot
 // spell: a call spawn(Place, counter(A1), Mailbox, !IO), with the kind
@@ -298,11 +300,11 @@ const FactOrRule *SpawnAtClause(TermMaker &make, llvm::StringRef name,
       make.Qualified(module, make.Compound(spawnName, call)))};
   const Term *spawnAtGpu;
   if (onGpu) {
-    const Term *words{make.Qualified({"process"}, make.Name("no_gpu_words"))};
-    for (unsigned i{0}; i < count; ++i) {
-      words = make.Qualified(
-          {"process"}, make.Compound("gpu_words", {call[i], words}));
-    }
+    const Term *words{count == 0
+            ? make.Qualified({"process"}, make.Name("no_gpu_words"))
+            : make.Qualified({"process"},
+                  make.Compound("gpu_words",
+                      {make.Tuple(llvm::ArrayRef(call).take_front(count))}))};
     spawnAtGpu = make.Qualified({"process"},
         make.Compound("spawn_kernel",
             {gpu, make.String(spawnAt), make.String(moduleName),

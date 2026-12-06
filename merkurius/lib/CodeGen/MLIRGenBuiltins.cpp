@@ -1023,6 +1023,11 @@ bool MerkGenerator::Builtin(const Body &goal, const Procedure &callee,
       MessageKey(*body.vars[arguments[1]].type, message.getType());
     }
   }
+  if (module == "process" && symbol.name == "gpu_words" &&
+      symbol.arity == 1 && symbol.kind == semantics::SymbolKind::Function &&
+      GpuWords(goal, arguments, body)) {
+    return true;
+  }
   // On the host, a team's mailbox is the library's, wherever its region
   // runs.
   if (module == "process" && symbol.name == "team_mailbox" &&

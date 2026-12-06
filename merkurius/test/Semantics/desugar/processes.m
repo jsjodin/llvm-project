@@ -79,21 +79,20 @@
 
 :- process summer(int, float) receives msg on gpu.
 % CHECK:      Predicate 'spawn_at$summer'(Place, A1, A2, Mailbox, IO0, IO)
-% CHECK-NEXT: | Disj #21
-% CHECK-NEXT: | | Conj #18
+% CHECK-NEXT: | Disj #20
+% CHECK-NEXT: | | Conj #17
 % CHECK-NEXT: | | | Unify #0 Place = process.host
 % CHECK-NEXT: | | | Call #1 processes.'spawn$summer'(A1, A2, Mailbox, IO0, IO)
-% CHECK-NEXT: | | Conj #19
+% CHECK-NEXT: | | Conj #18
 % CHECK-NEXT: | | | Unify #2 Place = process.gpu(GPU)
 % CHECK-NEXT: | | | Unify #3 $7 = "process.spawn"
 % CHECK-NEXT: | | | Unify #4 $8 = "processes"
 % CHECK-NEXT: | | | Unify #5 $9 = "summer"
-% CHECK-NEXT: | | | Unify #8 $10 = process.gpu_words(A2, $11)
-% CHECK-NEXT: | | | Unify #7 $11 = process.gpu_words(A1, $12)
-% CHECK-NEXT: | | | Unify #6 $12 = process.no_gpu_words
-% CHECK-NEXT: | | | Call #9 process.spawn_kernel(GPU, $7, $8, $9, $10, Mailbox, IO0, IO)
-% CHECK-NEXT: | | Conj #20
-% CHECK-NEXT: | | | Unify #10 Place = process.at(Node, Inner)
+% CHECK-NEXT: | | | Unify #7 $10 = process.gpu_words($11)
+% CHECK-NEXT: | | | Unify #6 $11 = {A1, A2}
+% CHECK-NEXT: | | | Call #8 process.spawn_kernel(GPU, $7, $8, $9, $10, Mailbox, IO0, IO)
+% CHECK-NEXT: | | Conj #19
+% CHECK-NEXT: | | | Unify #9 Place = process.at(Node, Inner)
 
 :- implementation.
 

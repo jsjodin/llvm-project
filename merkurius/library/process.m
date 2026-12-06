@@ -36,6 +36,7 @@
 
 :- module process.
 :- interface.
+:- import_module array.
 :- import_module io.
 :- import_module list.
 :- import_module maybe.
@@ -386,18 +387,13 @@
 
     % For the expansion of process declarations (design document, "Processes
     % and mailboxes"), not for programs. A GPU process's kernel takes its
-    % arguments as words: an int, a float or a character as one, and a
-    % mailbox as its handle's five. gpu_words gives the words of the value
-    % after those it is given.
-:- type gpu_words.
-:- func no_gpu_words = gpu_words.
-:- typeclass gpu_argument(T) where [
-    func gpu_words(T, gpu_words) = gpu_words
-].
-:- instance gpu_argument(int).
-:- instance gpu_argument(float).
-:- instance gpu_argument(character).
-:- instance gpu_argument(mailbox(M)).
+    % arguments as words. gpu_words gives those of the tuple of a kind's
+    % arguments, and is built into code generation, which knows their
+    % types: an integer, a float, a character or an enumeration is a word,
+    % a mailbox its handle's five, and a record, a tuple or a notag its
+    % fields' words in turn. no_gpu_words is a kind's without arguments.
+:- func gpu_words(T) = array(int).
+:- func no_gpu_words = array(int).
 
     % spawn_kernel(GPU, Spawn, Module, Kind, Words, Mailbox, !IO) spawns a
     % process of the module's kind, which runs on a GPU, on the GPU with the
@@ -406,7 +402,7 @@
     % kinds missing for the GPU, is a software error, which names the
     % predicate Spawn.
 :- pred spawn_kernel(int::in, string::in, string::in, string::in,
-    gpu_words::in, mailbox(M)::out, io::di, io::uo) is det.
+    array(int)::in, mailbox(M)::out, io::di, io::uo) is det.
 
     % The software error of spawning the kind, which runs on the host, at
     % gpu(GPU), which names the predicate Spawn.
@@ -444,9 +440,7 @@
     mailbox(M)::out, io::di, io::uo) is det.
 
 :- implementation.
-:- import_module array.
 :- import_module bool.
-:- import_module char.
 :- import_module exception.
 :- import_module int.
 :- import_module require.
@@ -747,42 +741,13 @@ select_resolve(State, Message, !IO) :-
     merk_select_resolve(State, TypeInfo_for_M, Message);
 ").
 
-    % The words, the last first.
-:- type gpu_words
-    --->    gpu_words(list(int)).
-
-no_gpu_words = gpu_words([]).
-
-:- instance gpu_argument(int) where [
-    gpu_words(N, gpu_words(Words)) = gpu_words([N | Words])
-].
-:- instance gpu_argument(float) where [
-    gpu_words(X, gpu_words(Words)) = gpu_words([float_bits(X) | Words])
-].
-:- instance gpu_argument(character) where [
-    gpu_words(C, gpu_words(Words)) = gpu_words([char.to_int(C) | Words])
-].
-:- instance gpu_argument(mailbox(M)) where [
-    gpu_words(mailbox(High, Low, PlaceSlot, Generation, Secret),
-        gpu_words(Words)) =
-        gpu_words([Secret, Generation, PlaceSlot, Low, High | Words])
-].
-
-:- func float_bits(float) = int.
-:- pragma foreign_proc("C",
-    float_bits(X::in) = (Bits::out),
-    [will_not_call_merkurius, promise_pure, thread_safe],
-"
-    Bits = (MR_Integer) MR_float_to_word(X);
-").
+no_gpu_words = array.make_empty_array.
 
 gpus(Count, !IO) :-
     gpu_count(Count, !IO).
 
-spawn_kernel(GPU, Spawn, Module, Kind, gpu_words(Words), Mailbox, !IO) :-
-    % The words are gathered the last first.
-    Array = array.from_reverse_list(Words),
-    launch_kernel(witness : witness(M), GPU, Module, Kind, Array, PlaceSlot,
+spawn_kernel(GPU, Spawn, Module, Kind, Words, Mailbox, !IO) :-
+    launch_kernel(witness : witness(M), GPU, Module, Kind, Words, PlaceSlot,
         Generation, Secret, Error, !IO),
     ( if Error = "" then
         this_node(node(High, Low), !IO),

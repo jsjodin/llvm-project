@@ -207,14 +207,207 @@ void MerkGenerator::GenerateProcessStarts() {
   merk::SucceedOp::create(builder_, loc, mlir::ValueRange{});
 }
 
+// How a GPU process kind's argument of a type is given to its kernel, in
+// words (design document, "Processes and mailboxes"): an integer, a float or
+// an enumeration in one, as its word's bits; a mailbox in its handle's five
+// (FlatCell); and a type of one constructor with no hidden fields, a record,
+// a tuple or a notag, in its fields' words in turn. The host's gpu_words
+// (GpuWords) and the kind's start (GenerateProcessStart) both follow it, so
+// they agree. The number of words, or none for a type it does not take.
+// `path` has the types whose fields are being counted, whose own term in a
+// field makes a recursive type.
+std::optional<unsigned> MerkGenerator::KindWords(
+    mlir::Type type, llvm::StringSet<> &path) {
+  if (mlir::isa<mlir::IntegerType, mlir::FloatType>(type) ||
+      (mlir::isa<merk::TermType>(type) && WordMessage(type))) {
+    return 1;
+  }
+  auto term{mlir::dyn_cast<merk::TermType>(type)};
+  if (!term) {
+    return std::nullopt;
+  }
+  if (term.getName().starts_with("process.mailbox(")) {
+    return kMailboxWords;
+  }
+  std::optional<merk::ConstructorAttr> constructor{OnlyConstructor(type)};
+  if (!constructor || !path.insert(term.getName()).second) {
+    return std::nullopt;
+  }
+  unsigned words{0};
+  for (mlir::Type field : constructor->getFields()) {
+    std::optional<unsigned> count{KindWords(field, path)};
+    if (!count) {
+      return std::nullopt;
+    }
+    words += *count;
+  }
+  path.erase(term.getName());
+  return words;
+}
+
+// The constructor of a type of one constructor with fields and no hidden
+// ones, from the module's merk.type_defs.
+std::optional<merk::ConstructorAttr> MerkGenerator::OnlyConstructor(
+    mlir::Type type) {
+  auto term{mlir::dyn_cast<merk::TermType>(type)};
+  if (!term) {
+    return std::nullopt;
+  }
+  for (auto def : module_.getOps<merk::TypeDefOp>()) {
+    if (def.getName() != term.getName()) {
+      continue;
+    }
+    if (def.getConstructors().size() != 1) {
+      return std::nullopt;
+    }
+    auto constructor{
+        mlir::cast<merk::ConstructorAttr>(def.getConstructors()[0])};
+    if (constructor.getHidden() != 0 || constructor.getFields().empty()) {
+      return std::nullopt;
+    }
+    return constructor;
+  }
+  return std::nullopt;
+}
+
+// What is not yet implemented of a kind's argument of a type that KindWords
+// does not take.
+std::string MerkGenerator::KindArgumentNotYet(const semantics::Type &type) {
+  return "a process kind that runs on a GPU and takes a value of type " +
+      semantics::TypeToString(type) +
+      ": its kernel takes integers, floats, characters, enumerations, "
+      "mailboxes, and records and tuples of them";
+}
+
+// The words of `value`, by KindWords, which takes its type.
+void MerkGenerator::PutKindWords(mlir::Value value,
+    llvm::SmallVectorImpl<mlir::Value> &words, mlir::Location loc) {
+  mlir::Type type{value.getType()};
+  if (mlir::isa<mlir::IntegerType, mlir::FloatType>(type) ||
+      WordMessage(type)) {
+    words.push_back(WordBits(builder_, loc, value));
+    return;
+  }
+  if (mlir::cast<merk::TermType>(type).getName().starts_with(
+          "process.mailbox(")) {
+    // The handle's cell, untagged (FlatCell).
+    auto ptr{mlir::LLVM::LLVMPointerType::get(&context_)};
+    mlir::Value cell{
+        mlir::UnrealizedConversionCastOp::create(builder_, loc, ptr, value)
+            .getResult(0)};
+    for (std::int32_t i{0}; i < static_cast<std::int32_t>(kMailboxWords); ++i) {
+      words.push_back(LoadWord(builder_, loc, cell, i));
+    }
+    return;
+  }
+  merk::ConstructorAttr constructor{*OnlyConstructor(type)};
+  auto fields{merk::DeconstructOp::create(builder_, loc,
+      constructor.getFields(), value,
+      merk::FunctorAttr::get(&context_, constructor.getName(),
+          static_cast<unsigned>(constructor.getFields().size())))};
+  for (mlir::Value field : fields.getResults()) {
+    PutKindWords(field, words, loc);
+  }
+}
+
+// process.gpu_words({A1, ..., An}), which a process declaration's
+// 'spawn_at$Kind' gives spawn_kernel (convert-processes.cpp): the tuple's
+// words, by KindWords, in an array of ints.
+bool MerkGenerator::GpuWords(const Body &goal,
+    llvm::ArrayRef<BodyVar> arguments, const ProcedureBody &body) {
+  parser::CharBlock at{Where(goal.tokens)};
+  mlir::Location loc{Location(goal.tokens)};
+  mlir::Value tuple{ValueOf(arguments[0])};
+  std::optional<Represented> array{Represent(body.vars[arguments[1]].type)};
+  if (!tuple || !array) {
+    return false;
+  }
+  // The first argument that it does not take, at the process declaration.
+  for (const semantics::Type *type : body.vars[arguments[0]].type->arguments) {
+    std::optional<Represented> represented{Represent(type)};
+    llvm::StringSet<> path;
+    if (!represented || represented->dummy ||
+        !KindWords(represented->type, path)) {
+      NotYet(at, KindArgumentNotYet(*type));
+      return true;
+    }
+  }
+  llvm::SmallVector<mlir::Value> words;
+  PutKindWords(tuple, words, loc);
+  auto i64{builder_.getI64Type()};
+  mlir::Value made{merk::ArrayNewOp::create(builder_, loc, array->type,
+      IntegerConstant(i64, static_cast<std::int64_t>(words.size()), loc),
+      IntegerConstant(i64, 0, loc),
+      ElementTypeInfo(
+          body.vars[arguments[1]].type, array->type, loc, goal.tokens))};
+  for (auto [index, word] : llvm::enumerate(words)) {
+    made = ArrayWithElement(made,
+        IntegerConstant(i64, static_cast<std::int64_t>(index), loc), word,
+        mlir::Value{}, loc);
+  }
+  values_[arguments[1]] = made;
+  return true;
+}
+
+// The value of the type from the words at `next` on, by KindWords. A
+// mailbox's handle goes in a cell of the process's arena (`alloc`), which
+// goes when the process does.
+mlir::Value MerkGenerator::TakeKindWords(mlir::Type type, mlir::Value words,
+    std::int32_t &next, mlir::LLVM::LLVMFuncOp alloc, mlir::Location loc) {
+  auto i64{builder_.getI64Type()};
+  if (auto integer{mlir::dyn_cast<mlir::IntegerType>(type)}) {
+    mlir::Value value{LoadWord(builder_, loc, words, next++)};
+    if (integer.getWidth() < 64) {
+      value = mlir::arith::TruncIOp::create(builder_, loc, integer, value);
+    }
+    return value;
+  }
+  if (auto floating{mlir::dyn_cast<mlir::FloatType>(type)}) {
+    // The float's bits, in the low bits of its word.
+    mlir::Value value{LoadWord(builder_, loc, words, next++)};
+    auto bits{builder_.getIntegerType(floating.getWidth())};
+    if (floating.getWidth() < 64) {
+      value = mlir::arith::TruncIOp::create(builder_, loc, bits, value);
+    }
+    return mlir::arith::BitcastOp::create(builder_, loc, floating, value);
+  }
+  if (WordMessage(type)) {
+    return FromWordBits(
+        builder_, loc, type, LoadWord(builder_, loc, words, next++));
+  }
+  if (mlir::cast<merk::TermType>(type).getName().starts_with(
+          "process.mailbox(")) {
+    auto generic{mlir::LLVM::LLVMPointerType::get(
+        &context_, target_.addressSpaces().generic)};
+    mlir::Value cell{mlir::LLVM::CallOp::create(builder_, loc, alloc,
+        mlir::ValueRange{IntegerConstant(i64, 8 * kMailboxWords, loc)})
+            .getResult()};
+    for (std::int32_t i{0}; i < static_cast<std::int32_t>(kMailboxWords); ++i) {
+      mlir::Value address{mlir::LLVM::GEPOp::create(builder_, loc, generic, i64,
+          cell, llvm::ArrayRef<mlir::LLVM::GEPArg>{i})};
+      mlir::LLVM::StoreOp::create(
+          builder_, loc, LoadWord(builder_, loc, words, next++), address);
+    }
+    return mlir::UnrealizedConversionCastOp::create(builder_, loc, type, cell)
+        .getResult(0);
+  }
+  merk::ConstructorAttr constructor{*OnlyConstructor(type)};
+  llvm::SmallVector<mlir::Value> fields;
+  for (mlir::Type field : constructor.getFields()) {
+    fields.push_back(TakeKindWords(field, words, next, alloc, loc));
+  }
+  return merk::ConstructOp::create(builder_, loc, type,
+      merk::FunctorAttr::get(&context_, constructor.getName(),
+          static_cast<unsigned>(fields.size())),
+      fields);
+}
+
 // The start of a kind, merk_process_<kind>(words), which takes the address
 // of the process's argument words, the kind's arguments and then its
-// mailbox's handle, and calls the kind's predicate. In the first version,
-// the arguments are integers, floats, characters and mailboxes, a word
-// each but a mailbox, whose handle is five words, and the kind is not
-// polymorphic (decision D3). The start puts a mailbox's handle in a cell of
-// the process's arena (merk_device_alloc), which goes when the process does,
-// not in its own frame: then its call of the predicate is a tail call
+// mailbox's handle, and calls the kind's predicate. The arguments are those
+// KindWords takes, and the kind is not polymorphic (decision D3). A
+// mailbox's handle is in a cell of the process's arena (merk_device_alloc),
+// not in the start's frame: then its call of the predicate is a tail call
 // (Lowering.cpp, DropTailCallsFromEscapingFrames), and the start's frame is
 // not below the process's for all its life. A handle that the process sends
 // is copied. Null for a kind it cannot start, which it reported.
@@ -243,20 +436,15 @@ merk::ProcOp MerkGenerator::GenerateProcessStart(
   for (const semantics::Type *type :
       signature->arguments.take_front(decl.arguments.size() + 1)) {
     std::optional<Represented> represented{Represent(type)};
-    mlir::Type merkType{represented ? represented->type : mlir::Type{}};
-    auto term{mlir::dyn_cast_if_present<merk::TermType>(merkType)};
-    if (!(represented && !represented->dummy &&
-            mlir::isa<mlir::IntegerType, mlir::FloatType>(merkType)) &&
-        !(term && term.getName().starts_with("process.mailbox("))) {
+    llvm::StringSet<> path;
+    if (!represented || represented->dummy ||
+        !KindWords(represented->type, path)) {
       messages_.Say(at, "code generation for %s"_todo_en_US,
-          "a process kind that runs on a GPU and takes a value of type " +
-              semantics::TypeToString(*type) +
-              ": its start takes integers, floats, characters and "
-              "mailboxes");
+          KindArgumentNotYet(*type));
       ok = false;
       continue;
     }
-    values.push_back(merkType);
+    values.push_back(represented->type);
   }
   if (!ok) {
     return nullptr;
@@ -287,37 +475,7 @@ merk::ProcOp MerkGenerator::GenerateProcessStart(
   std::int32_t next{0};
   llvm::SmallVector<mlir::Value> arguments;
   for (mlir::Type type : values) {
-    if (auto integer{mlir::dyn_cast<mlir::IntegerType>(type)}) {
-      mlir::Value value{LoadWord(builder_, loc, words, next++)};
-      if (integer.getWidth() < 64) {
-        value = mlir::arith::TruncIOp::create(builder_, loc, integer, value);
-      }
-      arguments.push_back(value);
-      continue;
-    }
-    if (auto floating{mlir::dyn_cast<mlir::FloatType>(type)}) {
-      // The float's bits, in the low bits of its word.
-      mlir::Value value{LoadWord(builder_, loc, words, next++)};
-      auto bits{builder_.getIntegerType(floating.getWidth())};
-      if (floating.getWidth() < 64) {
-        value = mlir::arith::TruncIOp::create(builder_, loc, bits, value);
-      }
-      arguments.push_back(
-          mlir::arith::BitcastOp::create(builder_, loc, floating, value));
-      continue;
-    }
-    mlir::Value cell{mlir::LLVM::CallOp::create(builder_, loc, alloc,
-        mlir::ValueRange{IntegerConstant(i64, 8 * kMailboxWords, loc)})
-            .getResult()};
-    for (std::int32_t i{0}; i < static_cast<std::int32_t>(kMailboxWords); ++i) {
-      mlir::Value address{mlir::LLVM::GEPOp::create(builder_, loc, generic, i64,
-          cell, llvm::ArrayRef<mlir::LLVM::GEPArg>{i})};
-      mlir::LLVM::StoreOp::create(
-          builder_, loc, LoadWord(builder_, loc, words, next++), address);
-    }
-    arguments.push_back(
-        mlir::UnrealizedConversionCastOp::create(builder_, loc, type, cell)
-            .getResult(0));
+    arguments.push_back(TakeKindWords(type, words, next, alloc, loc));
   }
   merk::CallOp::create(
       builder_, loc, mlir::TypeRange{}, kind.getSymName(), arguments);

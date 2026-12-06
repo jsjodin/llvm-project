@@ -976,6 +976,16 @@ private:
   void GenerateProcessStarts();
   void GeneratePlaceKernel();
   merk::ProcOp GenerateProcessStart(const parser::ProcessDecl &);
+  // A GPU process kind's arguments in its kernel's words.
+  std::optional<unsigned> KindWords(mlir::Type, llvm::StringSet<> &path);
+  std::optional<merk::ConstructorAttr> OnlyConstructor(mlir::Type);
+  std::string KindArgumentNotYet(const semantics::Type &);
+  void PutKindWords(mlir::Value, llvm::SmallVectorImpl<mlir::Value> &words,
+      mlir::Location);
+  bool GpuWords(const Body &, llvm::ArrayRef<BodyVar> arguments,
+      const ProcedureBody &);
+  mlir::Value TakeKindWords(mlir::Type, mlir::Value words, std::int32_t &next,
+      mlir::LLVM::LLVMFuncOp alloc, mlir::Location);
   bool RegisterProcessImages();
   // The loops that GPU processes run across their teams (docs/INPROGRESS.md,
   // GPU processes that run loops): in a device's compile of the kinds, each
