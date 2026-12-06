@@ -355,7 +355,8 @@ static mlir::Value RoundToOddFloat32(
   mlir::Value nearest{
       arith::TruncFOp::create(builder, loc, builder.getF32Type(), x)};
   mlir::Value back{
-      arith::ExtFOp::create(builder, loc, x.getType(), nearest)};
+      arith::ExtFOp::create(builder, loc, x.getType(), nearest,
+          arith::FastMathFlagsAttr{})};
   // Ordered, so a NaN is exact.
   mlir::Value inexact{arith::CmpFOp::create(
       builder, loc, arith::CmpFPredicate::ONE, back, x)};
@@ -473,7 +474,7 @@ std::optional<mlir::Value> MerkGenerator::FloatConversion(llvm::StringRef name,
   }
   if (from.getWidth() == to.getWidth()) {
     mlir::Value wide{arith::ExtFOp::create(
-        builder_, loc, builder_.getF32Type(), x)};
+        builder_, loc, builder_.getF32Type(), x, arith::FastMathFlagsAttr{})};
     return arith::TruncFOp::create(builder_, loc, to, wide).getResult();
   }
   if (from.isF64() && to.isBF16()) {
@@ -484,7 +485,8 @@ std::optional<mlir::Value> MerkGenerator::FloatConversion(llvm::StringRef name,
   if (from.getWidth() > to.getWidth()) {
     return arith::TruncFOp::create(builder_, loc, to, x).getResult();
   }
-  return arith::ExtFOp::create(builder_, loc, to, x).getResult();
+  return arith::ExtFOp::create(builder_, loc, to, x, arith::FastMathFlagsAttr{})
+      .getResult();
 }
 
 // bits and from_bits of each float module, a Merkurius extension: a float's
@@ -857,7 +859,8 @@ bool MerkGenerator::MathBuiltin(const Body &goal, const Procedure &callee,
   }
   for (mlir::Value &value : in) {
     if (value.getType() != wide) {
-      value = arith::ExtFOp::create(builder_, loc, wide, value);
+      value = arith::ExtFOp::create(
+          builder_, loc, wide, value, arith::FastMathFlagsAttr{});
     }
   }
   auto constant{[&](double value) -> mlir::Value {
