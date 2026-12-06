@@ -8227,13 +8227,11 @@ Sketched for a later stage:
       `SendArrayFromDevice`, which ends the program, goes, on every path,
       not only the asynchronous one. Throttling is the program's, by
       synchronising its processes, as acknowledgements or credits; the
-      runtime does none. Still to settle: whether a send with no memory for
-      a message in flight waits, as Erlang suspends a sender on a busy
-      distribution port (proposed), or drops; and how a drop is made
-      visible, a count printed with `MERK_ROUTE_STATS` (proposed), and
-      later, if a program needs it, reports to a process that subscribes,
-      as Erlang's `system_monitor` gives `busy_port` and `busy_dist_port`.
-      The proposal below is kept for that.
+      runtime does none. A send with no memory waits, for at most 100 ms, and
+      drops are counted (both below). Reports to a process that subscribes,
+      as Erlang's `system_monitor` gives `busy_port` and `busy_dist_port`,
+      wait until a program needs them; the proposal below is kept for
+      that.
     - *Decided 2026-12-06: a failed copy breaks the route.* A drop alone
       would let a later message from the same sender to the same receiver
       arrive without the earlier one, the surprise of distributed Erlang,
@@ -8247,6 +8245,29 @@ Sketched for a later stage:
       for whatever arrives, and the sender still never fails: it learns of
       the loss by its monitor, and may open a new route by spawning or
       looking up the receiver again.
+    - *Decided 2026-12-06: a send with no memory waits, but not long.* A
+      send that finds no memory for a message in flight, the pinned chunk,
+      the send pool's block or the receiver's arena space, waits for it, as
+      Erlang suspends a sender on a busy distribution port, for at most
+      `MERK_SEND_WAIT_MILLISECONDS`, 100 by default. A send that times out
+      has failed: the message is dropped and the route breaks, as above.
+      The bound is there because a wait can be a deadlock: two processes
+      that send each other large arrays, each waiting for space in the
+      other's arena, which frees only when the other receives. 100 ms is
+      about ten times the longest copy (25 MB at 2.4–3.8 GB/s on gfx90a,
+      7–10 ms), so ordinary contention does not reach it, and a deadlock
+      shows within a tenth of a second. The r11 probes measure how long
+      sends wait under D4's checkpoints, to check the default. A shortage
+      longer than the bound closes a route that would have recovered; the
+      program sees the `down` and may open it again, and a program that
+      synchronises its sends, as throttling is its own, stays far from it.
+    - *Drops are counted,* per route, and printed with `MERK_ROUTE_STATS`
+      beside the routes: visible when looked for, free otherwise. Erlang
+      reports a send to a dead process only to its tracer
+      (`send_to_non_existing_process`), and messages lost on a broken
+      connection only as the break, a `DOWN` with reason `noconnection` or
+      a `nodedown`. A route's `down` here is the counterpart, for the route
+      that lost a message rather than a whole node.
     - *Erlang's experience, checked 2026-12-06:* nobody asked for a send
       that fails. The complaints were unbounded mailboxes, met by flow
       control in library code (RabbitMQ's `credit_flow`, PO Box), as here;
