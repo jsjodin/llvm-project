@@ -343,8 +343,17 @@ static std::string libraryDirectory(llvm::StringRef executable) {
 // a SIMD. Two keep the half's 256 VGPRs; 3 and 4 make swe-muscl 19 to 88%
 // slower than 2 (docs/EXPERIMENTS.md, 3). On gfx1030 caps cost swe-muscl's
 // step time (design document, Measurements, Shallow water, second order).
+// gfx942 has gfx90a's register file, VGPRs and AGPRs in one of 512 a lane,
+// and without a cap went the same way: swe-muscl, swe-sparse and UTS at one
+// wave, with AGPRs; with gfx90a's defaults every GPU process kernel of the
+// benchmarks and the companion programs has gfx90a's waves, not measured on
+// an MI300X yet (static, utils/gpu/gpu-registers.py, 2026-12-07).
+static bool isCDNA2Or3(llvm::AMDGPU::GPUKind gpu) {
+  return gpu == llvm::AMDGPU::GK_GFX90A || gpu == llvm::AMDGPU::GK_GFX942;
+}
+
 static unsigned defaultProcessWaves(llvm::AMDGPU::GPUKind gpu) {
-  return gpu == llvm::AMDGPU::GK_GFX90A ? 2 : 0;
+  return isCDNA2Or3(gpu) ? 2 : 0;
 }
 
 // Whether the kernel of GPU processes keeps no callee-saved registers on
@@ -353,10 +362,12 @@ static unsigned defaultProcessWaves(llvm::AMDGPU::GPUKind gpu) {
 // merk_team_loop otherwise saves and restores the registers its callers may
 // keep: about 18 us a team loop in swe-muscl on gfx90a, where without them
 // its kernels are 24 and 29% faster and nothing measured is slower
-// (docs/EXPERIMENTS.md, 3h and 4). On gfx1030 it changed nothing; other GPUs
-// are not measured.
+// (docs/EXPERIMENTS.md, 3h and 4). On gfx1030 it changed nothing. On gfx942
+// it is gfx90a's default too: with the cap of waves above, it is what gives
+// swe-muscl's kernel gfx90a's 256 VGPRs, two waves and least scratch (static;
+// alone, the cap keeps more scratch). Other GPUs are not measured.
 static bool defaultProcessNoCalleeSaved(llvm::AMDGPU::GPUKind gpu) {
-  return gpu == llvm::AMDGPU::GK_GFX90A;
+  return isCDNA2Or3(gpu);
 }
 
 // The options of a device's compile of the kernels of a source's GPU process

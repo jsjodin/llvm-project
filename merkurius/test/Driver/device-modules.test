@@ -36,3 +36,13 @@ RUN:   | FileCheck %s --check-prefix=NONE --implicit-check-not=-emit-merk-bc --i
 RUN: merkc -### -fopenmp -fprocess-declarations %S/Inputs/sumsq.m %S/Inputs/empty-main.m -o prog 2>&1 \
 RUN:   | FileCheck %s --check-prefix=NONE --implicit-check-not=-emit-merk-bc --implicit-check-not=-device-module-dir
 NONE: "-fc1"
+
+gfx942 gets gfx90a's defaults for the kernel of GPU processes; an explicit
+option still wins.
+
+RUN: merkc -### -fopenmp -fprocess-declarations --offload-arch=gfx942 %S/Inputs/sumsq.m %S/Inputs/empty-main.m -o prog 2>&1 \
+RUN:   | FileCheck %s --check-prefix=G942
+G942: "-fc1" "-emit-llvm-bc" {{.*}} "-triple" "amdgpu9.42-amd-amdhsa" "-fprocess-kernels" "-fgpu-process-waves=2" "-fgpu-process-no-callee-saved" "-fprocess-loops" "-device-module-dir"
+RUN: merkc -### -fopenmp -fprocess-declarations --offload-arch=gfx942 -fgpu-process-waves=0 -fgpu-process-callee-saved %S/Inputs/sumsq.m %S/Inputs/empty-main.m -o prog 2>&1 \
+RUN:   | FileCheck %s --check-prefix=G942-SET
+G942-SET: "-fc1" "-emit-llvm-bc" {{.*}} "-triple" "amdgpu9.42-amd-amdhsa" "-fprocess-kernels" "-fgpu-process-waves=0" "-fgpu-process-callee-saved" "-fprocess-loops" "-device-module-dir"

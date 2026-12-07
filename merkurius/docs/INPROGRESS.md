@@ -11017,7 +11017,32 @@ every level of Merkurius:
   so that both share storage.
 - Across GPUs: how a view of an array is sent without a copy, and whether
   a send may start from inside a tile loop's iteration, before the loop
-  ends. Thoughts so far (2026-11-29):
+  ends. **Narrowed 2026-12-07:** a view is only the sender's way to name
+  the region it sends, without first copying it into a message, and to
+  send it from inside a tile loop as soon as it is stored. Two parts of
+  the thoughts below are deferred:
+  - *Sharing a region in place between processes on one GPU.* A large
+    computation is one process that uses the whole GPU with its teams,
+    and the messages between processes in a kernel are small (work items,
+    sums, a pipeline's stages, UTS's subtrees), so nothing gains from it.
+  - *A receiver reading a region in place in a peer GPU's memory.* That
+    memory is remote: on the gfx90a system each die has its own HBM, and
+    a peer's is reached over xGMI at a fraction of local bandwidth, so the
+    receiver copies the region into its own memory once, which is the
+    transfer anyway, and gets an ordinary array.
+  - *So no slice is ever an `array(T)` value,* and an array keeps its
+    layout, a header with its elements after it: no layout that keeps the
+    length apart from the elements, so that a view could pass for an
+    array, is needed.
+  - *What would bring sharing back:* GPUs that share one memory, as an
+    MI300X partitioned into several GPUs (CPX, with memory in NPS1), where
+    a send between two of them could be a handle and its ownership. None
+    is planned.
+  - OpenMP's array sections in `map` clauses are another thing: they map
+    part of an array to a device, for data regions over several devices,
+    which wait as that work is processes' (Who owns a mapped array).
+
+  Thoughts so far (2026-11-29), with the deferred parts above:
   - *Planned before:* multi-dimensional arrays and views as strided
     descriptors following MLIR's `memref`, and shared arrays with views
     (GPU processes without `omp target`, the list of what is left). A
@@ -11116,8 +11141,10 @@ apart from the others (Failure).
 - Processes on places, typed mailboxes, and direct sends between the
   GPUs of a node: built (Direct sends between the GPUs of a node).
 - Shared arrays, counted: built.
-- Views, and splitting a unique array into regions to send without a
-  copy: planned (Tensors and tiles, Open).
+- Views, to send a region of an array without staging it: planned, as
+  the sender's naming of the region only; the receiver gets an ordinary
+  array, and processes on one GPU share no regions (Tensors and tiles,
+  Open, narrowed 2026-12-07).
 - Messages between GPUs of different hosts: the goal decided 2026-11-07,
   waiting for several machines (The halo exchange).
 - Collectives: the library's first piece, on direct sends, since the rest
