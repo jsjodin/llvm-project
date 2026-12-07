@@ -1,13 +1,15 @@
-% Exceptions out of a parallel loop on the host (design document, "Parallel
-% loop annotations", Exceptions). Each iteration catches what its body
-% throws (runtime/exception.cpp, merk_try_iteration), the loop goes on, and
-% after the join the exception of the first iteration in the loop's order
-% that threw is thrown again: the one the loop run sequentially throws, so
-% the sequential build gives the same output. Several iterations throw, on
-% different threads; with a static and a dynamic schedule; counting down,
-% whose first is its highest; with a reduction; and with an exception made
-% on a team thread, a string and a list, which is copied into the process's
-% heap before it is thrown again, run with a collection at every allocation.
+% Exceptions out of a parallel loop on the host (design document, Loops,
+% "Exceptions"). Each block of iterations catches what its body throws
+% (runtime/exception.cpp, merk_try_iteration), the loop goes on, and after
+% the join the exception of the first iteration in the loop's order that
+% threw is thrown again: the one the loop run sequentially throws, so the
+% sequential build gives the same output. Several iterations throw, on
+% different threads; with a static schedule, a static one with a chunk and a
+% dynamic one; counting down, whose first is its highest; with steps of 3
+% and -2; with a reduction, over fewer iterations than threads and none; and
+% with an exception made on a team thread, a string and a list, which is
+% copied into the process's heap before it is thrown again, run with a
+% collection at every allocation.
 %
 % RUN: merkc -fc1 -fopenmp -fdo-loops -emit-merk %s | FileCheck %s --check-prefix=MERK
 % RUN: merkc -O2 -fopenmp -fdo-loops %libomp-flags %s -o %t && %libomp-env OMP_NUM_THREADS=4 %t | FileCheck %s --check-prefix=OUTPUT --match-full-lines --strict-whitespace
@@ -26,13 +28,16 @@
 % MERK-NOT:     merk_iteration_end
 % MERK:         merk.succeed
 % The loop's record, begun before the region and ended after the join; each
-% iteration through merk_try_iteration.
+% block through merk_try_iteration, its iterations calling the body directly.
 % MERK-LABEL: merk.proc private @omp_parallel_do_exceptions.fill_3_0(
 % MERK:         merk.foreign_call @merk_iteration_begin(
 % MERK:         omp.parallel
 % MERK:           merk.foreign_call @merk_try_iteration(
 % MERK:         merk.foreign_call @merk_parallel_exit()
 % MERK-NEXT:    merk.foreign_call @merk_iteration_end(
+% MERK-LABEL: merk.proc private @omp_parallel_do_exceptions.fill_3_0$block{{[0-9]+}}(
+% MERK:           merk.call @omp_parallel_do_exceptions.fill__body
+% MERK:           merk.call @omp_parallel_do_exceptions.fill_3_0$block
 
 :- module omp_parallel_do_exceptions.
 :- interface.
@@ -70,6 +75,36 @@ fill_dynamic(Throws, !A) :-
     N = array.size(!.A),
     %$omp parallel do schedule(dynamic, 1)
     ( for(I, 0, N - 1) do
+        value(Throws, I, V),
+        !A ^ unsafe_elem(I) := V
+    ).
+
+:- pred fill_chunk(list(int)::in, array(int)::array_di,
+    array(int)::array_uo) is det.
+fill_chunk(Throws, !A) :-
+    N = array.size(!.A),
+    %$omp parallel do schedule(static, 7)
+    ( for(I, 0, N - 1) do
+        value(Throws, I, V),
+        !A ^ unsafe_elem(I) := V
+    ).
+
+:- pred fill_step(list(int)::in, array(int)::array_di, array(int)::array_uo)
+    is det.
+fill_step(Throws, !A) :-
+    N = array.size(!.A),
+    %$omp parallel do
+    ( for(I, 1, N - 1, 3) do
+        value(Throws, I, V),
+        !A ^ unsafe_elem(I) := V
+    ).
+
+:- pred fill_down_step(list(int)::in, array(int)::array_di,
+    array(int)::array_uo) is det.
+fill_down_step(Throws, !A) :-
+    N = array.size(!.A),
+    %$omp parallel do schedule(dynamic, 5)
+    ( for(I, N - 1, 0, -2) do
         value(Throws, I, V),
         !A ^ unsafe_elem(I) := V
     ).
@@ -118,10 +153,10 @@ total(A, T) :- T = array.foldl(int.plus, A, 0).
     array_uo) is det), io::di, io::uo) is cc_multi.
 run(Name, Fill, !IO) :-
     try(
-        ( pred(T::out) is det :-
+        ( pred(Total::out) is det :-
             array.init(200, 0, A0),
             Fill(A0, A),
-            total(A, T)
+            total(A, Total)
         ), R),
     (
         R = succeeded(T),
@@ -149,6 +184,11 @@ main(!IO) :-
     run("several", fill([170, 120, 60, 190]), !IO),
     run("dynamic", fill_dynamic([170, 120, 60, 190]), !IO),
     run("down", fill_down([170, 120, 60, 190]), !IO),
+    run("chunk", fill_chunk([170, 120, 60, 190]), !IO),
+    run("step none", fill_step([]), !IO),
+    run("step", fill_step([100, 61, 7, 8]), !IO),
+    run("down step none", fill_down_step([]), !IO),
+    run("down step", fill_down_step([21, 150, 99]), !IO),
     run("made", fill_made, !IO),
     try(sum([13, 7], 20), R1),
     (
@@ -165,6 +205,19 @@ main(!IO) :-
     try(sum([], 20), R2),
     ( R2 = succeeded(S2), io.format("sum: %d\n", [i(S2)], !IO)
     ; R2 = exception(_), io.write_string("sum: caught\n", !IO)
+    ),
+    try(sum([3, 2], 3), R3),
+    ( R3 = succeeded(S3), io.format("sum of 3: %d\n", [i(S3)], !IO)
+    ; R3 = exception(E3),
+        ( if univ_to_type(E3, I3) then
+            io.format("sum of 3: caught %d\n", [i(I3)], !IO)
+        else
+            io.write_string("sum of 3: caught something else\n", !IO)
+        )
+    ),
+    try(sum([1], 0), R4),
+    ( R4 = succeeded(S4), io.format("sum of none: %d\n", [i(S4)], !IO)
+    ; R4 = exception(_), io.write_string("sum of none: caught\n", !IO)
     ).
 
 % OUTPUT:doubled: total 20300
@@ -173,7 +226,14 @@ main(!IO) :-
 % OUTPUT-NEXT:several: caught 60
 % OUTPUT-NEXT:dynamic: caught 60
 % OUTPUT-NEXT:down: caught 190
+% OUTPUT-NEXT:chunk: caught 60
+% OUTPUT-NEXT:step none: total 13400
+% OUTPUT-NEXT:step: caught 7
+% OUTPUT-NEXT:down step none: total 20000
+% OUTPUT-NEXT:down step: caught 99
 % OUTPUT-NEXT:made: caught iteration 5 5,10,15,20
 % OUTPUT-NEXT:sum: caught 7
 % OUTPUT-NEXT:sum: 420
+% OUTPUT-NEXT:sum of 3: caught 2
+% OUTPUT-NEXT:sum of none: 0
 % OUTPUT-NOT:{{.}}

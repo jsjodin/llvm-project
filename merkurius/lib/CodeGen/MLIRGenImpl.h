@@ -894,9 +894,12 @@ private:
   // the environment, which holds the loop's record, the loop's values and a
   // pointer to each reduction's private copy, and the index; calls `body`
   // with them; and stores its reductions' values.
-  merk::ProcOp IterationProcedure(merk::ProcOp body,
+  merk::ProcOp IterationProcedure(merk::ProcOp block,
       llvm::ArrayRef<IterationInput>, llvm::ArrayRef<LoopReduction>,
-      llvm::StringRef name, mlir::Location);
+      std::int64_t step, llvm::StringRef name, mlir::Location);
+  merk::ProcOp BlockProcedure(merk::ProcOp body,
+      llvm::ArrayRef<IterationInput>, llvm::ArrayRef<LoopReduction>,
+      std::int64_t step, llvm::StringRef name, mlir::Location);
   // A parallel loop on the host, made with its body called directly, whose
   // iterations catch what the body throws if it may throw, which is known
   // once the module's procedures are made (CatchIterations).
@@ -912,7 +915,8 @@ private:
     merk::ForeignCallOp exit;
     llvm::SmallVector<IterationInput> inputs;
     llvm::SmallVector<LoopReduction> reductions;
-    bool descending;
+    // The loop's step, a constant.
+    std::int64_t step;
     std::string name;
     mlir::Location loc;
   };

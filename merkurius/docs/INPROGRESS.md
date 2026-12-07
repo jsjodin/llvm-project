@@ -8595,6 +8595,21 @@ and the program in `main`, as now.
    - *Not done:* a GPU process cannot call `throw` ("not compiled for the
      device"), nor `try`, and cannot make a univ; its uncaught exceptions
      are the library's errors, whose text the device gives (step 3).
+5. Catching in parallel loops with small chunks. Since 2026-12-07 a host
+   parallel loop whose body may throw catches once a block of iterations
+   (design document, Loops, "Exceptions"): one block per thread with a
+   static schedule and no chunk, and one per chunk otherwise. That costs
+   nothing for a static schedule and chunks of about 1024 iterations or
+   more (`benchmarks/iteration-catch`). Smaller chunks still pay the try
+   entry, about 11.5 ns: 14% for chunks of 64 on one thread, 53% for 16,
+   and 12 times for `schedule(dynamic)`, whose chunk is one iteration.
+   C++'s table-based exceptions cost nothing there. Two ways, in order:
+   - *A cheaper entry.* `merk_try_push` asks libomp for the nesting level
+     and the entry saves the FP control state each time. The loop could
+     pass the level once, in the environment.
+   - *Unwinding by tables,* LLVM's `invoke` and landing pads as C++ does.
+     It changes how every exception is thrown, so only if small chunks
+     turn out to matter in real codes.
 
 ## A conformance suite
 

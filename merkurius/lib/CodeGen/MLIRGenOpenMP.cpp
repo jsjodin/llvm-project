@@ -1432,7 +1432,7 @@ void MerkGenerator::GenerateParallelLoop(const ParallelLoop &loop,
       nullptr, {},
       llvm::SmallVector<LoopReduction>{
           loop.reductions.begin(), loop.reductions.end()},
-      loop.translated->step < 0, procName_, loc};
+      loop.translated->step, procName_, loc};
   {
     mlir::OpBuilder::InsertionGuard guard{builder_};
     // The body procedure's inputs: its hidden arguments, which are the
@@ -1574,8 +1574,40 @@ void MerkGenerator::GenerateParallelLoop(const ParallelLoop &loop,
 }
 
 namespace {
+// An integer constant's value, of arith.constant or merk.constant.
+std::optional<llvm::APInt> IntegerConstantOf(mlir::Value value) {
+  mlir::Attribute attribute;
+  if (auto constant{value.getDefiningOp<mlir::arith::ConstantOp>()}) {
+    attribute = constant.getValue();
+  } else if (auto constant{value.getDefiningOp<merk::ConstantOp>()}) {
+    attribute = constant.getValue();
+  }
+  if (auto integer{mlir::dyn_cast_or_null<mlir::IntegerAttr>(attribute)}) {
+    return integer.getValue();
+  }
+  return std::nullopt;
+}
+
+// Whether a check can never throw: its flag compares two integer constants,
+// as a division's check of a constant divisor does, and is false.
+bool NeverThrows(merk::ThrowIfOp check) {
+  mlir::Value flag{check.getCondition()};
+  if (std::optional<llvm::APInt> constant{IntegerConstantOf(flag)}) {
+    return constant->isZero();
+  }
+  auto compare{flag.getDefiningOp<mlir::arith::CmpIOp>()};
+  if (!compare) {
+    return false;
+  }
+  std::optional<llvm::APInt> lhs{IntegerConstantOf(compare.getLhs())};
+  std::optional<llvm::APInt> rhs{IntegerConstantOf(compare.getRhs())};
+  return lhs && rhs &&
+      !mlir::arith::applyCmpPredicate(compare.getPredicate(), *lhs, *rhs);
+}
+
 // Whether each procedure of the module may throw: one with a check that
-// throws (merk.throw_if, merk.check_index), or a call of a procedure of
+// may throw (merk.throw_if, unless its flag is a false comparison of
+// constants, merk.check_index), or a call of a procedure of
 // another module, of a closure, of a method, or of foreign code, which may;
 // or of a procedure of the module that may. A least fixpoint, so that a
 // recursion that throws nowhere does not.
@@ -1597,7 +1629,10 @@ llvm::DenseSet<mlir::Operation *> ThrowingProcedures(mlir::ModuleOp module) {
         callee = call.getCallee();
       } else if (auto call{mlir::dyn_cast<merk::NondetCallOp>(op)}) {
         callee = call.getCallee();
-      } else if (mlir::isa<merk::ThrowIfOp, merk::CheckIndexOp,
+      } else if (auto check{mlir::dyn_cast<merk::ThrowIfOp>(op)}) {
+        throws = throws || !NeverThrows(check);
+        return;
+      } else if (mlir::isa<merk::CheckIndexOp,
                      merk::CallClosureOp, merk::NondetCallClosureOp,
                      merk::CallMethodOp, merk::NondetCallMethodOp,
                      merk::ForeignCallOp>(op)) {
@@ -1646,15 +1681,36 @@ void MerkGenerator::CatchIterations() {
   pendingIterations_.clear();
 }
 
-// Each iteration catches what its body throws, and the first in the loop's
-// order is thrown again after the join (design document, "Parallel loop
-// annotations", Exceptions): a throw cannot leave the region, and the loop
-// must go on for its threads to meet at its end. The loop's record of it is
-// in the procedure's frame; the iteration's procedure, called by
-// merk_try_iteration, takes the loop's values from an environment on each
-// thread's stack, as no collection runs in a region to move them, and the
-// thread's reductions' private copies, which each iteration stores there, as
-// the loop's wrappers hold only the next.
+// Each block of iterations catches what its body throws, and the first in
+// the loop's order is thrown again after the join (design document, Loops,
+// "Exceptions"): a throw cannot leave the region, and the loop must go on
+// for its threads to meet at its end. A try entry costs about as much as
+// ten iterations of a small body, so it is paid once a block, not once an
+// iteration: the work-sharing loop runs over the blocks, as the schedule
+// would hand out the iterations, and each block runs its iterations with
+// the body called directly. The first block in the loop's order that threw
+// holds the first iteration that threw, and its first throw is that one;
+// the rest of the block is not run, as the loop's results are dropped.
+//
+// The loop's record of it is in the procedure's frame; the iteration's
+// procedure, called by merk_try_iteration, takes the loop's values from an
+// environment on each thread's stack, as no collection runs in a region to
+// move them, and the thread's reductions' private copies, which each block
+// stores there, as the loop's wrappers hold only the next. The environment
+// is the record, the loop's first index, the block's size and the loop's
+// number of iterations, then the values, then the copies.
+constexpr std::int32_t kIterationHeader{4};
+
+// The environment's word at Index.
+static mlir::Value EnvironmentWord(mlir::OpBuilder &builder,
+    mlir::Value environment, std::int32_t index, mlir::Location loc) {
+  mlir::Type i64{builder.getI64Type()};
+  mlir::Value at{mlir::LLVM::GEPOp::create(builder, loc,
+      mlir::LLVM::LLVMPointerType::get(builder.getContext()), i64,
+      environment, llvm::ArrayRef<mlir::LLVM::GEPArg>{index})};
+  return mlir::LLVM::LoadOp::create(builder, loc, i64, at);
+}
+
 void MerkGenerator::CatchIteration(PendingIteration &pending) {
   mlir::OpBuilder::InsertionGuard guard{builder_};
   mlir::Location loc{pending.loc};
@@ -1662,21 +1718,20 @@ void MerkGenerator::CatchIteration(PendingIteration &pending) {
   mlir::Type pointer{mlir::LLVM::LLVMPointerType::get(&context_)};
   merk::ProcOp body{mlir::SymbolTable::lookupNearestSymbolFrom<merk::ProcOp>(
       module_, pending.call.getCalleeAttr())};
-  merk::ProcOp iterationProc{IterationProcedure(
-      body, pending.inputs, pending.reductions, pending.name, loc)};
+  merk::ProcOp block{BlockProcedure(body, pending.inputs, pending.reductions,
+      pending.step, pending.name, loc)};
+  merk::ProcOp iterationProc{IterationProcedure(block, pending.inputs,
+      pending.reductions, pending.step, pending.name, loc)};
   // The record, begun before the region, and the iteration's closure.
   builder_.setInsertionPoint(pending.parallel);
-  mlir::Value record{Slot(mlir::LLVM::LLVMArrayType::get(i64, 4), loc)};
+  mlir::Value record{Slot(mlir::LLVM::LLVMArrayType::get(i64, 3), loc)};
   merk::ForeignCallOp::create(builder_, loc, mlir::TypeRange{},
-      "merk_iteration_begin",
-      mlir::ValueRange{
-          record, IntegerConstant(i64, pending.descending ? 1 : 0, loc)},
-      /*can_fail=*/false);
+      "merk_iteration_begin", mlir::ValueRange{record}, /*can_fail=*/false);
   mlir::Value closure{merk::ClosureOp::create(builder_, loc,
       merk::ClosureType::get(&context_),
       mlir::FlatSymbolRefAttr::get(&context_, iterationProc.getSymName()),
       mlir::ValueRange{}, nullptr)};
-  // The environment, on each thread's stack, filled before the loop.
+  // The environment, on each thread's stack.
   unsigned values{0};
   for (const IterationInput &input : pending.inputs) {
     values += input.kind == IterationInput::Kind::Value;
@@ -1684,11 +1739,67 @@ void MerkGenerator::CatchIteration(PendingIteration &pending) {
   builder_.setInsertionPointToStart(&pending.parallel.getRegion().front());
   mlir::Value environment{mlir::LLVM::AllocaOp::create(builder_, loc, pointer,
       mlir::LLVM::LLVMArrayType::get(
-          i64, 1 + values + pending.reductions.size()),
+          i64, kIterationHeader + values + pending.reductions.size()),
       IntegerConstant(i64, 1, loc))};
+  // The loop's number of iterations and the blocks', before the loop.
+  auto nest{pending.call->getParentOfType<mlir::omp::LoopNestOp>()};
   builder_.setInsertionPoint(pending.wsloop);
+  mlir::Value lower{nest.getLoopLowerBounds()[0]};
+  mlir::Value upper{nest.getLoopUpperBounds()[0]};
+  mlir::Value zero{IntegerConstant(i64, 0, loc)};
+  mlir::Value one{IntegerConstant(i64, 1, loc)};
+  mlir::Value distance{pending.step > 0
+          ? mlir::arith::SubIOp::create(builder_, loc, upper, lower).getResult()
+          : mlir::arith::SubIOp::create(builder_, loc, lower, upper)
+                .getResult()};
+  mlir::Value steps{mlir::arith::AddIOp::create(builder_, loc,
+      mlir::arith::DivSIOp::create(builder_, loc, distance,
+          IntegerConstant(
+              i64, pending.step > 0 ? pending.step : -pending.step, loc)),
+      one)};
+  mlir::Value count{mlir::arith::SelectOp::create(builder_, loc,
+      mlir::arith::CmpIOp::create(
+          builder_, loc, mlir::arith::CmpIPredicate::slt, distance, zero),
+      zero, steps)};
+  // A chunk of the schedule is a block, and the blocks are handed out one at
+  // a time as the chunks were; a dynamic schedule's default chunk is one
+  // iteration; otherwise each thread has one block, as a static schedule
+  // with no chunk gives each thread one range.
+  mlir::Value size;
+  auto kind{pending.wsloop.getScheduleKind()};
+  if (mlir::Value chunk{pending.wsloop.getScheduleChunk()}) {
+    size = chunk.getType() == i64
+        ? chunk
+        : mlir::arith::ExtSIOp::create(builder_, loc, i64, chunk).getResult();
+    pending.wsloop.getScheduleChunkMutable().assign(one);
+  } else if (kind && *kind == mlir::omp::ClauseScheduleKind::Dynamic) {
+    size = one;
+  } else {
+    mlir::Value threads{mlir::arith::ExtSIOp::create(builder_, loc, i64,
+        merk::ForeignCallOp::create(builder_, loc,
+            mlir::TypeRange{builder_.getI32Type()}, "omp_get_num_threads",
+            mlir::ValueRange{}, /*can_fail=*/false)
+            .getResult(0))};
+    size = mlir::arith::MaxSIOp::create(builder_, loc, one,
+        mlir::arith::DivSIOp::create(builder_, loc,
+            mlir::arith::SubIOp::create(builder_, loc,
+                mlir::arith::AddIOp::create(builder_, loc, count, threads),
+                one),
+            threads));
+  }
+  // The blocks are numbered from 0, in the loop's order.
+  mlir::Value last{mlir::arith::SubIOp::create(builder_, loc,
+      mlir::arith::DivSIOp::create(builder_, loc,
+          mlir::arith::SubIOp::create(builder_, loc,
+              mlir::arith::AddIOp::create(builder_, loc, count, size), one),
+          size),
+      one)};
+  nest.getLoopLowerBoundsMutable().assign(zero);
+  nest.getLoopUpperBoundsMutable().assign(last);
+  nest.getLoopStepsMutable().assign(one);
   llvm::SmallVector<mlir::Value> words{
-      mlir::LLVM::PtrToIntOp::create(builder_, loc, i64, record)};
+      mlir::LLVM::PtrToIntOp::create(builder_, loc, i64, record), lower, size,
+      count};
   for (const IterationInput &input : pending.inputs) {
     if (input.kind == IterationInput::Kind::Value) {
       words.push_back(Coerce(input.value, i64, loc));
@@ -1700,10 +1811,10 @@ void MerkGenerator::CatchIteration(PendingIteration &pending) {
         llvm::ArrayRef<mlir::LLVM::GEPArg>{static_cast<std::int32_t>(index)})};
     mlir::LLVM::StoreOp::create(builder_, loc, word, at);
   }
-  // Each iteration: its thread's reductions' copies, then the entry, in
-  // place of the call and the loads and stores around it.
+  // Each block: its thread's reductions' copies, then the entry, in place of
+  // the call and the loads and stores around it.
   builder_.setInsertionPoint(pending.call);
-  std::int32_t first{static_cast<std::int32_t>(1 + values)};
+  std::int32_t first{static_cast<std::int32_t>(kIterationHeader + values)};
   for (std::size_t i{0}; i < pending.reductions.size(); ++i) {
     mlir::Value at{mlir::LLVM::GEPOp::create(builder_, loc, pointer, i64,
         environment,
@@ -1714,12 +1825,12 @@ void MerkGenerator::CatchIteration(PendingIteration &pending) {
             builder_, loc, i64, pending.privates->getArgument(i)),
         at);
   }
-  mlir::Value index{pending.call->getBlock()->getArgument(0)};
+  mlir::Value number{pending.call->getBlock()->getArgument(0)};
   merk::ForeignCallOp::create(builder_, loc, mlir::TypeRange{},
       "merk_try_iteration",
       mlir::ValueRange{Coerce(closure, i64, loc),
           mlir::LLVM::PtrToIntOp::create(builder_, loc, i64, environment),
-          index},
+          number},
       /*can_fail=*/false);
   for (mlir::Operation *store : pending.stores) {
     store->erase();
@@ -1728,16 +1839,98 @@ void MerkGenerator::CatchIteration(PendingIteration &pending) {
   for (mlir::Operation *load : pending.loads) {
     load->erase();
   }
-  // After the join, the exception thrown again if an iteration threw.
+  // After the join, the exception thrown again if a block threw.
   builder_.setInsertionPointAfter(pending.exit);
   merk::ForeignCallOp::create(builder_, loc, mlir::TypeRange{},
       "merk_iteration_end", mlir::ValueRange{record}, /*can_fail=*/false);
 }
 
-merk::ProcOp MerkGenerator::IterationProcedure(merk::ProcOp body,
+// A block's iterations, from the index First, Count of them, each calling
+// the body directly with the loop's values and the reductions' values so
+// far, which it gives back: a loop procedure, as a sequential do loop's.
+merk::ProcOp MerkGenerator::BlockProcedure(merk::ProcOp body,
     llvm::ArrayRef<IterationInput> iterationInputs,
-    llvm::ArrayRef<LoopReduction> reductions, llvm::StringRef name,
-    mlir::Location loc) {
+    llvm::ArrayRef<LoopReduction> reductions, std::int64_t step,
+    llvm::StringRef name, mlir::Location loc) {
+  mlir::Type i64{builder_.getI64Type()};
+  llvm::ArrayRef<mlir::Type> bodyTypes{body.getFunctionType().getInputs()};
+  llvm::SmallVector<mlir::Type> types{i64, i64};
+  for (auto [k, input] : llvm::enumerate(iterationInputs)) {
+    if (input.kind == IterationInput::Kind::Value) {
+      types.push_back(bodyTypes[k]);
+    }
+  }
+  llvm::SmallVector<mlir::Type> results;
+  for (const LoopReduction &reduction : reductions) {
+    types.push_back(reduction.type);
+    results.push_back(reduction.type);
+  }
+  mlir::OpBuilder::InsertionGuard guard{builder_};
+  builder_.setInsertionPointToEnd(module_.getBody());
+  auto proc{merk::ProcOp::create(builder_, loc,
+      name.str() + "$block" + std::to_string(lambdas_++),
+      builder_.getFunctionType(types, results), merk::Determinism::Det)};
+  proc.setPrivate();
+  proc->setAttr(kInRegionAttrName, builder_.getUnitAttr());
+  mlir::Block *entry{proc.addEntryBlock()};
+  builder_.setInsertionPointToStart(entry);
+  std::size_t firstValue{2};
+  std::size_t firstReduction{types.size() - reductions.size()};
+  auto ite{merk::IteOp::create(builder_, loc, results)};
+  {
+    mlir::OpBuilder::InsertionGuard inner{builder_};
+    builder_.setInsertionPointToStart(&ite.getCondition().emplaceBlock());
+    merk::GuardOp::create(builder_, loc,
+        mlir::arith::CmpIOp::create(builder_, loc,
+            mlir::arith::CmpIPredicate::sle, entry->getArgument(1),
+            IntegerConstant(i64, 0, loc)));
+    merk::YieldOp::create(builder_, loc, mlir::ValueRange{});
+    builder_.setInsertionPointToStart(&ite.getThenRegion().emplaceBlock());
+    merk::YieldOp::create(builder_, loc,
+        mlir::ValueRange{entry->getArguments().drop_front(firstReduction)});
+    builder_.setInsertionPointToStart(&ite.getElseRegion().emplaceBlock());
+    llvm::SmallVector<mlir::Value> inputs;
+    std::size_t value{firstValue};
+    for (const IterationInput &input : iterationInputs) {
+      switch (input.kind) {
+      case IterationInput::Kind::Value:
+        inputs.push_back(entry->getArgument(value++));
+        break;
+      case IterationInput::Kind::Index:
+        inputs.push_back(entry->getArgument(0));
+        break;
+      case IterationInput::Kind::Reduction:
+        inputs.push_back(entry->getArgument(firstReduction + input.reduction));
+        break;
+      }
+    }
+    auto call{merk::CallOp::create(builder_, loc,
+        body.getFunctionType().getResults(), body.getSymName(), inputs)};
+    llvm::SmallVector<mlir::Value> next{
+        mlir::arith::AddIOp::create(builder_, loc, entry->getArgument(0),
+            IntegerConstant(i64, step, loc)),
+        mlir::arith::SubIOp::create(builder_, loc, entry->getArgument(1),
+            IntegerConstant(i64, 1, loc))};
+    for (std::size_t k{firstValue}; k < firstReduction; ++k) {
+      next.push_back(entry->getArgument(k));
+    }
+    for (const LoopReduction &reduction : reductions) {
+      next.push_back(call->getResult(reduction.output));
+    }
+    auto again{merk::CallOp::create(
+        builder_, loc, results, proc.getSymName(), next)};
+    merk::YieldOp::create(builder_, loc, again->getResults());
+  }
+  merk::SucceedOp::create(builder_, loc, ite->getResults());
+  return proc;
+}
+
+// The procedure merk_try_iteration calls for block Number: its values and
+// its reductions' copies from the environment, then the block's iterations.
+merk::ProcOp MerkGenerator::IterationProcedure(merk::ProcOp block,
+    llvm::ArrayRef<IterationInput> iterationInputs,
+    llvm::ArrayRef<LoopReduction> reductions, std::int64_t step,
+    llvm::StringRef name, mlir::Location loc) {
   auto word{merk::WordType::get(&context_)};
   mlir::Type i64{builder_.getI64Type()};
   mlir::Type pointer{mlir::LLVM::LLVMPointerType::get(&context_)};
@@ -1749,51 +1942,43 @@ merk::ProcOp MerkGenerator::IterationProcedure(merk::ProcOp body,
       name.str() + "$iteration" + std::to_string(lambdas_++),
       builder_.getFunctionType(types, {}), merk::Determinism::Det)};
   proc.setPrivate();
+  proc->setAttr(kInRegionAttrName, builder_.getUnitAttr());
   mlir::Block *entry{proc.addEntryBlock()};
   builder_.setInsertionPointToStart(entry);
   mlir::Value environment{mlir::LLVM::IntToPtrOp::create(
       builder_, loc, pointer, Coerce(entry->getArgument(1), i64, loc))};
-  // After the record and the loop's values, the reductions' private copies.
-  std::int32_t first{1};
+  // The block's first index and its number of iterations: the size, or what
+  // is left of the loop.
+  mlir::Value number{Coerce(entry->getArgument(2), i64, loc)};
+  mlir::Value lower{EnvironmentWord(builder_, environment, 1, loc)};
+  mlir::Value size{EnvironmentWord(builder_, environment, 2, loc)};
+  mlir::Value total{EnvironmentWord(builder_, environment, 3, loc)};
+  mlir::Value start{mlir::arith::MulIOp::create(builder_, loc, number, size)};
+  llvm::ArrayRef<mlir::Type> blockTypes{block.getFunctionType().getInputs()};
+  llvm::SmallVector<mlir::Value> inputs{
+      mlir::arith::AddIOp::create(builder_, loc, lower,
+          mlir::arith::MulIOp::create(
+              builder_, loc, start, IntegerConstant(i64, step, loc))),
+      mlir::arith::MinSIOp::create(builder_, loc, size,
+          mlir::arith::SubIOp::create(builder_, loc, total, start))};
+  std::int32_t next{kIterationHeader};
   for (const IterationInput &input : iterationInputs) {
-    first += input.kind == IterationInput::Kind::Value;
+    if (input.kind == IterationInput::Kind::Value) {
+      inputs.push_back(Coerce(EnvironmentWord(builder_, environment, next++, loc), blockTypes[inputs.size()], loc));
+    }
   }
   llvm::SmallVector<mlir::Value> slots;
-  for (std::size_t i{0}; i < reductions.size(); ++i) {
-    mlir::Value at{mlir::LLVM::GEPOp::create(builder_, loc, pointer, i64,
-        environment,
-        llvm::ArrayRef<mlir::LLVM::GEPArg>{
-            first + static_cast<std::int32_t>(i)})};
-    slots.push_back(mlir::LLVM::IntToPtrOp::create(builder_, loc, pointer,
-        mlir::LLVM::LoadOp::create(builder_, loc, i64, at).getResult()));
-  }
-  llvm::ArrayRef<mlir::Type> bodyTypes{body.getFunctionType().getInputs()};
-  llvm::SmallVector<mlir::Value> inputs;
-  // The environment's first word is the loop's record.
-  std::int32_t next{1};
-  for (const IterationInput &input : iterationInputs) {
-    switch (input.kind) {
-    case IterationInput::Kind::Value: {
-      mlir::Value at{mlir::LLVM::GEPOp::create(builder_, loc, pointer, i64,
-          environment, llvm::ArrayRef<mlir::LLVM::GEPArg>{next++})};
-      inputs.push_back(Coerce(mlir::LLVM::LoadOp::create(builder_, loc, i64, at),
-          bodyTypes[inputs.size()], loc));
-      break;
-    }
-    case IterationInput::Kind::Index:
-      inputs.push_back(Coerce(entry->getArgument(2), i64, loc));
-      break;
-    case IterationInput::Kind::Reduction:
-      inputs.push_back(mlir::LLVM::LoadOp::create(builder_, loc,
-          reductions[input.reduction].type, slots[input.reduction]));
-      break;
-    }
+  for (const LoopReduction &reduction : reductions) {
+    slots.push_back(mlir::LLVM::IntToPtrOp::create(
+        builder_, loc, pointer,
+        EnvironmentWord(builder_, environment, next++, loc)));
+    inputs.push_back(mlir::LLVM::LoadOp::create(
+        builder_, loc, reduction.type, slots.back()));
   }
   auto call{merk::CallOp::create(builder_, loc,
-      body.getFunctionType().getResults(), body.getSymName(), inputs)};
-  for (auto [i, reduction] : llvm::enumerate(reductions)) {
-    mlir::LLVM::StoreOp::create(
-        builder_, loc, call->getResult(reduction.output), slots[i]);
+      block.getFunctionType().getResults(), block.getSymName(), inputs)};
+  for (auto [i, slot] : llvm::enumerate(slots)) {
+    mlir::LLVM::StoreOp::create(builder_, loc, call->getResult(i), slot);
   }
   merk::SucceedOp::create(builder_, loc, mlir::ValueRange{});
   return proc;

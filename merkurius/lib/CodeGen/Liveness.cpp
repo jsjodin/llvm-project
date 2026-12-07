@@ -12,6 +12,7 @@
 //
 //===----------------------------------------------------------------------===//
 
+#include "merkurius/CodeGen/MLIRGen.h"
 #include "merkurius/CodeGen/Lowering.h"
 #include "merkurius/Dialect/Merk/IR/MerkDialect.h"
 #include "llvm/ADT/DenseSet.h"
@@ -101,7 +102,11 @@ public:
 private:
   void ScanRegions(mlir::Operation *op, Live &live);
   void Mark(mlir::Operation *op, Live &live);
+
+public:
   void MarkRegionCalls(mlir::Operation *op);
+
+private:
   // Whether the type_infos are defined before `op`. A value can be made before
   // the code that finds its type_info.
   bool Available(llvm::ArrayRef<mlir::Value> infos, mlir::Operation *op);
@@ -431,6 +436,13 @@ void MarkSafepoints(mlir::ModuleOp module) {
       continue;
     }
     Marker marker{proc};
+    // A procedure that runs only on a parallel region's threads, as a block
+    // of a parallel loop's iterations does, has no safepoints, as the
+    // region has none (D2).
+    if (proc->hasAttr(kInRegionAttrName)) {
+      marker.MarkRegionCalls(proc);
+      continue;
+    }
     Live live;
     marker.Scan(proc.getBody().front(), live);
     marker.EraseUnusedTypeInfos();

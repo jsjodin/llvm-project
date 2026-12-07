@@ -596,16 +596,17 @@ extern "C" const Word merk_try_io_closure[2]{
 extern "C" const Word merk_try_nondet_closure[2]{
     reinterpret_cast<Word>(&merk_try_nondet), 0};
 
-// merk_try_iteration(closure, environment, index): an iteration of a
-// parallel loop on the host, called from the loop's code in the C convention
-// (MLIRGenOpenMP.cpp, GenerateParallelLoop). It calls the closure's code, in
-// the tail calling convention, with the closure and its other arguments: the
-// iteration's procedure, which takes the loop's values and its reductions'
-// private copies from the environment, calls the loop's body and stores its
-// reductions' values. If the body throws, the exception is recorded in the
-// loop's record, which is the environment's first word, and the iteration
-// ends; the loop goes on, so that its threads still meet at its end. The
-// environment and the index are kept above the TryFrame for that.
+// merk_try_iteration(closure, environment, block): a block of iterations of
+// a parallel loop on the host, called from the loop's code in the C
+// convention (MLIRGenOpenMP.cpp, CatchIteration). It calls the closure's
+// code, in the tail calling convention, with the closure and its other
+// arguments: the iteration's procedure, which takes the loop's values and
+// its reductions' private copies from the environment, runs the loop's body
+// over the block's iterations and stores its reductions' values. If the body
+// throws, the exception is recorded in the loop's record, which is the
+// environment's first word, and the block ends; the loop goes on, so that
+// its threads still meet at its end. The environment and the block's number
+// are kept above the TryFrame for that.
 __asm__("    .text\n"
         "    .p2align 4\n"
         "    .globl merk_try_iteration\n"
@@ -663,40 +664,36 @@ __asm__("    .text\n"
 
 #endif
 
-// The exception of a parallel loop on the host: of the iterations that
-// threw, the first in the loop's order, the one that the loop run
-// sequentially would have thrown (design document, "Parallel loop
-// annotations", Exceptions). In the frame of the procedure that runs the
-// loop, on the process's stack, which never moves; code generation makes it
-// with merk_iteration_begin before the region and ends it with
+// The exception of a parallel loop on the host: of the blocks of iterations
+// that threw, the first in the loop's order, whose first throw is the one
+// that the loop run sequentially would have thrown (design document, Loops,
+// "Exceptions"). In the frame of the procedure that runs the loop, on the
+// process's stack, which never moves; code generation makes it with
+// merk_iteration_begin before the region and ends it with
 // merk_iteration_end after the join.
 struct IterationRecord {
-  std::int64_t index;
+  // The block's number, counted in the loop's order whichever way the loop
+  // counts.
+  std::int64_t block;
   Word univ;
-  // Whether the loop counts down, so that its first iteration is its
-  // highest index.
-  std::int32_t descending;
   std::atomic<std::int32_t> lock;
 };
 
-extern "C" void merk_iteration_begin(
-    IterationRecord *record, std::int64_t descending) {
-  record->index = 0;
+extern "C" void merk_iteration_begin(IterationRecord *record) {
+  record->block = 0;
   record->univ = 0;
-  record->descending = static_cast<std::int32_t>(descending);
   record->lock.store(0, std::memory_order_relaxed);
 }
 
-// From merk_try_iteration, on the thread whose iteration threw. Rare, so a
-// spin lock, which needs no library.
+// From merk_try_iteration, on the thread whose block threw. Rare, so a spin
+// lock, which needs no library.
 extern "C" void merk_iteration_caught(
-    IterationRecord *record, std::int64_t index, Word univ) {
+    IterationRecord *record, std::int64_t block, Word univ) {
   while (record->lock.exchange(1, std::memory_order_acquire) != 0) {
     __builtin_ia32_pause();
   }
-  if (record->univ == 0 ||
-      (record->descending ? index > record->index : index < record->index)) {
-    record->index = index;
+  if (record->univ == 0 || block < record->block) {
+    record->block = block;
     record->univ = univ;
   }
   record->lock.store(0, std::memory_order_release);

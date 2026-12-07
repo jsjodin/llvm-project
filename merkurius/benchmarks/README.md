@@ -13,7 +13,7 @@ by hand.
 | [`front`](front/README.md) | A reacting front burning through a grid, dense, on one GPU, in Mercury and in C: heavy chemistry where the front is, the demo's main reference |
 | [`gpu-pairs`](gpu-pairs/README.md) | Arrays between GPU processes on two GPUs of a node, and on one GPU, through relays: latency and bandwidth of a hop, the baseline for direct sends between GPUs |
 | [`gpu-link`](gpu-link/README.md) | Arrays streamed between GPU processes on two GPUs with no host on the way, one way and both: the direct path against the link |
-| [`iteration-catch`](iteration-catch/README.md) | Host parallel loops whose iterations catch what their body may throw, beside the same loops that cannot throw and C with OpenMP |
+| [`iteration-catch`](iteration-catch/README.md) | Host parallel loops that catch what their body may throw, beside the same loops that cannot throw, C with OpenMP, and C++ with a `try` in each iteration |
 | [`life`](life/README.md) | Conway's Game of Life, dense, on one GPU, in Mercury and in C with cells of 8 and 1 bytes, on two nodes over TCP with halo rows as messages, and on sparse tiles, in one GPU process and on several places with a directory: the demo's references |
 | [`mandel-gpus`](mandel-gpus/README.md) | The work-stealing example's Mandelbrot zoom on four GPUs, 16 places: static, stealing in a ring or own GPU first, a host pool and bands, with and without a barrier between frames, beside C with OpenMP; tiles, sizes, places a GPU, traces of single frames |
 | [`math`](math/README.md) | The math library's functions (`sqrt`, `exp`, `ln`, `sin`, `cos`, `pow`, `tanh`) in a GPU loop: Merkurius, whose device math is LLVM libc's, beside C with OpenMP, HIP and Flang, whose device math is ocml |

@@ -52,6 +52,12 @@ inline constexpr llvm::StringLiteral kProcessRootAttrName{"merk.process_root"};
 inline constexpr llvm::StringLiteral kInlineAttrName{"merk.inline"};
 inline constexpr llvm::StringLiteral kNoInlineAttrName{"merk.no_inline"};
 
+// The attribute of a procedure that runs only on a parallel region's
+// threads, as a block of a host parallel loop's iterations does
+// (MLIRGenOpenMP.cpp, CatchIteration): no collection runs there, so its
+// calls have no roots, as calls in a region have none.
+inline constexpr llvm::StringLiteral kInRegionAttrName{"merk.in_region"};
+
 // The attribute of a merk.array_new whose array is group private, in its
 // team's local memory for an iteration of a teams distribute loop in a GPU
 // process (docs/INPROGRESS.md, GPU processes that run loops, (s5)): its

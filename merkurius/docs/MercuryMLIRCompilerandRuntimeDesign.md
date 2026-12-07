@@ -1814,10 +1814,11 @@ add(N, A, B, !C) :-
 - **Values from outside the parallel** (step 6a, implemented). In a generic kernel, a value that the parallel in `teams` uses from outside it made the kernel trap on the GPU, so the bounds' goals and the reads of the region's values are in the parallel (Translation, "Target teams distribute parallel do").
 - **Negative steps** (step 5, implemented). `createCanonicalLoop` takes a signed loop with a negative step, `for(I, Hi, Lo, -1)`, by swapping the bounds, so it needs no rewriting; `CodeGen/omp-parallel-do.m` runs one.
 - **Regions in Lowering** (step 5, implemented). Lowering flattens the goals of an `omp.target` region; the same must be done for the bodies of `omp.parallel` and `omp.loop_nest`, which end with `omp.terminator` and `omp.yield`, and for the wrappers between them, which hold one operation. It did already: Lowering flattens the goals of each region of any `omp` operation, and the operations in them, nested ones too.
-- **Exceptions** (implemented 2026-12-07, `CodeGen/omp-parallel-do-exceptions.m`). A Mercury exception that leaves an iteration would leave the outlined region, which OpenMP forbids, and jumping out of the work-sharing loop would skip its end, its barrier and its reductions, so a thread's teammates would wait for it. So on the host each iteration whose body may throw catches what it throws, and the loop goes on:
-  - *The iteration* calls its body through `merk_try_iteration` (`runtime/exception.cpp`), a try entry as `try`'s are, which pushes a `TryFrame` on the thread's list and calls the iteration's procedure as a closure's entry. That procedure takes the loop's values from an environment on the thread's stack, filled before the loop, as no collection runs in a region to move them, and the thread's reductions' private copies, which each iteration stores there, as the loop's wrappers hold only the next operation. It calls the body and stores its reductions' values.
-  - *What is thrown again:* a caught exception is recorded in the loop's record, in the frame of the procedure that runs the loop, if no iteration before it in the loop's order threw (a lower index, or a higher one counting down), under a spin lock, as it is rare. After the join, the record's exception is copied into the process's heap with its type_info, as a message is, since a team thread made it in chunks of its own, and thrown again. It is the exception that the loop run sequentially throws, so the parallel and sequential builds agree, whatever the schedule. Iterations after the first that threw still run, and their work is dropped with the loop's results.
-  - *Only where the body may throw*, which is known once the module's procedures are made (`CatchIterations`, at the end of code generation): a least fixpoint over them finds those with a check that throws (`merk.throw_if`, `merk.check_index`) or a call of another module's procedure, a closure, a method or foreign code. A body of unchecked accesses and arithmetic that cannot throw keeps its direct call, which LLVM can inline into the loop and vectorize, and costs nothing.
+- **Exceptions** (implemented 2026-12-07, `CodeGen/omp-parallel-do-exceptions.m`). A Mercury exception that leaves an iteration would leave the outlined region, which OpenMP forbids, and jumping out of the work-sharing loop would skip its end, its barrier and its reductions, so a thread's teammates would wait for it. So on the host a loop whose body may throw catches what it throws, once a block of iterations, and the loop goes on:
+  - *Blocks.* A try entry costs about 11.5 ns, ten times a small body's iteration, so it is paid once a block, not once an iteration (Measurements, "Catching in parallel loops"). The work-sharing loop runs over blocks, numbered in the loop's order, as the schedule would hand out its iterations. With a static schedule and no chunk each thread has one block. With a chunk, each chunk is a block and the blocks are handed out one at a time. A dynamic schedule with no chunk has blocks of one iteration.
+  - *The block* runs through `merk_try_iteration` (`runtime/exception.cpp`), a try entry as `try`'s are, which pushes a `TryFrame` on the thread's list and calls the iteration's procedure as a closure's entry. That procedure takes the loop's values from an environment on the thread's stack, filled before the loop, as no collection runs in a region to move them, and the thread's reductions' private copies, which each block stores there, as the loop's wrappers hold only the next operation. It runs a loop procedure over the block's iterations, which calls the body directly, so LLVM inlines it, and stores the reductions' values. Both procedures carry `merk.in_region`, so their calls have no roots, as calls in a region have none.
+  - *What is thrown again:* a caught exception is recorded in the loop's record, in the frame of the procedure that runs the loop, if no block before it in the loop's order threw, under a spin lock, as it is rare. The first block that threw holds the first iteration that threw, and that iteration is the block's first throw, since a block runs in order. The rest of that block is not run; later blocks still run. Their work is dropped with the loop's results. After the join, the record's exception is copied into the process's heap with its type_info, as a message is, since a team thread made it in chunks of its own, and thrown again. It is the exception that the loop run sequentially throws, so the parallel and sequential builds agree, whatever the schedule and the number of threads.
+  - *Only where the body may throw*, which is known once the module's procedures are made (`CatchIterations`, at the end of code generation): a least fixpoint over them finds those with a check that may throw (`merk.throw_if`, unless it compares constants, as a division by a constant does, and `merk.check_index`) or a call of another module's procedure, a closure, a method or foreign code. A body of unchecked accesses and arithmetic that cannot throw keeps its direct call, which LLVM can inline into the loop and vectorize, and costs nothing.
   - *Not yet:* the bounds' goals, which every thread of the team computes before the loop, are not in an iteration: a throw there still ends the program (`CodeGen/omp-loop-bound-checks.m`). A device's loops have no try entries yet (Exceptions, step 3).
 - **The removed predicates.** The outer `loop` and `body`, and the inner `loop`, are generated, checked and then not called. They cost only compile time; removing them needs nothing more than not emitting procedures that nothing calls.
 
@@ -7156,6 +7157,28 @@ loops use float `/`, so each iteration catches through `merk_try_iteration`.
   because the branch to the throw stops vectorization.
 - So the catch has to be paid once per block of iterations, not once per
   iteration.
+
+After blocked catching, the same day, with C++ (`iteration_catch.cpp`):
+each iteration in a `try`, and C with a hand-written check that keeps the
+lowest failing index.
+
+| Loop | 48 threads, bound close | 1 thread |
+|---|---|---|
+| `pi`, checked | 0.042–0.052 | 0.996–0.997 |
+| `pi`, C++ `try` | 0.052 | 0.995–0.996 |
+| `pi`, C check | 0.042 | 0.995 |
+| `map`, checked | 0.127–0.131 | 1.036–1.037 |
+| `map`, C++ `try` | 0.128–0.133 | 1.049–1.051 |
+| `map`, C check | 0.130–0.131 | 1.034–1.035 |
+
+- Checked loops are now as fast as C++ and C with checks. `map` on one
+  thread is 1.56 times its unchecked time in all three, because the check
+  stops vectorization. At 48 threads memory bandwidth hides that.
+- Blocks written by hand, before the change, show what smaller chunks
+  cost on one thread: nothing from 4096 iterations up, 1% at 1024, 14% at
+  64, 53% at 16. At 48 threads, blocks of 64 or more cost nothing.
+  `schedule(dynamic)` with no chunk still pays the entry for each
+  iteration (INPROGRESS, Exceptions, step 5).
 
 ## Target applications
 
