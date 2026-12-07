@@ -1984,6 +1984,12 @@ void MerkGenerator::Try(const Body &goal, const ProcedureBody &body) {
     failed_ = true;
     return;
   }
+  // A goal that may bind a variable older than it is in a mark, as an
+  // if-then-else's condition is: a throw or a failure undoes what it bound,
+  // as ISO Prolog's catch/3 does, and every way out releases the mark. The
+  // marks that the goal's own constructs leave live when it throws, the
+  // throw releases (runtime/exception.cpp, TryFrame).
+  mlir::Value mark{BindsOlder(*tryGoal, body) ? TrailMark(loc) : mlir::Value{}};
   // try(Closure, Result) or try_io(Closure, Result, IO0, IO), whose io
   // states have no bits.
   merk::ProcOp proc{
@@ -2058,12 +2064,19 @@ void MerkGenerator::Try(const Body &goal, const ProcedureBody &body) {
     // rethrow it.
     values_ = before;
     builder_.setInsertionPointToStart(&regions[0].emplaceBlock());
+    if (mark) {
+      TrailUndo(mark, loc);
+      TrailRelease(mark, loc);
+    }
     values_[resultVar] = Coerce(result, magicRepresented->type, loc);
     Goal(*exceptionCase->goal, body);
     branches.push_back({builder_.getInsertionBlock(), values_, Terminated()});
     // succeeded(Tuple): the goal's bindings, then the then part.
     values_ = before;
     builder_.setInsertionPointToStart(&regions[1].emplaceBlock());
+    if (mark) {
+      TrailRelease(mark, loc);
+    }
     // A goal that never succeeds: the case is never taken, and need not bind
     // what the catches bind.
     if (determinismIt->second == parser::Determinism::Erroneous ||
@@ -2096,6 +2109,10 @@ void MerkGenerator::Try(const Body &goal, const ProcedureBody &body) {
     if (canFail) {
       values_ = before;
       builder_.setInsertionPointToStart(&regions[2].emplaceBlock());
+      if (mark) {
+        TrailUndo(mark, loc);
+        TrailRelease(mark, loc);
+      }
       Goal(*elseGoal, body);
       branches.push_back({builder_.getInsertionBlock(), values_, Terminated()});
     }

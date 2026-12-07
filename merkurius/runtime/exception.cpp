@@ -22,9 +22,11 @@
 #include "data_region.h"
 #include "descriptor.h"
 #include "process.h"
+#include "trail.h"
 #include "walk.h"
 
 #include <atomic>
+#include <cstddef>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -46,10 +48,25 @@ struct TryFrame {
   void *resume;
   // The OpenMP level it was made at: a throw at another, inside a parallel
   // region that the goal started, cannot leave the region.
-  std::int64_t level;
+  std::int32_t level;
+  // The trail marks live when it was made. A throw releases those that
+  // began after it, which the goal's conditions, disjunctions and choice
+  // points took and the jump passes by: without that a process's trail
+  // would keep a mark live, and trail every later binding, for the rest of
+  // its life. Undoing the goal's bindings is code generation's, which takes
+  // a mark around the try when the goal may bind an older variable
+  // (MLIRGenCalls.cpp, Try).
+  std::uint32_t marks;
   std::uint32_t mxcsr;
   std::uint16_t control;
 };
+
+// The entries (below) write these, and keep 40 bytes for the frame.
+static_assert(offsetof(TryFrame, framePointer) == 8);
+static_assert(offsetof(TryFrame, resume) == 16);
+static_assert(offsetof(TryFrame, mxcsr) == 32);
+static_assert(offsetof(TryFrame, control) == 36);
+static_assert(sizeof(TryFrame) <= 40);
 
 } // namespace merkurius::runtime
 
@@ -130,7 +147,9 @@ extern "C" [[noreturn]] void merk_uncaught_exception(const char *exception);
 extern "C" void merk_try_push(TryFrame *frame) {
   TryFrame *&tries{Tries()};
   frame->previous = tries;
-  frame->level = Level();
+  frame->level = static_cast<std::int32_t>(Level());
+  frame->marks =
+      merk_trail ? static_cast<std::uint32_t>(merk_trail->live) : 0;
   tries = frame;
 }
 
@@ -179,6 +198,14 @@ extern "C" [[noreturn]] void merk_throw(
     merk_uncaught_exception(text);
   }
   tries = frame->previous;
+  // As merk_open_trail_release(frame->marks), which a program without open
+  // terms does not link.
+  if (MerkTrail *trail{merk_trail}; trail && trail->live > frame->marks) {
+    trail->live = frame->marks;
+    if (frame->marks == 0) {
+      trail->top = 0;
+    }
+  }
 #if defined(__x86_64__)
   __asm__ volatile("movq %0, %%rsp\n\t"
                    "movq %1, %%rbp\n\t"
