@@ -11038,6 +11038,9 @@ every level of Merkurius:
     MI300X partitioned into several GPUs (CPX, with memory in NPS1), where
     a send between two of them could be a handle and its ownership. None
     is planned.
+  - *The plan for moving and sharing arrays* between processes, of
+    which views are the third part: Moving and sharing arrays between
+    processes, postponed 2026-12-07.
   - OpenMP's array sections in `map` clauses are another thing: they map
     part of an array to a device, for data regions over several devices,
     which wait as that work is processes' (Who owns a mapped array).
@@ -11073,10 +11076,10 @@ every level of Merkurius:
     view gives up its region, which comes back with a reply and joins
     the array again. An array no longer written may be shared by any
     number of read-only views.
-  - *Lifetime:* a view keeps its array alive. Shared arrays are counted
-    already (GPU processes without `omp target`, shared arrays), so a
-    view sent elsewhere holds a count, and the array goes with its last
-    view.
+  - *Lifetime:* a view keeps its array alive. Shared arrays are to be
+    counted (GPU processes without `omp target`, shared arrays: designed,
+    not built), so a view sent elsewhere would hold a count, and the array
+    go with its last view.
 - Who partitions an array across GPUs and nodes: the program, as now, or
   the compiler from a declared distribution, as Legion's partitions,
   Chapel's distributions and JAX's sharding do. A larger question than
@@ -11103,6 +11106,69 @@ every level of Merkurius:
    tensor parallelism on the same GPUs (the gfx90a system); then sends
    by tile from inside the products' loop; then across nodes, when the
    user has several machines (The halo exchange).
+
+## Moving and sharing arrays between processes
+
+Planned 2026-12-07, postponed. A send copies its message into the
+receiver's heap, arrays too (design document, Processes and mailboxes). Three
+ways to send an array without copying it, of quite different cost, on the
+host as on GPUs.
+
+| | What it is | New in the language | In the runtime |
+|---|---|---|---|
+| Move | send a unique array (`di`): the sender gives it up | nothing: the mode says it | large arrays in a large-object space whose owner can change; no copy, no count |
+| Share | `shared_array(T)`: read-only, any number of readers | one type, made from a unique array | a heap of its own, counted; a holder's collector drops its count when the handle dies |
+| Views | a slice of an array, `view(T)`: a handle, an offset and a length (strided descriptors, as `memref`'s) | a view type | read-only views of a shared array are easy; unique views that split and join again, as Rust's `split_at_mut`, are the hard part |
+
+- *What the modes give already:* an array is updated in place only
+  through a unique reference, and mode checking forbids it through a
+  shared one, so "read-only once shared" holds without a new rule. What is
+  missing is the representation: an array lives in its process's heap,
+  which its collector moves and frees, and a shared one must live outside
+  every process's heap.
+- *Why `shared_array(T)` is a type of its own,* not inferred from modes:
+  code generation must know where the array lives, and counting every
+  sent array was rejected as a cost the program does not see (design
+  document, The device runtime, Rejected).
+- *Erlang's experience,* with binaries over 64 bytes ("refc binaries"),
+  counted outside the process heaps, sent by reference, and sub-binaries
+  as views:
+  - A process's collector did not count the bytes it held outside its
+    heap, so a process that allocated little kept large binaries alive.
+    The fix charges them to the process (the virtual binary heap), so that
+    holding them brings its collection on. Shared arrays charge their bytes
+    to each holder in the same way.
+  - A small sub-binary kept a large binary alive, and programs cut it free
+    with `binary:copy`. A view of a shared array keeps the whole array
+    alive, so the program gets an explicit copy of a view.
+- *No change to the layout of arrays:* a moved array and a shared one are
+  whole arrays, and a view is a type of its own that never passes for an
+  `array(T)`. So an array keeps its header with its elements after it. The
+  price: code written for `array(T)` does not take a view without a copy;
+  the library would need predicates for views, or a type class over both.
+- *Uses:* a move for pipelines, a frame handed from one stage to the next
+  (as the decision of 2026-11-13 noted for blocks of a GPU's heap); a
+  shared array for read-only data that many workers use, such as a mesh,
+  tables, weights, or the cross sections of Monte Carlo transport; views
+  for sending a region of an array without staging it (Tensors and tiles,
+  Open).
+
+**Why postponed.** Within a process, OpenMP's loops already share an
+array between threads and teams with no messages and no copies:
+- the iterations of a parallel loop read the same array, and each writes
+  its own part of it;
+- maps from modes and the uniqueness and determinism checks make that
+  safe;
+- a large computation is one process that uses a GPU, or the host's
+  cores, with its loops.
+
+So the work that would split an array between processes is split between
+iterations instead. Processes come in at a coarser grain, between GPUs and
+nodes, where a send copies over a link anyway. A program whose processes
+on one host or one GPU send large arrays to each other, measured to lose
+time copying them, brings this back. Move comes first, since it needs no
+new type, then shared arrays with read-only views. Unique views that split
+and join again stay deferred.
 
 ## A distribution library
 
@@ -11140,7 +11206,8 @@ apart from the others (Failure).
 **What the language and runtime must give the library.**
 - Processes on places, typed mailboxes, and direct sends between the
   GPUs of a node: built (Direct sends between the GPUs of a node).
-- Shared arrays, counted: built.
+- Shared arrays, counted: designed (design document, GPU processes without
+  `omp target`), not built; they wait (decided 2026-11-13).
 - Views, to send a region of an array without staging it: planned, as
   the sender's naming of the region only; the receiver gets an ordinary
   array, and processes on one GPU share no regions (Tensors and tiles,
