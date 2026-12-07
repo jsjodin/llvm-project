@@ -1978,6 +1978,8 @@ mlir::OwningOpRef<mlir::ModuleOp> MerkGenerator::Generate() {
   MarkGroupPrivateArrays();
   GenerateProcessStarts();
   GenerateProcessLoops();
+  // With every procedure of the module made, which may throw is known.
+  CatchIterations();
   if (!RegisterProcessImages()) {
     return nullptr;
   }

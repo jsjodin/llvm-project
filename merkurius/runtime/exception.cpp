@@ -19,8 +19,10 @@
 //
 //===----------------------------------------------------------------------===//
 
+#include "copy.h"
 #include "data_region.h"
 #include "descriptor.h"
+#include "fragment.h"
 #include "process.h"
 #include "trail.h"
 #include "walk.h"
@@ -47,7 +49,9 @@ struct TryFrame {
   void *framePointer;
   void *resume;
   // The OpenMP level it was made at: a throw at another, inside a parallel
-  // region that the goal started, cannot leave the region.
+  // region that the goal started, cannot leave the region. An iteration of a
+  // parallel loop catches with a frame of its own, made at the region's
+  // level by merk_try_iteration.
   std::int32_t level;
   // The trail marks live when it was made. A throw releases those that
   // began after it, which the goal's conditions, disjunctions and choice
@@ -592,7 +596,141 @@ extern "C" const Word merk_try_io_closure[2]{
 extern "C" const Word merk_try_nondet_closure[2]{
     reinterpret_cast<Word>(&merk_try_nondet), 0};
 
+// merk_try_iteration(closure, environment, index): an iteration of a
+// parallel loop on the host, called from the loop's code in the C convention
+// (MLIRGenOpenMP.cpp, GenerateParallelLoop). It calls the closure's code, in
+// the tail calling convention, with the closure and its other arguments: the
+// iteration's procedure, which takes the loop's values and its reductions'
+// private copies from the environment, calls the loop's body and stores its
+// reductions' values. If the body throws, the exception is recorded in the
+// loop's record, which is the environment's first word, and the iteration
+// ends; the loop goes on, so that its threads still meet at its end. The
+// environment and the index are kept above the TryFrame for that.
+__asm__("    .text\n"
+        "    .p2align 4\n"
+        "    .globl merk_try_iteration\n"
+        "    .hidden merk_try_iteration\n"
+        "    .type merk_try_iteration, @function\n"
+        "merk_try_iteration:\n"
+        "    pushq %rbp\n"
+        "    movq %rsp, %rbp\n"
+        "    pushq %rbx\n"
+        "    pushq %r12\n"
+        "    pushq %r13\n"
+        "    pushq %r14\n"
+        "    pushq %r15\n"
+        "    subq $56, %rsp\n"
+        "    movq %rsi, 40(%rsp)\n"
+        "    movq %rdx, 48(%rsp)\n"
+        "    movq %rdi, %r12\n"
+        "    movq %rbp, 8(%rsp)\n"
+        "    leaq .Lmerk_try_iteration_resume(%rip), %rax\n"
+        "    movq %rax, 16(%rsp)\n"
+        "    stmxcsr 32(%rsp)\n"
+        "    fnstcw 36(%rsp)\n"
+        "    movq %rsp, %rdi\n"
+        "    callq merk_try_push\n"
+        "    movq %r12, %rdi\n"
+        "    movq 40(%rsp), %rsi\n"
+        "    movq 48(%rsp), %rdx\n"
+        "    subq $16, %rsp\n"
+        "    callq *(%rdi)\n"
+        "    .globl merk_try_iteration_return\n"
+        "    .hidden merk_try_iteration_return\n"
+        "merk_try_iteration_return:\n"
+        "    leaq -96(%rbp), %rsp\n"
+        "    movq %rsp, %rdi\n"
+        "    callq merk_try_pop\n"
+        "    jmp 1f\n"
+        ".Lmerk_try_iteration_resume:\n"
+        "    ldmxcsr 32(%rsp)\n"
+        "    fldcw 36(%rsp)\n"
+        "    movq 40(%rsp), %rdi\n"
+        "    movq (%rdi), %rdi\n"
+        "    movq 48(%rsp), %rsi\n"
+        "    movq %rax, %rdx\n"
+        "    callq merk_iteration_caught\n"
+        "1:\n"
+        "    leaq -40(%rbp), %rsp\n"
+        "    popq %r15\n"
+        "    popq %r14\n"
+        "    popq %r13\n"
+        "    popq %r12\n"
+        "    popq %rbx\n"
+        "    popq %rbp\n"
+        "    retq\n"
+        "    .size merk_try_iteration, .-merk_try_iteration\n");
+
 #endif
+
+// The exception of a parallel loop on the host: of the iterations that
+// threw, the first in the loop's order, the one that the loop run
+// sequentially would have thrown (design document, "Parallel loop
+// annotations", Exceptions). In the frame of the procedure that runs the
+// loop, on the process's stack, which never moves; code generation makes it
+// with merk_iteration_begin before the region and ends it with
+// merk_iteration_end after the join.
+struct IterationRecord {
+  std::int64_t index;
+  Word univ;
+  // Whether the loop counts down, so that its first iteration is its
+  // highest index.
+  std::int32_t descending;
+  std::atomic<std::int32_t> lock;
+};
+
+extern "C" void merk_iteration_begin(
+    IterationRecord *record, std::int64_t descending) {
+  record->index = 0;
+  record->univ = 0;
+  record->descending = static_cast<std::int32_t>(descending);
+  record->lock.store(0, std::memory_order_relaxed);
+}
+
+// From merk_try_iteration, on the thread whose iteration threw. Rare, so a
+// spin lock, which needs no library.
+extern "C" void merk_iteration_caught(
+    IterationRecord *record, std::int64_t index, Word univ) {
+  while (record->lock.exchange(1, std::memory_order_acquire) != 0) {
+    __builtin_ia32_pause();
+  }
+  if (record->univ == 0 ||
+      (record->descending ? index > record->index : index < record->index)) {
+    record->index = index;
+    record->univ = univ;
+  }
+  record->lock.store(0, std::memory_order_release);
+}
+
+// After the join, on the thread of the loop's process: the exception, if an
+// iteration threw, thrown again. A team thread made it in chunks of its own,
+// which are not the process's heap, so it is copied into the process's heap
+// first, with its type_info, as a message is (mailbox.cpp, merk_mailbox_send),
+// and the copy's chunks become the process's. Without a process, as in a
+// program that never spawned, there is no collector, and the copy is kept.
+extern "C" void merk_iteration_end(IterationRecord *record) {
+  if (record->univ == 0) {
+    return;
+  }
+  const auto *univ{reinterpret_cast<const Word *>(record->univ)};
+  Fragment fragment;
+  auto *copy{static_cast<Word *>(fragment.Allocate(2 * sizeof(Word)))};
+  copy[0] = CopyTypeInfo(univ[0], fragment);
+  copy[1] = CopyValue(univ[1], univ[0], nullptr, fragment);
+  ChunkLink *chunks{fragment.Take()};
+  if (Process *process{CurrentProcess()}) {
+    ChunkLink *last{chunks};
+    for (;; last = last->next) {
+      process->allocatedBytes += last->bytes;
+      if (!last->next) {
+        break;
+      }
+    }
+    last->next = process->chunks;
+    process->chunks = chunks;
+  }
+  merk_throw(reinterpret_cast<Word>(copy), copy[0], copy[1]);
+}
 
 // 1 if the program was compiled with -fmercury-messages, whose main module
 // defines it: the messages that mmc's programs have too are printed as

@@ -8444,7 +8444,10 @@ and the program in `main`, as now.
      innermost frame, restores the stack and frame pointers and jumps to
      the entry's resume point, which restores the registers. A frame made
      at another OpenMP level is not the throw's: a throw that would leave
-     a parallel region ends the program. The collector's walk goes from
+     a parallel region ends the program. (Since 2026-12-07 an iteration of a
+     host parallel loop whose body may throw catches it with an entry of
+     its own, `merk_try_iteration`, and the first in the loop's order is
+     thrown again after the join: design document, Loops, "Exceptions".) The collector's walk goes from
      the goal's frames through the entry's to its caller's, by the
      entry's return address (`roots.cpp`, `IsTryReturn`). An uncaught
      exception is reported as mmc reports it, `Software Error: ` and the

@@ -128,6 +128,16 @@ struct LoopReduction {
   mlir::Value slot{};
 };
 
+// An input of a parallel loop's body procedure: a value of the loop's, the
+// same in every iteration; the iteration's index; or a reduction's private
+// copy, by its number among the loop's reductions.
+struct IterationInput {
+  enum class Kind { Value, Index, Reduction };
+  Kind kind;
+  mlir::Value value{};
+  std::size_t reduction{0};
+};
+
 // A do directive's schedule clause: none, static or dynamic, with the chunk
 // size, if it gives one, as a constant or as the value of a variable bound
 // before the directive.
@@ -879,6 +889,39 @@ private:
   // block, which is in the target region if it is offloaded.
   void GenerateParallelLoop(const ParallelLoop &, const ProcedureBody &,
       mlir::Location);
+  // The procedure that merk_try_iteration calls for an iteration of a
+  // parallel loop on the host, as a closure's entry: it takes the closure,
+  // the environment, which holds the loop's record, the loop's values and a
+  // pointer to each reduction's private copy, and the index; calls `body`
+  // with them; and stores its reductions' values.
+  merk::ProcOp IterationProcedure(merk::ProcOp body,
+      llvm::ArrayRef<IterationInput>, llvm::ArrayRef<LoopReduction>,
+      llvm::StringRef name, mlir::Location);
+  // A parallel loop on the host, made with its body called directly, whose
+  // iterations catch what the body throws if it may throw, which is known
+  // once the module's procedures are made (CatchIterations).
+  struct PendingIteration {
+    mlir::omp::ParallelOp parallel;
+    mlir::omp::WsloopOp wsloop;
+    mlir::Block *privates;
+    merk::CallOp call;
+    // The loads of the reductions' private copies for the call, and the
+    // stores of its values.
+    llvm::SmallVector<mlir::Operation *> loads;
+    llvm::SmallVector<mlir::Operation *> stores;
+    merk::ForeignCallOp exit;
+    llvm::SmallVector<IterationInput> inputs;
+    llvm::SmallVector<LoopReduction> reductions;
+    bool descending;
+    std::string name;
+    mlir::Location loc;
+  };
+  std::vector<PendingIteration> pendingIterations_;
+  // The pending loops whose body may throw made to catch it in each
+  // iteration, through merk_try_iteration; the others keep their direct
+  // call, and cost nothing.
+  void CatchIterations();
+  void CatchIteration(PendingIteration &);
   template <typename Operands>
   void AddReductions(Operands &, llvm::ArrayRef<LoopReduction>,
       mlir::ValueRange vars, mlir::Location);

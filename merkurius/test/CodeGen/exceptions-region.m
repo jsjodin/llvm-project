@@ -2,15 +2,15 @@
 % loop's body catches what its goal throws, on any thread of the team: a
 % team thread that runs no process keeps its tries itself, and the thread
 % that runs the process keeps them with the process's, made in the region.
-% A throw that would leave the region, to a try made outside it, ends the
-% program, as a team cannot be left by one thread (design document,
-% "Exceptions, links and monitors"); without -fopenmp the loop is
-% sequential, and the try catches it.
+% A throw that would leave the region, to a try made outside it, is caught
+% by its iteration and thrown again after the join, so the try catches it
+% as it does without -fopenmp, where the loop is sequential
+% (omp-parallel-do-exceptions.m).
 % RUN: merkc -fopenmp -fdo-loops %libomp-flags %s -o %t && %libomp-env OMP_NUM_THREADS=4 %t | FileCheck %s --check-prefix=OUTPUT --match-full-lines --strict-whitespace
 % RUN: merkc -O2 -fopenmp -fdo-loops %libomp-flags %s -o %t.O2 && %libomp-env OMP_NUM_THREADS=4 %t.O2 | FileCheck %s --check-prefix=OUTPUT --match-full-lines --strict-whitespace
 % RUN: merkc -O2 -fdo-loops %s -o %t.sequential && %t.sequential | FileCheck %s --check-prefix=OUTPUT --match-full-lines --strict-whitespace
 % RUN: sed 's/^escape = no\./escape = yes./' %s > %t.e.m
-% RUN: merkc -O2 -fopenmp -fdo-loops %libomp-flags %t.e.m -o %t.e && %libomp-env OMP_NUM_THREADS=4 not %t.e 2>&1 | FileCheck %s --check-prefix=LEAVES --match-full-lines --strict-whitespace
+% RUN: merkc -O2 -fopenmp -fdo-loops %libomp-flags %t.e.m -o %t.e && %libomp-env OMP_NUM_THREADS=4 %t.e 2>&1 | FileCheck %s --check-prefix=SEQUENTIAL --match-full-lines --strict-whitespace
 % RUN: merkc -O2 -fdo-loops %t.e.m -o %t.e.sequential && %t.e.sequential | FileCheck %s --check-prefix=SEQUENTIAL --match-full-lines --strict-whitespace
 % REQUIRES: libomp
 
@@ -106,6 +106,4 @@ main(!IO) :-
             io.write_string("caught 77", !IO)
         ),
         io.nl(!IO)
-        % LEAVES:Uncaught Merkurius exception:
-        % LEAVES-NEXT:77
     ).

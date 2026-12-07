@@ -9,6 +9,7 @@
 % program prints what the sequential program prints.
 %
 % RUN: merkc -fc1 -fopenmp -fdo-loops -emit-merk %s | FileCheck %s --check-prefix=MERK
+% RUN: merkc -fc1 -fopenmp -fdo-loops -emit-merk %s | FileCheck %s --check-prefix=ITERATION
 % RUN: merkc -fc1 -fopenmp -fdo-loops -emit-mlir %s | FileCheck %s --check-prefix=MLIR
 % RUN: merkc -fopenmp -fdo-loops %libomp-flags %s -o %t && %libomp-env OMP_NUM_THREADS=4 %t | FileCheck %s --check-prefix=OUTPUT --match-full-lines --strict-whitespace
 % RUN: merkc -O2 -fopenmp -fdo-loops %libomp-flags %s -o %t.O2 && %libomp-env OMP_NUM_THREADS=4 %t.O2 | FileCheck %s --check-prefix=OUTPUT --match-full-lines --strict-whitespace
@@ -89,9 +90,10 @@ pi(N) = Step * Sum :-
 % MERK:         omp.parallel num_threads(%{{.*}} : i32) {
 % MERK:           omp.wsloop reduction(@add_reduction_f64 %[[SLOT]] -> %[[COPY:.*]] : !llvm.ptr) {
 % MERK-NEXT:        omp.loop_nest (%[[I:.*]]) : i64 = {{.*}} {
-% MERK-NEXT:          %[[IN:.*]] = llvm.load %[[COPY]] : !llvm.ptr -> f64
-% MERK-NEXT:          %[[OUT:.*]] = merk.call @omp_parallel_do_reduction.pi__body_{{.*}}(%[[I]], %[[IN]], %{{.*}}) : (i64, f64, f64) -> f64
-% MERK-NEXT:          llvm.store %[[OUT]], %[[COPY]] : f64, !llvm.ptr
+% MERK-NEXT:          %[[AT:.*]] = llvm.getelementptr %[[ENV:.*]][2]
+% MERK-NEXT:          %[[POINTER:.*]] = llvm.ptrtoint %[[COPY]] : !llvm.ptr to i64
+% MERK-NEXT:          llvm.store %[[POINTER]], %[[AT]] : i64, !llvm.ptr
+% MERK:               merk.foreign_call @merk_try_iteration(%{{.*}}, %{{.*}}, %[[I]])
 % MERK-NEXT:          omp.yield
 % MERK:         } {omp.combined}
 % MERK:    %[[LAST:.*]] = llvm.load %[[SLOT]] : !llvm.ptr -> f64
@@ -142,11 +144,9 @@ both(!A, Lo, Hi) :-
     ).
 % MERK-LABEL: merk.proc private @omp_parallel_do_reduction.both_4_0(
 % MERK:         omp.wsloop reduction(@min_i64 %[[LO:.*]] -> %[[L:.*]], @max_i64 %[[HI:.*]] -> %[[H:.*]] : !llvm.ptr, !llvm.ptr) {
-% MERK:           %[[L0:.*]] = llvm.load %[[L]] : !llvm.ptr -> i64
-% MERK-NEXT:      %[[H0:.*]] = llvm.load %[[H]] : !llvm.ptr -> i64
-% MERK-NEXT:      %[[OUT:.*]]:3 = merk.call @omp_parallel_do_reduction.both__body_{{.*}}(%{{.*}}, %[[L0]], %[[H0]], %{{.*}}) : (i64, i64, i64, !merk.array<i64>) -> (i64, i64, !merk.array<i64>)
-% MERK-NEXT:      llvm.store %[[OUT]]#0, %[[L]] : i64, !llvm.ptr
-% MERK-NEXT:      llvm.store %[[OUT]]#1, %[[H]] : i64, !llvm.ptr
+% MERK:           llvm.ptrtoint %[[L]] : !llvm.ptr to i64
+% MERK:           llvm.ptrtoint %[[H]] : !llvm.ptr to i64
+% MERK:           merk.foreign_call @merk_try_iteration(
 
 :- pred product(int::in, int::out) is det.
 product(N, P) :-
@@ -166,3 +166,16 @@ largest(N, L) :-
 
 % MLIR-LABEL: llvm.func internal tailcc @omp_parallel_do_reduction.pi_f1_0(
 % MLIR:         omp.wsloop reduction(@add_reduction_f64 %{{.*}} -> %{{.*}} : !llvm.ptr) {
+
+% The iterations' procedures, called by merk_try_iteration: each takes its
+% thread's private copy of the reduction's variable from the environment,
+% after the loop's record and values, gives it to the body, and stores the
+% body's value back.
+% ITERATION-LABEL: merk.proc private @omp_parallel_do_reduction.pi_f1_0$iteration{{[0-9]+}}(
+% ITERATION:         %[[AT:.*]] = llvm.getelementptr %[[ENV:.*]][2]
+% ITERATION-NEXT:    %[[WORD:.*]] = llvm.load %[[AT]] : !llvm.ptr -> i64
+% ITERATION-NEXT:    %[[COPY:.*]] = llvm.inttoptr %[[WORD]] : i64 to !llvm.ptr
+% ITERATION:         %[[IN:.*]] = llvm.load %[[COPY]] : !llvm.ptr -> f64
+% ITERATION:         %[[OUT:.*]] = merk.call @omp_parallel_do_reduction.pi__body_{{.*}}(%{{.*}}, %[[IN]], %{{.*}}) : (i64, f64, f64) -> f64
+% ITERATION-NEXT:    llvm.store %[[OUT]], %[[COPY]] : f64, !llvm.ptr
+% ITERATION-NEXT:    merk.succeed

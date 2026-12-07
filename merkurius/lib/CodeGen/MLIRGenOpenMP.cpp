@@ -1427,8 +1427,66 @@ void MerkGenerator::GenerateParallelLoop(const ParallelLoop &loop,
   if (!proc) {
     return;
   }
+  merk::ForeignCallOp exit;
+  PendingIteration pending{parallel, nullptr, nullptr, nullptr, {}, {},
+      nullptr, {},
+      llvm::SmallVector<LoopReduction>{
+          loop.reductions.begin(), loop.reductions.end()},
+      loop.translated->step < 0, procName_, loc};
   {
     mlir::OpBuilder::InsertionGuard guard{builder_};
+    // The body procedure's inputs: its hidden arguments, which are the
+    // procedure's own, for its type variables and constraints have the same
+    // numbers, the counter, and the values the loop procedure was called
+    // with for its other arguments. Made before the loop's wrappers, whose
+    // regions hold only the next.
+    llvm::SmallVector<IterationInput> &iterationInputs{pending.inputs};
+    if (const auto *hidden{
+            polymorphism_.lookup(determinism_.BodyOf(loop.bodyProcedure))};
+        hidden && !hidden->hidden.empty()) {
+      // Temporary (specialization, design document, "What polymorphism
+      // costs"): a target region would have to map them.
+      if (loop.offloaded) {
+        NotYet(loop.at, "target regions in polymorphic procedures");
+        return;
+      }
+      for (const semantics::HiddenArgument &argument : hidden->hidden) {
+        if (argument.output) {
+          continue;
+        }
+        iterationInputs.push_back({IterationInput::Kind::Value,
+            argument.typeInfo
+                ? TypeInfoOfType(argument.typeInfo->type, loc, loop.at,
+                      /*freeIsVoid=*/true)
+                : dictionaries_.lookup(argument.dictionary->parameter)});
+      }
+    }
+    for (auto [argument, mode] :
+        llvm::zip(loop.bodyCall->arguments, loop.bodyProcedure.modes)) {
+      if (Represent(loop.loopBody.vars[argument].type)->dummy ||
+          IsOutput(mode)) {
+        continue;
+      }
+      auto position{llvm::find(loop.loopBody.head, argument)};
+      if (position == loop.loopBody.head.end()) {
+        NotYet(loop.at,
+            "parallel do loops whose body takes a value the loop computes");
+        return;
+      }
+      std::size_t k(position - loop.loopBody.head.begin());
+      // A reduction's In is the do's copy of its variable.
+      const auto *reduction{llvm::find_if(loop.reductions,
+          [&](const LoopReduction &r) { return r.value->in == k; })};
+      if (reduction != loop.reductions.end()) {
+        iterationInputs.push_back({IterationInput::Kind::Reduction, {},
+            static_cast<std::size_t>(reduction - loop.reductions.begin())});
+      } else if (k == 0) {
+        iterationInputs.push_back({IterationInput::Kind::Index});
+      } else {
+        iterationInputs.push_back(
+            {IterationInput::Kind::Value, ValueOf(loop.call->arguments[k])});
+      }
+    }
     // The schedule, as Flang's ClauseProcessor gives it, with its chunk size
     // made before the loop wrappers, whose regions hold only the next.
     mlir::omp::WsloopOperands operands;
@@ -1463,62 +1521,35 @@ void MerkGenerator::GenerateParallelLoop(const ParallelLoop &loop,
     auto nest{mlir::omp::LoopNestOp::create(builder_, loc, bounds)};
     mlir::Block *iteration{
         builder_.createBlock(&nest.getRegion(), {}, {i64}, {loc})};
-    // The body procedure's inputs: its hidden arguments, which are the
-    // procedure's own, for its type variables and constraints have the same
-    // numbers, the counter, and the values the loop procedure was called
-    // with for its other arguments.
     llvm::SmallVector<mlir::Value> inputs;
-    if (const auto *hidden{
-            polymorphism_.lookup(determinism_.BodyOf(loop.bodyProcedure))};
-        hidden && !hidden->hidden.empty()) {
-      // Temporary (specialization, design document, "What polymorphism
-      // costs"): a target region would have to map them.
-      if (loop.offloaded) {
-        NotYet(loop.at, "target regions in polymorphic procedures");
-        return;
+    for (const IterationInput &input : iterationInputs) {
+      switch (input.kind) {
+      case IterationInput::Kind::Value:
+        inputs.push_back(input.value);
+        break;
+      case IterationInput::Kind::Index:
+        inputs.push_back(iteration->getArgument(0));
+        break;
+      case IterationInput::Kind::Reduction: {
+        auto load{mlir::LLVM::LoadOp::create(builder_, loc,
+            loop.reductions[input.reduction].type,
+            privates->getArgument(input.reduction))};
+        pending.loads.push_back(load);
+        inputs.push_back(load);
+        break;
       }
-      for (const semantics::HiddenArgument &argument : hidden->hidden) {
-        if (argument.output) {
-          continue;
-        }
-        inputs.push_back(argument.typeInfo
-                ? TypeInfoOfType(argument.typeInfo->type, loc, loop.at,
-                      /*freeIsVoid=*/true)
-                : dictionaries_.lookup(argument.dictionary->parameter));
       }
-    }
-    for (auto [argument, mode] :
-        llvm::zip(loop.bodyCall->arguments, loop.bodyProcedure.modes)) {
-      if (Represent(loop.loopBody.vars[argument].type)->dummy ||
-          IsOutput(mode)) {
-        continue;
-      }
-      auto position{llvm::find(loop.loopBody.head, argument)};
-      if (position == loop.loopBody.head.end()) {
-        NotYet(loop.at,
-            "parallel do loops whose body takes a value the loop computes");
-        return;
-      }
-      std::size_t k(position - loop.loopBody.head.begin());
-      // A reduction's In is the do's copy of its variable.
-      const auto *reduction{llvm::find_if(loop.reductions,
-          [&](const LoopReduction &r) { return r.value->in == k; })};
-      if (reduction != loop.reductions.end()) {
-        inputs.push_back(
-            mlir::LLVM::LoadOp::create(builder_, loc, reduction->type,
-                privates->getArgument(reduction - loop.reductions.begin())));
-        continue;
-      }
-      inputs.push_back(k == 0 ? iteration->getArgument(0)
-                              : ValueOf(loop.call->arguments[k]));
     }
     auto bodyOp{merk::CallOp::create(builder_, loc,
         proc.getFunctionType().getResults(), proc.getSymName(), inputs)};
     for (auto [i, reduction] : llvm::enumerate(loop.reductions)) {
-      mlir::LLVM::StoreOp::create(builder_, loc,
-          bodyOp->getResult(reduction.output), privates->getArgument(i));
+      pending.stores.push_back(mlir::LLVM::StoreOp::create(builder_, loc,
+          bodyOp->getResult(reduction.output), privates->getArgument(i)));
     }
     mlir::omp::YieldOp::create(builder_, loc);
+    pending.wsloop = wsloop;
+    pending.privates = privates;
+    pending.call = bodyOp;
   }
   for (mlir::Block *block : terminated) {
     builder_.setInsertionPointToEnd(block);
@@ -1526,8 +1557,12 @@ void MerkGenerator::GenerateParallelLoop(const ParallelLoop &loop,
   }
   if (claims) {
     builder_.setInsertionPointAfter(parallel);
-    merk::ForeignCallOp::create(builder_, loc, mlir::TypeRange{},
+    exit = merk::ForeignCallOp::create(builder_, loc, mlir::TypeRange{},
         "merk_parallel_exit", mlir::ValueRange{}, /*can_fail=*/false);
+    // On the host each iteration may have to catch what its body throws
+    // (CatchIterations).
+    pending.exit = exit;
+    pendingIterations_.push_back(std::move(pending));
   }
   for (const semantics::TranslatedLoop::Threaded &value :
       loop.translated->threaded) {
@@ -1536,6 +1571,232 @@ void MerkGenerator::GenerateParallelLoop(const ParallelLoop &loop,
           ValueOf(loop.call->arguments[value.in]);
     }
   }
+}
+
+namespace {
+// Whether each procedure of the module may throw: one with a check that
+// throws (merk.throw_if, merk.check_index), or a call of a procedure of
+// another module, of a closure, of a method, or of foreign code, which may;
+// or of a procedure of the module that may. A least fixpoint, so that a
+// recursion that throws nowhere does not.
+llvm::DenseSet<mlir::Operation *> ThrowingProcedures(mlir::ModuleOp module) {
+  llvm::DenseSet<mlir::Operation *> throwing;
+  llvm::DenseMap<mlir::Operation *, llvm::SmallVector<mlir::Operation *>>
+      callees;
+  mlir::SymbolTable symbols{module};
+  for (merk::ProcOp proc : module.getOps<merk::ProcOp>()) {
+    if (proc.getBody().empty()) {
+      throwing.insert(proc);
+      continue;
+    }
+    bool throws{false};
+    llvm::SmallVector<mlir::Operation *> &calls{callees[proc]};
+    proc.getBody().walk([&](mlir::Operation *op) {
+      llvm::StringRef callee;
+      if (auto call{mlir::dyn_cast<merk::CallOp>(op)}) {
+        callee = call.getCallee();
+      } else if (auto call{mlir::dyn_cast<merk::NondetCallOp>(op)}) {
+        callee = call.getCallee();
+      } else if (mlir::isa<merk::ThrowIfOp, merk::CheckIndexOp,
+                     merk::CallClosureOp, merk::NondetCallClosureOp,
+                     merk::CallMethodOp, merk::NondetCallMethodOp,
+                     merk::ForeignCallOp>(op)) {
+        throws = true;
+        return;
+      } else {
+        return;
+      }
+      if (mlir::Operation *target{symbols.lookup(callee)}) {
+        calls.push_back(target);
+      } else {
+        throws = true;
+      }
+    });
+    if (throws) {
+      throwing.insert(proc);
+    }
+  }
+  for (bool changed{true}; changed;) {
+    changed = false;
+    for (auto &[proc, calls] : callees) {
+      if (!throwing.contains(proc) &&
+          llvm::any_of(calls, [&](mlir::Operation *callee) {
+            return throwing.contains(callee);
+          })) {
+        throwing.insert(proc);
+        changed = true;
+      }
+    }
+  }
+  return throwing;
+}
+} // namespace
+
+void MerkGenerator::CatchIterations() {
+  if (pendingIterations_.empty() || messages_.AnyFatalError()) {
+    return;
+  }
+  llvm::DenseSet<mlir::Operation *> throwing{ThrowingProcedures(module_)};
+  mlir::SymbolTable symbols{module_};
+  for (PendingIteration &pending : pendingIterations_) {
+    if (throwing.contains(symbols.lookup(pending.call.getCallee()))) {
+      CatchIteration(pending);
+    }
+  }
+  pendingIterations_.clear();
+}
+
+// Each iteration catches what its body throws, and the first in the loop's
+// order is thrown again after the join (design document, "Parallel loop
+// annotations", Exceptions): a throw cannot leave the region, and the loop
+// must go on for its threads to meet at its end. The loop's record of it is
+// in the procedure's frame; the iteration's procedure, called by
+// merk_try_iteration, takes the loop's values from an environment on each
+// thread's stack, as no collection runs in a region to move them, and the
+// thread's reductions' private copies, which each iteration stores there, as
+// the loop's wrappers hold only the next.
+void MerkGenerator::CatchIteration(PendingIteration &pending) {
+  mlir::OpBuilder::InsertionGuard guard{builder_};
+  mlir::Location loc{pending.loc};
+  mlir::Type i64{builder_.getI64Type()};
+  mlir::Type pointer{mlir::LLVM::LLVMPointerType::get(&context_)};
+  merk::ProcOp body{mlir::SymbolTable::lookupNearestSymbolFrom<merk::ProcOp>(
+      module_, pending.call.getCalleeAttr())};
+  merk::ProcOp iterationProc{IterationProcedure(
+      body, pending.inputs, pending.reductions, pending.name, loc)};
+  // The record, begun before the region, and the iteration's closure.
+  builder_.setInsertionPoint(pending.parallel);
+  mlir::Value record{Slot(mlir::LLVM::LLVMArrayType::get(i64, 4), loc)};
+  merk::ForeignCallOp::create(builder_, loc, mlir::TypeRange{},
+      "merk_iteration_begin",
+      mlir::ValueRange{
+          record, IntegerConstant(i64, pending.descending ? 1 : 0, loc)},
+      /*can_fail=*/false);
+  mlir::Value closure{merk::ClosureOp::create(builder_, loc,
+      merk::ClosureType::get(&context_),
+      mlir::FlatSymbolRefAttr::get(&context_, iterationProc.getSymName()),
+      mlir::ValueRange{}, nullptr)};
+  // The environment, on each thread's stack, filled before the loop.
+  unsigned values{0};
+  for (const IterationInput &input : pending.inputs) {
+    values += input.kind == IterationInput::Kind::Value;
+  }
+  builder_.setInsertionPointToStart(&pending.parallel.getRegion().front());
+  mlir::Value environment{mlir::LLVM::AllocaOp::create(builder_, loc, pointer,
+      mlir::LLVM::LLVMArrayType::get(
+          i64, 1 + values + pending.reductions.size()),
+      IntegerConstant(i64, 1, loc))};
+  builder_.setInsertionPoint(pending.wsloop);
+  llvm::SmallVector<mlir::Value> words{
+      mlir::LLVM::PtrToIntOp::create(builder_, loc, i64, record)};
+  for (const IterationInput &input : pending.inputs) {
+    if (input.kind == IterationInput::Kind::Value) {
+      words.push_back(Coerce(input.value, i64, loc));
+    }
+  }
+  for (auto [index, word] : llvm::enumerate(words)) {
+    mlir::Value at{mlir::LLVM::GEPOp::create(builder_, loc, pointer, i64,
+        environment,
+        llvm::ArrayRef<mlir::LLVM::GEPArg>{static_cast<std::int32_t>(index)})};
+    mlir::LLVM::StoreOp::create(builder_, loc, word, at);
+  }
+  // Each iteration: its thread's reductions' copies, then the entry, in
+  // place of the call and the loads and stores around it.
+  builder_.setInsertionPoint(pending.call);
+  std::int32_t first{static_cast<std::int32_t>(1 + values)};
+  for (std::size_t i{0}; i < pending.reductions.size(); ++i) {
+    mlir::Value at{mlir::LLVM::GEPOp::create(builder_, loc, pointer, i64,
+        environment,
+        llvm::ArrayRef<mlir::LLVM::GEPArg>{
+            first + static_cast<std::int32_t>(i)})};
+    mlir::LLVM::StoreOp::create(builder_, loc,
+        mlir::LLVM::PtrToIntOp::create(
+            builder_, loc, i64, pending.privates->getArgument(i)),
+        at);
+  }
+  mlir::Value index{pending.call->getBlock()->getArgument(0)};
+  merk::ForeignCallOp::create(builder_, loc, mlir::TypeRange{},
+      "merk_try_iteration",
+      mlir::ValueRange{Coerce(closure, i64, loc),
+          mlir::LLVM::PtrToIntOp::create(builder_, loc, i64, environment),
+          index},
+      /*can_fail=*/false);
+  for (mlir::Operation *store : pending.stores) {
+    store->erase();
+  }
+  pending.call.erase();
+  for (mlir::Operation *load : pending.loads) {
+    load->erase();
+  }
+  // After the join, the exception thrown again if an iteration threw.
+  builder_.setInsertionPointAfter(pending.exit);
+  merk::ForeignCallOp::create(builder_, loc, mlir::TypeRange{},
+      "merk_iteration_end", mlir::ValueRange{record}, /*can_fail=*/false);
+}
+
+merk::ProcOp MerkGenerator::IterationProcedure(merk::ProcOp body,
+    llvm::ArrayRef<IterationInput> iterationInputs,
+    llvm::ArrayRef<LoopReduction> reductions, llvm::StringRef name,
+    mlir::Location loc) {
+  auto word{merk::WordType::get(&context_)};
+  mlir::Type i64{builder_.getI64Type()};
+  mlir::Type pointer{mlir::LLVM::LLVMPointerType::get(&context_)};
+  llvm::SmallVector<mlir::Type> types{
+      merk::ClosureType::get(&context_), word, word};
+  mlir::OpBuilder::InsertionGuard guard{builder_};
+  builder_.setInsertionPointToEnd(module_.getBody());
+  auto proc{merk::ProcOp::create(builder_, loc,
+      name.str() + "$iteration" + std::to_string(lambdas_++),
+      builder_.getFunctionType(types, {}), merk::Determinism::Det)};
+  proc.setPrivate();
+  mlir::Block *entry{proc.addEntryBlock()};
+  builder_.setInsertionPointToStart(entry);
+  mlir::Value environment{mlir::LLVM::IntToPtrOp::create(
+      builder_, loc, pointer, Coerce(entry->getArgument(1), i64, loc))};
+  // After the record and the loop's values, the reductions' private copies.
+  std::int32_t first{1};
+  for (const IterationInput &input : iterationInputs) {
+    first += input.kind == IterationInput::Kind::Value;
+  }
+  llvm::SmallVector<mlir::Value> slots;
+  for (std::size_t i{0}; i < reductions.size(); ++i) {
+    mlir::Value at{mlir::LLVM::GEPOp::create(builder_, loc, pointer, i64,
+        environment,
+        llvm::ArrayRef<mlir::LLVM::GEPArg>{
+            first + static_cast<std::int32_t>(i)})};
+    slots.push_back(mlir::LLVM::IntToPtrOp::create(builder_, loc, pointer,
+        mlir::LLVM::LoadOp::create(builder_, loc, i64, at).getResult()));
+  }
+  llvm::ArrayRef<mlir::Type> bodyTypes{body.getFunctionType().getInputs()};
+  llvm::SmallVector<mlir::Value> inputs;
+  // The environment's first word is the loop's record.
+  std::int32_t next{1};
+  for (const IterationInput &input : iterationInputs) {
+    switch (input.kind) {
+    case IterationInput::Kind::Value: {
+      mlir::Value at{mlir::LLVM::GEPOp::create(builder_, loc, pointer, i64,
+          environment, llvm::ArrayRef<mlir::LLVM::GEPArg>{next++})};
+      inputs.push_back(Coerce(mlir::LLVM::LoadOp::create(builder_, loc, i64, at),
+          bodyTypes[inputs.size()], loc));
+      break;
+    }
+    case IterationInput::Kind::Index:
+      inputs.push_back(Coerce(entry->getArgument(2), i64, loc));
+      break;
+    case IterationInput::Kind::Reduction:
+      inputs.push_back(mlir::LLVM::LoadOp::create(builder_, loc,
+          reductions[input.reduction].type, slots[input.reduction]));
+      break;
+    }
+  }
+  auto call{merk::CallOp::create(builder_, loc,
+      body.getFunctionType().getResults(), body.getSymName(), inputs)};
+  for (auto [i, reduction] : llvm::enumerate(reductions)) {
+    mlir::LLVM::StoreOp::create(
+        builder_, loc, call->getResult(reduction.output), slots[i]);
+  }
+  merk::SucceedOp::create(builder_, loc, mlir::ValueRange{});
+  return proc;
 }
 
 template <typename Operands>
