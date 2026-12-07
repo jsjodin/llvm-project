@@ -7132,6 +7132,31 @@ before the next.
 - One GPU spawn at a time waits 49 µs for its reply: the kernel finding
   the slot started, and the reply's way back. Batches hide it.
 
+### Catching in parallel loops
+
+2026-12-07, host only, commit 67cf3783cbb4, `benchmarks/iteration-catch`, at
+-O2. Times are the best of 10 runs, in nanoseconds an iteration. *Checked*
+loops use float `/`, so each iteration catches through `merk_try_iteration`.
+*Unchecked* loops use `unchecked_quotient` and call their body directly.
+`pi` has 5·10⁷ iterations; `map` has 10⁷.
+
+| Loop | 48 threads, bound close | 1 thread | Sequential build |
+|---|---|---|---|
+| `pi`, checked | 0.46–0.48 | 12.2–12.9 | 0.995 |
+| `pi`, unchecked | 0.042 | 0.996 | 0.996 |
+| `pi`, C | 0.042–0.052 | 0.995 | |
+| `map`, checked | 0.47–0.85 | 12.4 | 1.04 |
+| `map`, unchecked | 0.127 | 0.666 | 0.667 |
+| `map`, C | 0.127–0.129 | 0.665 | |
+
+- A body that cannot throw costs nothing: it matches C.
+- The try entry costs about 11.5 ns an iteration. That makes `pi` 12 times
+  slower on one thread and 10 times slower on 48. The check alone, in the
+  sequential build, costs nothing for `pi`. For `map` it costs 1.55 times,
+  because the branch to the throw stops vectorization.
+- So the catch has to be paid once per block of iterations, not once per
+  iteration.
+
 ## Target applications
 
 Recorded on 2026-11-05. This is judgement, not a result: the only performance evidence so far is the bandwidth benchmark, whose program is no simpler than its C version (`benchmarks/bandwidth/README.md`). That the code is simpler has still to be shown on a program with real logic in it.
