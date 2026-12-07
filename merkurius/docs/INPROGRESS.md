@@ -11454,8 +11454,9 @@ the row "Independent iterations" that the backup slide marks as not checked.
 
 ### Steps
 
-Step 6 is the one decided, if the inference proves strong enough; 3 to 5
-wait (above). Step 0, the region's end on the exception path, step 1, the
+Step 6 is the one decided, if the inference proves strong enough, and it
+waits until a program passes a mapped array to another module (below); 3 to
+5 wait (above). Step 0, the region's end on the exception path, step 1, the
 host-touch analysis, and step 2, the `no_host_access` attribute of
 `foreign_proc`s, are built (design document, Target regions, "Data regions").
 
@@ -11467,14 +11468,25 @@ host-touch analysis, and step 2, the `no_host_access` attribute of
    the shared gfx90a system, on two dies, pinned.
 5. Later: the static check of affine sections.
 6. Summaries across modules, in interface files, so that a mapped array may be
-   passed to another module's procedure that does not use it (below).
+   passed to another module's procedure that does not use it (below); for
+   OpenMP code with kernels in other modules, not for `dist_array`.
 
 ### Step 6: host-access summaries in interface files
 
-**Waits, 2026-12-05:** GPU-to-GPU routing comes first, then `dist_array` and
-the collectives, which are the programs step 6 is for and its test cases.
-Today's error is safe: the check rejects, it never miscompiles, and a kernel
-can live in the module that calls it.
+**Waits until a program needs it** (corrected 2026-12-07). Today's error is
+safe: the check rejects, it never miscompiles, and a kernel can live in the
+module that calls it, or the data region can end before the call. The note
+of 2026-12-05 had step 6 wait for `dist_array` and the collectives, as "the
+programs step 6 is for", which was wrong: as designed (A distribution
+library), they hold their shards in processes, which own their arrays and
+trade copies by messages, and use no data regions, so the host-access check
+never sees a shard. Step 6 is for OpenMP code: a data region that passes a
+mapped array to kernels in another module, as a library of kernels written
+with target regions, or a solver module called inside a data region. None
+does yet (checked 2026-12-07): the four benchmarks with data regions, `life`,
+`life_two`, `front` and `bandwidth`, and the decode experiments' `matvec`
+are single modules, and the SERGHEI port, Monte Carlo transport and UTS run
+on GPU processes.
 
 **Revised, 2026-12-05, after review: summaries that name their callees.**
 The design below stores finished summaries, which are transitive (a's
@@ -11519,8 +11531,9 @@ until the rest of the format exists.
 
 **Why.** A mapped array passed to another module's procedure is an error
 today, though the procedure may only launch target regions, as a library of
-kernels does; `dist_array` and the collectives (Distribution via libraries)
-are such libraries. With summaries no declaration is written on the
+kernels does (`dist_array` and the collectives, named here at first, are
+not: they use processes, not data regions; corrected above, 2026-12-07).
+With summaries no declaration is written on the
 procedure. Analysing imports' implementations again was rejected: every
 compile would type-, mode- and determinism-check every module it imports,
 transitively, and a library could not ship without its source.
