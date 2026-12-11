@@ -383,6 +383,19 @@ void LiveIntervals::computeRegUnitRange(LiveRange &LR, MCRegUnit Unit) {
   // uniquing super-registers is probably not worthwhile.
   bool IsReserved = false;
   SmallVector<SlotIndex, 32> DefIdxs;
+  // A unit live into the entry block has a value at its start. Passes add
+  // entry live-ins after the analysis, such as callee-saved registers saved
+  // before register allocation, and then remove the unit's range, so a range
+  // computed on demand must find this value too. Landing pads are only read
+  // by computeLiveInRegUnits: finding them here would mean a walk over all
+  // blocks for each unit.
+  const MachineBasicBlock &Entry = MF->front();
+  if (!Entry.livein_empty() &&
+      any_of(Entry.liveins(),
+             [&](const MachineBasicBlock::RegisterMaskPair &LI) {
+               return is_contained(TRI->regunits(LI.PhysReg), Unit);
+             }))
+    DefIdxs.push_back(Indexes->getMBBStartIdx(&Entry));
   for (MCRegUnitRootIterator Root(Unit, TRI); Root.isValid(); ++Root) {
     bool IsRootReserved = true;
     for (MCPhysReg Reg : TRI->superregs_inclusive(*Root)) {
