@@ -61,7 +61,7 @@ build_root = os.path.dirname(config.llvm_tools_dir)
 # machine's GPU, whichever it is: the runtime picks the image by name. Add a
 # GPU here to test on a machine with it. First in the list, since lit
 # substitutes in order and %offload-arch is a prefix of it.
-config.substitutions.insert(0, ("%offload-archs", "gfx1030,gfx90a"))
+config.substitutions.insert(0, ("%offload-archs", "gfx1030,gfx1201,gfx90a"))
 omp_dirs = []
 for library in ["libomp.so", "libomptarget.so"]:
     candidates = [os.path.join(build_root, "lib")]
@@ -111,7 +111,10 @@ if omp_dirs:
           " LIBOMPTARGET_AMDGPU_CU_MASK=" + unit_mask)))
 if gpus and omp_dirs:
     config.available_features.add("amdgpu-gpu")
-    config.substitutions.append(("%offload-arch", gpus[0]))
+    # The first GPU that the tests see (ROCR_VISIBLE_DEVICES), which
+    # amdgpu-arch's list ignores; a GPU test's is its own (GpuShTest).
+    config.substitutions.append(
+        ("%offload-arch", visible_gpus[0]["arch"] if visible_gpus else gpus[0]))
     # %other-offload-arch is a GPU of %offload-archs that this machine does
     # not have, for a program with no image that runs here.
     config.substitutions.append(("%other-offload-arch",
@@ -155,7 +158,8 @@ if visible_gpus:
     # More GPUs than jobs: use only as many GPUs as jobs.
     gpu_ids = gpu_ids[:gpu_jobs] if len(gpu_ids) > gpu_jobs else gpu_ids
     config.test_format = merkurius_lit.GpuShTest(
-        gpu_ids, per_gpu, os.path.join(config.test_exec_root, "gpu-slots"))
+        gpu_ids, {gpu["id"]: gpu["arch"] for gpu in visible_gpus}, per_gpu,
+        os.path.join(config.test_exec_root, "gpu-slots"))
     gpu_jobs = len(gpu_ids) * per_gpu
     # The -two-gpus.test files run on two of them (GpuShTest), with GPU
     # processes on each sending directly to the other's where the GPUs

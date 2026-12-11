@@ -36,7 +36,8 @@ def visible_gpus():
     order: the KFD topology's nodes that have a GPU, those that
     ROCR_VISIBLE_DEVICES names if it is set, as utils/gpu/with-gpus.py sets
     it to numbers. Each is a dict: "id", the number that
-    ROCR_VISIBLE_DEVICES takes, "units", its compute units, "display",
+    ROCR_VISIBLE_DEVICES takes, "arch", its processor, as --offload-arch
+    names it, "units", its compute units, "display",
     whether it drives a display, and "pairs", whether its queues take
     compute units in pairs: a processor with work group processors, gfx10
     and later, whose CU masks enable units 2N and 2N+1 together."""
@@ -52,6 +53,7 @@ def visible_gpus():
         per_unit = int(props.get("simd_per_cu", "1")) or 1
         gpus.append({
             "id": str(len(gpus)),
+            "arch": _arch(version),
             "units": simds // per_unit,
             "display": _drives_display(props.get("drm_render_minor")),
             # gfx_target_version is major * 10000 + minor * 100 + stepping.
@@ -62,6 +64,14 @@ def visible_gpus():
         by_id = {gpu["id"]: gpu for gpu in gpus}
         gpus = [by_id[i] for i in chosen.split(",") if i in by_id]
     return gpus
+
+
+def _arch(version):
+    """The processor of a gfx_target_version, major * 10000 + minor * 100 +
+    stepping, as --offload-arch names it: gfx1201, gfx1030, gfx90a."""
+    major, minor = version // 10000, version // 100 % 100
+    stepping = version % 100
+    return "gfx%d%d%x" % (major, minor, stepping)
 
 
 def _drives_display(render_minor):

@@ -44,11 +44,16 @@ class GpuShTest(lit.formats.ShTest):
     there, but for another lit run of the same build's tests. A test of two
     GPUs, a -two-gpus.test file, takes two slots of different GPUs, and sees
     both, in the order of their slots; it waits while it cannot have both,
-    holding neither, so that two such tests never each hold one."""
+    holding neither, so that two such tests never each hold one. Its
+    %offload-arch is the processor of its GPU, from `archs`, a GPU's id to
+    its processor, or of both, different ones once, so that it builds for
+    the GPUs it runs on, which on a machine of different GPUs are not all
+    the first's."""
 
-    def __init__(self, gpu_ids, per_gpu, lock_dir):
+    def __init__(self, gpu_ids, archs, per_gpu, lock_dir):
         super().__init__()
         self.gpu_ids = list(gpu_ids)
+        self.archs = dict(archs)
         self.slots = len(self.gpu_ids) * per_gpu
         self.lock_dir = lock_dir
 
@@ -93,9 +98,21 @@ class GpuShTest(lit.formats.ShTest):
         environment = test.config.environment
         before = environment.get("ROCR_VISIBLE_DEVICES")
         environment["ROCR_VISIBLE_DEVICES"] = ",".join(gpu for _, gpu in taken)
+        substitutions = test.config.substitutions
+        at = next((i for i, (key, _) in enumerate(substitutions)
+                   if key == "%offload-arch"), None)
+        if at is not None:
+            old = substitutions[at]
+            archs = []
+            for _, gpu in taken:
+                if self.archs[gpu] not in archs:
+                    archs.append(self.archs[gpu])
+            substitutions[at] = ("%offload-arch", ",".join(archs))
         try:
             return super().execute(test, litConfig)
         finally:
+            if at is not None:
+                substitutions[at] = old
             if before is None:
                 del environment["ROCR_VISIBLE_DEVICES"]
             else:
