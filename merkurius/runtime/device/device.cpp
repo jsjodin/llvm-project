@@ -621,16 +621,22 @@ void *Allocate(Bump *bump, uint64_t bytes) {
 // The region's slot, cleared if its words are an earlier region's, by the
 // first wave of the region to find so; the first lane of each wave asks, so
 // that no lane waits for another of its own wave. A wave that finds another
-// clearing it waits for that one.
+// clearing it waits for that one. Only this GPU's waves use the slot while
+// the region runs, so the atomics are the device's: at the system's scope,
+// gfx12 invalidates and writes back its L2 for each, which made a stencil's
+// target region 36% slower than C on gfx1201 (design document, Measurements,
+// The RX 9070 XT).
 void ClaimRegionSlot(RegionSlot *slot, uint64_t generation) {
   for (;;) {
-    uint64_t seen{__atomic_load_n(&slot->generation, __ATOMIC_ACQUIRE)};
+    uint64_t seen{__scoped_atomic_load_n(
+        &slot->generation, __ATOMIC_ACQUIRE, __MEMORY_SCOPE_DEVICE)};
     if (seen == generation) {
       return;
     }
     if (seen != kRegionSlotClearing &&
-        __atomic_compare_exchange_n(&slot->generation, &seen,
-            kRegionSlotClearing, false, __ATOMIC_ACQUIRE, __ATOMIC_RELAXED)) {
+        __scoped_atomic_compare_exchange_n(&slot->generation, &seen,
+            kRegionSlotClearing, false, __ATOMIC_ACQUIRE, __ATOMIC_RELAXED,
+            __MEMORY_SCOPE_DEVICE)) {
       slot->bump.current = nullptr;
       slot->bump.refilling = 0;
       slot->bump.unused = 0;
@@ -638,7 +644,8 @@ void ClaimRegionSlot(RegionSlot *slot, uint64_t generation) {
       for (uint64_t i{0}; i < kRegionRingSlots; ++i) {
         slot->rings[i] = nullptr;
       }
-      __atomic_store_n(&slot->generation, generation, __ATOMIC_RELEASE);
+      __scoped_atomic_store_n(&slot->generation, generation,
+          __ATOMIC_RELEASE, __MEMORY_SCOPE_DEVICE);
       return;
     }
     __builtin_amdgcn_s_sleep(1);

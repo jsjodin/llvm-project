@@ -7226,11 +7226,37 @@ gfx1030 ("Math on the GPU"): `ln` 0.27x, `tanh` 0.29x, `pow` 0.44x, `exp`
   front level with C as on its earlier run. Life's numbers rose for both
   Mercury and C since 2026-11-12, C's more, with the barrier after each
   round of a combined loop.
-- **On the gfx1201, target regions lose to C:** Life's by 36%, the front's
-  by 26%, bandwidth's by 14 to 20%. The same programs are level with C on
-  the gfx1030. GPU processes are level or faster on both GPUs. The
-  driver's tuning defaults are chosen for each GPU (target defaults in the
-  driver); the gfx1201 has none of its own yet. Not yet looked into.
+- **On the gfx1201, target regions lost to C:** Life's by 36%, the front's
+  by 26%, bandwidth's by 14 to 20%. The same programs were level with C on
+  the gfx1030, and GPU processes level or faster on both GPUs. The cause
+  was the claim of the region's slot (`ClaimRegionSlot`, device.cpp), which
+  the first lane of every wave makes as its team starts, 2048 a launch of
+  256 teams of 256 threads. Its atomics were plain `__atomic_*`, at the
+  system's scope. On gfx12 each acquire then invalidates the L2
+  (`global_inv scope:SCOPE_SYS`) and the release writes it back
+  (`global_wb scope:SCOPE_SYS`), while the stencil streams through it; on
+  gfx10 they invalidate only L0 and L1. Not the cause: the launch sizes,
+  which matched C's; the team barrier of each round, which off made both a
+  little slower; the schedule, as C with `dist_schedule(static, 256)`, the
+  runtime's grid stride, was as fast as C without it.
+- **At the device's scope** (only the GPU's own waves use a slot while its
+  region runs), 2026-12-11 with the change, same scripts, 5 rounds:
+
+  | Program | gfx1201, before | After | C | gfx1030, after | C |
+  | --- | ---: | ---: | ---: | ---: | ---: |
+  | Life, target regions | 20.6 Gcells/s | 31.6 | 32.3 | 24.3 | 25.5 |
+  | Reacting front | 8.48 Gcells/s | 10.26 | 10.32 | 7.01 | 7.13 |
+  | Bandwidth, Copy | 453,122 MB/s | 607,832 | 563,902 | 386,911 | 519,812 |
+  | Bandwidth, Triad | 487,461 MB/s | 597,334 | 586,105 | 343,293 | 57,778 |
+
+  Target regions are level with C on the gfx1201, and bandwidth's above it
+  in every kernel but Dot (588,519 against 591,886). The gfx1030 did not
+  change. gfx90a writes back and invalidates its whole L2 at the system's
+  scope too (`ArriveAndWait`), so its target regions should gain as well;
+  not measured. Still at the system's scope, and on device-only paths:
+  `merk_device_teams_enter` and `merk_device_teams_wait_all` (target teams
+  regions with team mailboxes) and the bump allocator's refill (regions
+  that make cells).
 - **C's Add and Triad are not slow on the gfx1201,** as they are on the
   gfx1030 ("Memory bandwidth").
 - **Math is no faster on the gfx1201,** with 64 units against 40, nor
