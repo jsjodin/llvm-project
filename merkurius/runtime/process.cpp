@@ -100,6 +100,12 @@ std::atomic<int> idle{0};
 std::atomic<int> spinning{0};
 std::atomic<int> sleeping{0};
 std::atomic<bool> stopping{false};
+// Workers that the program's end stopped in the middle of a process, and
+// whether the workers have been stopped (QuiesceWorkers).
+std::atomic<int> parked{0};
+std::atomic<bool> quiesced{false};
+// The thread that ends the program, which does not park.
+std::atomic<pthread_t> endingThread{};
 
 pthread_mutex_t sleepLock = PTHREAD_MUTEX_INITIALIZER;
 pthread_cond_t ready;
@@ -823,8 +829,42 @@ void Block(std::int64_t deadline) {
   CheckStop();
 }
 
-void ExitProgram(int status) {
+// Once the program ends, the workers that run processes on other threads
+// stop at the processes' next check, so that what they have written is
+// whole when exit flushes it: exit's flush takes no stream's lock, and a
+// write on another thread during it was lost (a process's last line, about
+// half the time). A process that does not reach a check, as in a long
+// foreign call, is waited for at most kQuiesceNanoseconds. Processes that
+// wait, as in a receive, hold no worker and cost nothing.
+constexpr std::int64_t kQuiesceNanoseconds{100'000'000};
+
+static void Park() {
+  parked.fetch_add(1);
+  for (;;) {
+    pause();
+  }
+}
+
+static void QuiesceWorkers() {
+  if (quiesced.exchange(true)) {
+    return;
+  }
+  endingThread.store(pthread_self());
   stopping.store(true);
+  if (!spawned.load()) {
+    return;
+  }
+  PreemptWorkers();
+  int self{thisWorker && current ? 1 : 0};
+  std::int64_t deadline{Now() + kQuiesceNanoseconds};
+  while (workers.load() - idle.load() - parked.load() > self &&
+         Now() < deadline) {
+    sched_yield();
+  }
+}
+
+void ExitProgram(int status) {
+  QuiesceWorkers();
   if (RegionsRunning()) {
     std::fflush(nullptr);
     std::_Exit(status);
@@ -932,13 +972,16 @@ extern "C" void merk_process_run_main(void (*entry)(void)) {
 }
 
 extern "C" void merk_process_stop(void) {
-  merkurius::runtime::stopping.store(true);
+  merkurius::runtime::QuiesceWorkers();
   pthread_mutex_lock(&merkurius::runtime::schedulerLock);
 }
 
 extern "C" void merk_stack_limit_passed(void) {
   using namespace merkurius::runtime;
   if (merk_stack_limit == kPreempted) {
+    if (stopping.load() && !pthread_equal(pthread_self(), endingThread.load())) {
+      Park();
+    }
     Process *process{CurrentProcess()};
     merk_stack_limit = process ? process->stack->limit : nullptr;
     CheckStop();
