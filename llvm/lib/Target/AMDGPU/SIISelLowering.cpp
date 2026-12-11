@@ -4910,6 +4910,11 @@ SDValue SITargetLowering::LowerSTACKSAVE(SDValue Op, SelectionDAG &DAG) const {
 
   SDValue CopyFromSP = DAG.getCopyFromReg(Op->getOperand(0), SL, SP, MVT::i32);
 
+  // With flat scratch, the stack offset is unscaled: the stack pointer is
+  // already the address of a lane's stack.
+  if (Subtarget->hasFlatScratchEnabled())
+    return CopyFromSP;
+
   // Convert from wave uniform to swizzled vector address. This should protect
   // from any edge cases where the stacksave result isn't directly used with
   // stackrestore.

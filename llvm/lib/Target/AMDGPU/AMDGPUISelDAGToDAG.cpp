@@ -3557,18 +3557,22 @@ void AMDGPUDAGToDAGISel::SelectSTACKRESTORE(SDNode *N) {
   if (SrcVal.getOpcode() == AMDGPUISD::WAVE_ADDRESS) {
     CopyVal = SrcVal.getOperand(0);
   } else {
-    SDValue Log2WaveSize = CurDAG->getTargetConstant(
-        Subtarget->getWavefrontSizeLog2(), SL, MVT::i32);
-
     if (N->isDivergent()) {
       SrcVal = SDValue(CurDAG->getMachineNode(AMDGPU::V_READFIRSTLANE_B32, SL,
                                               MVT::i32, SrcVal),
                        0);
     }
 
-    CopyVal = SDValue(CurDAG->getMachineNode(AMDGPU::S_LSHL_B32, SL, MVT::i32,
-                                             {SrcVal, Log2WaveSize}),
-                      0);
+    // With flat scratch, the stack offset is unscaled, as stacksave gives it.
+    if (Subtarget->hasFlatScratchEnabled()) {
+      CopyVal = SrcVal;
+    } else {
+      SDValue Log2WaveSize = CurDAG->getTargetConstant(
+          Subtarget->getWavefrontSizeLog2(), SL, MVT::i32);
+      CopyVal = SDValue(CurDAG->getMachineNode(AMDGPU::S_LSHL_B32, SL, MVT::i32,
+                                               {SrcVal, Log2WaveSize}),
+                        0);
+    }
   }
 
   SDValue CopyToSP = CurDAG->getCopyToReg(N->getOperand(0), SL, SP, CopyVal);

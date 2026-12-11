@@ -4552,6 +4552,9 @@ bool AMDGPUInstructionSelector::selectStackRestore(MachineInstr &MI) const {
   MachineBasicBlock *MBB = MI.getParent();
   const DebugLoc &DL = MI.getDebugLoc();
 
+  // With flat scratch, the stack offset is unscaled, as stacksave gives it.
+  if (!WaveAddr && Subtarget->hasFlatScratchEnabled())
+    WaveAddr = SrcReg;
   if (!WaveAddr) {
     WaveAddr = MRI->createVirtualRegister(&AMDGPU::SReg_32RegClass);
     BuildMI(*MBB, MI, DL, TII.get(AMDGPU::S_LSHL_B32), WaveAddr)

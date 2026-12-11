@@ -8467,7 +8467,12 @@ bool AMDGPULegalizerInfo::legalizeStackSave(MachineInstr &MI,
       B.getMF().getInfo<SIMachineFunctionInfo>();
   Register StackPtr = Info->getStackPtrOffsetReg();
   Register DstReg = MI.getOperand(0).getReg();
-  B.buildInstr(AMDGPU::G_AMDGPU_WAVE_ADDRESS, {DstReg}, {StackPtr});
+  // With flat scratch, the stack offset is unscaled: the stack pointer is
+  // already the address of a lane's stack.
+  if (B.getMF().getSubtarget<GCNSubtarget>().hasFlatScratchEnabled())
+    B.buildCopy(DstReg, StackPtr);
+  else
+    B.buildInstr(AMDGPU::G_AMDGPU_WAVE_ADDRESS, {DstReg}, {StackPtr});
   MI.eraseFromParent();
   return true;
 }
