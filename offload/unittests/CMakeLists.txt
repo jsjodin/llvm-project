@@ -103,8 +103,13 @@ function(add_offload_test_device_code test_filename test_name)
     endif()
   endif()
 
-  # Try to build with support for Level Zero SPIRV devices.
+  # Try to build with support for Level Zero SPIRV devices, if the compiler
+  # has the SPIR-V target.
   if("level_zero" IN_LIST LIBOMPTARGET_PLUGINS_TO_BUILD)
+    check_cxx_compiler_flag("--target=spirv64-intel -ffreestanding"
+                            PLATFORM_HAS_SPIRV)
+  endif()
+  if("level_zero" IN_LIST LIBOMPTARGET_PLUGINS_TO_BUILD AND PLATFORM_HAS_SPIRV)
     set(spirv_compile_flags ${compile_flags} ${OFFLOAD_TESTS_UNPARSED_ARGUMENTS})
     set(output_file "${CMAKE_CURRENT_BINARY_DIR}/${test_name}.spirv64.bin")
     # TODO: Building for specific devices is not implemented yet.

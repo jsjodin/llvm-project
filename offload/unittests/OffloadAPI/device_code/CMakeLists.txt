@@ -27,6 +27,9 @@ add_custom_target(offload_device_binaries DEPENDS
     foo_jit.bin
     bar.bin
     noargs.bin
+    cooperative_barrier.bin
+    wait_for_peer.bin
+    recursive.bin
     multiargs.bin
     composite.bin
     byte.bin
