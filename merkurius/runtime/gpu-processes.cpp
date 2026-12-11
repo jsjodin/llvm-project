@@ -203,8 +203,9 @@ struct GpuPlaces {
 GpuPlaces gpuPlaces[kMostGpus];
 
 // Direct sends between the GPUs of a node (docs/INPROGRESS.md, Direct sends
-// between the GPUs of a node), with MERK_GPU_PEER=1; without it, every send
-// to another GPU's process goes through the host, as before.
+// between the GPUs of a node), over a GPU fabric with MERK_GPU_PEER=1 and
+// over PCIe with MERK_GPU_PCIE_PEER=1 (PeerWanted); without them, every
+// send to another GPU's process goes through the host.
 //
 // THIS MEMORY IS NEVER FREED BEFORE THE PROGRAM ENDS, on purpose (place.h,
 // PeerQueue): a sender on another GPU may hold the address of a peer queue
@@ -358,14 +359,57 @@ const char *Details(ol_result_t result) {
   return result && result->details ? result->details : "failed";
 }
 
-// Whether the program asked for direct sends between GPUs: MERK_GPU_PEER=1,
-// read once for each GPU, as its peer memory is made (ReadyPeer). Off by
-// default until they have a test with two GPUs, and large arrays a faster
-// path than one wave's loads (docs/INPROGRESS.md, Direct sends between the
-// GPUs of a node, steps 5 and 6).
-bool PeerWanted() {
-  const char *text{std::getenv("MERK_GPU_PEER")};
+// Whether the environment variable `name` is "1".
+bool FlagSet(const char *name) {
+  const char *text{std::getenv(name)};
   return text && std::strcmp(text, "1") == 0;
+}
+
+// Whether the program asked for direct sends between GPUs, which are off by
+// default, so that every send to another GPU's process goes through the
+// host: MERK_GPU_PEER=1 between GPUs joined by a GPU fabric (GpuLink), and
+// between the nodes of one machine that share a GPU, and
+// MERK_GPU_PCIE_PEER=1 between GPUs joined only by PCIe. Two variables, so
+// that asking for one never gives the other: over PCIe a kernel that reads
+// another card's memory while that card's kernel runs may read stale data,
+// as the gfx1201 did from the gfx1030, and coherence differs from card to
+// card (docs/INPROGRESS.md, Direct sends over PCIe). Correctness first: the
+// PCIe path is for trying a pair of cards out, not for programs.
+bool FabricPeerWanted() { return FlagSet("MERK_GPU_PEER"); }
+bool PciePeerWanted() { return FlagSet("MERK_GPU_PCIE_PEER"); }
+
+// Whether a GPU makes its peer memory (ReadyPeer): if either is asked for.
+bool PeerWanted() { return FabricPeerWanted() || PciePeerWanted(); }
+
+// Says once that the program sends directly over PCIe.
+std::atomic<bool> pcieWarned{false};
+
+void WarnPcie(const char *a, const char *b) {
+  if (!pcieWarned.exchange(true)) {
+    std::fprintf(stderr,
+        "Merkurius runtime: GPUs %s and %s send to each other directly over "
+        "PCIe (MERK_GPU_PCIE_PEER=1), which is experimental: on some cards "
+        "messages arrive stale\n",
+        a, b);
+  }
+}
+
+// Whether a process on GPU `gpu` and one on the GPU of PCI address `other`,
+// of this machine, may send to each other directly, as the link between
+// them and the variables say.
+bool LinkWanted(int gpu, const char *other) {
+  char pci[32];
+  if (!DevicePciAddress(gpu, pci)) {
+    return false;
+  }
+  if (GpuLink link{LinkBetween(pci, other)}; link != GpuLink::kPcie) {
+    return FabricPeerWanted();
+  }
+  if (!PciePeerWanted()) {
+    return false;
+  }
+  WarnPcie(pci, other);
+  return true;
 }
 
 // The bytes of a GPU's send pool: MERK_GPU_SEND_POOL_BYTES, from 1 MiB, or
@@ -1724,7 +1768,7 @@ void AnswerNodeRoute(Word high, Word low, const NodeRouteRequest &request,
     }
   }
   pthread_mutex_unlock(&routesLock);
-  if (gpu < 0) {
+  if (gpu < 0 || !LinkWanted(gpu, request.pci)) {
     return;
   }
   GpuPeer &peer{gpuPeers[gpu]};
@@ -1866,9 +1910,10 @@ int SharingNodes(Word (*nodes)[2], int most) {
 }
 
 // Whether kernels on GPUs `a` and `b` of this node can each reach the
-// other's memory, so that a process on either sends directly to one on the
-// other (olGetDevicePeerAccess), asked once a pair: 0 not asked, 1 yes, 2
-// no. Under routesLock.
+// other's memory (olGetDevicePeerAccess), and the program asked for direct
+// sends over the link between them (LinkWanted), so that a process on either
+// sends directly to one on the other, asked once a pair: 0 not asked, 1 yes,
+// 2 no. Under routesLock.
 std::uint8_t peerPairs[kMostGpus][kMostGpus];
 
 bool PeerPair(int a, int b) {
@@ -1881,10 +1926,11 @@ bool PeerPair(int a, int b) {
     const Gpu *gb{GpuOf(b)};
     bool ab{false};
     bool ba{false};
+    char pciB[32];
     bool both{ga && gb && olGetDevicePeerAccess &&
         olGetDevicePeerAccess(ga->device, gb->device, &ab) == nullptr &&
         olGetDevicePeerAccess(gb->device, ga->device, &ba) == nullptr &&
-        ab && ba};
+        ab && ba && DevicePciAddress(b, pciB) && LinkWanted(a, pciB)};
     known = both ? 1 : 2;
   }
   return known == 1;
@@ -1894,10 +1940,11 @@ bool PeerPair(int a, int b) {
 // device, to the mailbox of the handle (rpcRoute):
 // - the queue of the mailbox's process, if it is a running process of the
 //   same kernel, with its incarnation in `incarnation`;
-// - or else, with the peer path (MERK_GPU_PEER=1), if the process runs on
-//   another GPU of this node whose memory and the sender's GPU's each reach
-//   the other's, and both GPUs have their peer memory, 0 and the process's
-//   peer queue in `peerQueue`, with its incarnation (place.h, PeerQueue);
+// - or else, with the peer path, if the process runs on another GPU of this
+//   node whose memory and the sender's GPU's each reach the other's, over a
+//   link the program asked for (PeerPair), and both GPUs have their peer
+//   memory, 0 and the process's peer queue in `peerQueue`, with its
+//   incarnation (place.h, PeerQueue);
 // - or else, with the peer path, for a send to a process of another node of
 //   the machine, the route that node answers, with `remote` (RouteToNode);
 // - or 0, for a send through the host.

@@ -37,7 +37,8 @@ def visible_gpus():
     ROCR_VISIBLE_DEVICES names if it is set, as utils/gpu/with-gpus.py sets
     it to numbers. Each is a dict: "id", the number that
     ROCR_VISIBLE_DEVICES takes, "arch", its processor, as --offload-arch
-    names it, "units", its compute units, "display",
+    names it, "node", its KFD topology node's directory, "units", its
+    compute units, "display",
     whether it drives a display, and "pairs", whether its queues take
     compute units in pairs: a processor with work group processors, gfx10
     and later, whose CU masks enable units 2N and 2N+1 together."""
@@ -53,6 +54,7 @@ def visible_gpus():
         per_unit = int(props.get("simd_per_cu", "1")) or 1
         gpus.append({
             "id": str(len(gpus)),
+            "node": node,
             "arch": _arch(version),
             "units": simds // per_unit,
             "display": _drives_display(props.get("drm_render_minor")),
@@ -64,6 +66,30 @@ def visible_gpus():
         by_id = {gpu["id"]: gpu for gpu in gpus}
         gpus = [by_id[i] for i in chosen.split(",") if i in by_id]
     return gpus
+
+
+def fabric_linked(gpus):
+    """Whether every two of `gpus`, as visible_gpus gives them, are joined by
+    a GPU fabric, xGMI, directly or through other GPUs, as the dies of
+    r11's MI250s are: a link of KFD type 11 (HSA_IOLINK_TYPE_XGMI) among
+    the first's io_links or p2p_links to the other. Between GPUs joined only
+    by PCIe the runtime sends directly with MERK_GPU_PCIE_PEER=1 alone
+    (runtime/gpu-processes.cpp, PeerWanted)."""
+    for a in gpus:
+        for b in gpus:
+            if a is not b and not _xgmi_link(a["node"], b["node"]):
+                return False
+    return True
+
+
+def _xgmi_link(node, other):
+    to = os.path.basename(other)
+    for link in glob.glob(os.path.join(node, "io_links", "*")) + glob.glob(
+            os.path.join(node, "p2p_links", "*")):
+        props = _properties(link)
+        if props.get("node_to") == to and props.get("type") == "11":
+            return True
+    return False
 
 
 def _arch(version):

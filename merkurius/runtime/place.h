@@ -121,7 +121,8 @@ struct PlaceSlot {
 // 0.
 //
 // For direct sends between the GPUs of a node (docs/INPROGRESS.md, Direct
-// sends between the GPUs of a node), with MERK_GPU_PEER=1: `peerQueues`, the
+// sends between the GPUs of a node), with MERK_GPU_PEER=1 or
+// MERK_GPU_PCIE_PEER=1 (gpu-processes.cpp, PeerWanted): `peerQueues`, the
 // address of the slots' peer queues, in the GPU's fine-grained memory
 // (PeerQueue); `sendPool` and `sendPoolBytes`, the GPU's send pool, in its
 // ordinary memory, from which its processes' copies of messages to other

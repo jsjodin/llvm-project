@@ -49,6 +49,23 @@ bool IdentityOfGpu(int device, GpuIdentity &identity);
 // Whether two identities are one GPU.
 bool SameGpu(const GpuIdentity &a, const GpuIdentity &b);
 
+// How kernels on two GPUs of this machine reach each other's memory.
+// kSameGpu: they are one GPU, as for two nodes that share one, whose kernels
+// reach its memory as their own. kFabric: over a GPU fabric only, xGMI, as
+// between the dies of an MI250, where AMD supports direct access and
+// coherence holds while kernels run. kPcie: over PCIe, through the CPU's
+// root complex or a switch, as between two consumer cards, where it does
+// not on every card (docs/INPROGRESS.md, Direct sends over PCIe).
+enum class GpuLink { kSameGpu, kFabric, kPcie };
+
+// The link between the GPUs of PCI addresses `a` and `b`, as "0000:43:00.0":
+// kSameGpu if they are one address; else from the KFD topology
+// (/sys/class/kfd), kFabric if it has an xGMI link
+// between them, direct or through other GPUs; kPcie otherwise, also when it
+// does not know either GPU, as on a machine without the amdgpu driver's
+// topology.
+GpuLink LinkBetween(const char *a, const char *b);
+
 } // namespace merkurius::runtime
 
 #endif // MERKURIUS_RUNTIME_MACHINE_H_

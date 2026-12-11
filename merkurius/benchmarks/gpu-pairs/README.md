@@ -5,7 +5,10 @@ of one node, and between two GPU processes on one GPU. It measures the
 direct path between GPUs (docs/INPROGRESS.md, Direct sends between the GPUs
 of a node) against the host's. Without `MERK_GPU_PEER=1`, every message from
 one GPU to another goes through the host; with it, a GPU process sends
-directly to one on another GPU (Direct sends, below).
+directly to one on another GPU (Direct sends, below), if the two are joined
+by a GPU fabric, such as xGMI. Between GPUs joined only by PCIe that takes
+`MERK_GPU_PCIE_PEER=1`, an experiment: pcie-coherence.hip shows why
+(docs/INPROGRESS.md, Direct sends over PCIe).
 
 ## What it measures
 

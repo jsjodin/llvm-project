@@ -43,7 +43,10 @@ utils/gpu/with-gpus.py --gpus A,B -- benchmarks/gpu-link/run.sh [build-dir] [off
 ```
 
 With one GPU visible, only `A>A` runs. Without `MERK_GPU_PEER=1`, the
-arrays go through the host. `GPU_LINK_WORKERS=K` gives each source and sink
+arrays go through the host. It sends directly only between GPUs joined by
+a GPU fabric, such as xGMI; between GPUs joined only by PCIe that takes
+`MERK_GPU_PCIE_PEER=1`, an experiment (docs/INPROGRESS.md, Direct sends over
+PCIe). `GPU_LINK_WORKERS=K` gives each source and sink
 worker teams, up to a K'th of its GPU's kernel's teams (`wsource`,
 `wsink`). It builds with `-fopenmp`, which they need, and from 64 KiB the
 workers copy the arrays instead of the copy engine (docs/INPROGRESS.md,

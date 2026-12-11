@@ -1,0 +1,17 @@
+The arrays of gpu-link-two-gpus.test (benchmarks/gpu-link/link.m), on any
+two GPUs, through the host, as every send to another GPU goes without
+MERK_GPU_PEER or MERK_GPU_PCIE_PEER (runtime/gpu-processes.cpp,
+PeerWanted): every array reaches its sink with its size and last element,
+in all 5 cases, and no message went directly. Built with -fopenmp, the
+sources and sinks have 8 worker teams each (`workers 8`).
+REQUIRES: two-gpus
+
+RUN: merkc -O2 -fprocess-declarations -fdo-loops --offload-arch=%offload-arch %libomp-flags %S/../../benchmarks/gpu-link/link.m -o %t
+RUN: %gpu-env MERK_GPU_PEER=0 MERK_CHECK_DEVICE_MEMORY=1 timeout -k 1 300 %t 1 2> %t.err | awk '{ n++; if ($4 != $6) w++ } END { print n " rows, " w + 0 " wrong" }' | FileCheck %s --match-full-lines
+RUN: FileCheck %s --check-prefix=HOST < %t.err
+RUN: merkc -O2 -fprocess-declarations -fdo-loops -fopenmp --offload-arch=%offload-arch %libomp-flags %S/../../benchmarks/gpu-link/link.m -o %t.omp
+RUN: %gpu-env MERK_GPU_PEER=0 MERK_CHECK_DEVICE_MEMORY=1 timeout -k 1 300 %t.omp 1 workers 8 2> %t.omp.err | awk '{ n++; if ($4 != $6) w++ } END { print n " rows, " w + 0 " wrong" }' | FileCheck %s --match-full-lines
+RUN: FileCheck %s --check-prefix=HOST < %t.omp.err
+CHECK: 35 rows, 0 wrong
+HOST: Merkurius runtime: 0 chunks of the devices' arenas and 0 rings are allocated
+HOST-NOT: went directly

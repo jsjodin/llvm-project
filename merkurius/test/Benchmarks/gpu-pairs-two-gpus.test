@@ -4,8 +4,10 @@ relays sending directly to those of the other GPU (MERK_GPU_PEER=1), on
 in all 5 chains. Built with -fopenmp, the relays have 8 worker teams each
 (`workers 8`), which copy large arrays between the GPUs, and the program
 takes OpenMP's devices: its sends still go directly (devices.h,
-DeviceAllocateFine).
-REQUIRES: two-gpus
+DeviceAllocateFine). The GPUs must be joined by a GPU fabric: between
+cards joined only by PCIe the sends go through the host unless
+MERK_GPU_PCIE_PEER=1 (runtime/gpu-processes.cpp, PeerWanted).
+REQUIRES: two-gpus, fabric-gpus
 
 RUN: merkc -O2 -fprocess-declarations -fdo-loops --offload-arch=%offload-arch %libomp-flags %S/../../benchmarks/gpu-pairs/gpupairs.m -o %t
 RUN: %gpu-env MERK_GPU_PEER=1 timeout -k 1 300 %t 1 | awk '{ n++; if ($5 != $7) w++ } END { print n " rows, " w + 0 " wrong" }' | FileCheck %s --match-full-lines

@@ -7149,6 +7149,76 @@ the receiver. Larger ones are pulled as in point 3, and the largest go by
 the copy engine (point 6). How large "inline" is will be set when the peer
 queue's slots are laid out. 512 B costs the same as 8 B.
 
+### Direct sends over PCIe (2026-12-11)
+
+**Decided 2026-12-11.** Direct sends need a GPU fabric. `MERK_GPU_PEER=1`
+sends directly only between GPUs joined by xGMI, and between nodes that
+share one GPU. `MERK_GPU_PCIE_PEER=1` sends directly between GPUs joined only
+by PCIe, and says once that this is experimental. Without them, every send
+to another GPU goes through the host. The runtime reads the link from the
+KFD topology (machine.cpp, `LinkBetween`). Two variables, so that asking for
+one never gives the other. The user's reason: a system that is seen as
+unstable is worse than a slightly slower one.
+
+Rejected:
+- One variable that falls back to the host over PCIe. Whoever sets it
+  would not see why their cards go through the host.
+- A start-up check of each pair. It catches only what it tests, and a fault
+  that shows once in thousands of rounds slips through it.
+
+**What failed.** Everything above was built and measured on r11, whose
+GPUs are all joined by xGMI. On 2026-12-11 the user's machine had a gfx1201
+(RX 9070 XT, HDP 7.0) and a gfx1030 (RX 6950 XT, HDP 5.0.3). They are on two
+root ports of the CPU's I/O die. peer-sends-two-gpus.test with
+`MERK_GPU_PEER=1` failed:
+- Messages pulled from the gfx1030's send pool reached the gfx1201 stale.
+  The test read a term's null field and took a memory fault.
+- With the coarse send pool, pulled messages were wrong in both directions.
+- Words and arrays of up to 11 elements were always right. They are pushed
+  into the slot, in the receiver's memory.
+
+**The cause, without Merkurius.** benchmarks/gpu-pairs/pcie-coherence.hip
+has one wave on the owner GPU write a buffer in its own memory, release at
+system scope and raise a flag in host memory. A reader waits for the flag
+and counts stale words, 1024 words and 2000 rounds:
+
+| Owner's memory | Reader | Writer | Stale rounds |
+| --- | --- | --- | --- |
+| gfx1030, uncached | gfx1201 kernel, system-scope loads | one kernel | 995 to 1998 |
+| gfx1030, uncached | host | one kernel | 0 |
+| gfx1030, uncached | gfx1201 kernel | a kernel a round | 0 |
+| gfx1030, fine-grained | host | one kernel | 1999, up to 20 rounds behind |
+| gfx1030, coarse | host | one kernel | 2000 |
+| gfx1201, uncached | gfx1030 kernel | one kernel | 0 |
+
+Two separate faults, both on the gfx1030's side:
+1. Its L2 keeps a running kernel's stores, in fine-grained and coarse
+   memory, from any other reader. gfx10 has no instruction that writes the
+   L2 back, and the release at system scope only waits.
+2. Another GPU reads its uncached memory stale, while the host reads it
+   fresh. The data is either frozen at round 1 or a round behind, from run
+   to run. Only the end of a kernel on the gfx1030 clears it.
+
+   The likely holder is the read cache of its HDP, through which PCIe
+   reaches its memory. The amdgpu driver has a read cache invalidate for
+   HDP 5.0 only (hdp_v5_0.c). It uses it only when it submits command
+   buffers itself, and user space cannot reach it. ROCr's
+   `HSA_AMD_AGENT_INFO_HDP_FLUSH` flushes the HDP's write queue only.
+
+xGMI traffic does not go through the HDP, which is why r11 never showed it.
+
+**Left, for when direct sends over PCIe matter:**
+1. A send pool that peers can read: fine-grained on gfx10, uncached on
+   gfx12, coarse on gfx90a and gfx942 as now. On gfx12, `global_wb` did not
+   make the coarse pool visible either.
+2. An HDP flush of the receiver after writing a slot, before its sequence.
+   AMD says writes can stay in the HDP's write queue on discrete cards. Our
+   slots have shown no fault, but nothing orders them.
+3. No pulls from a GPU like the gfx1030: such a sender's copies go through
+   the host, or a send pool in host memory.
+4. `llvm-lit --param pcie_peer=1` runs peer-sends-pcie-peer-two-gpus.test,
+   the experiment, on a pair of cards.
+
 ### Steps
 
 0. **Copy with the wave's lanes for the local queue.** This fixes `A-A`'s

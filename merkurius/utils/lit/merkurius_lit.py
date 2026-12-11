@@ -13,7 +13,9 @@ import time
 
 import lit.formats
 
-from gpu_info import gpu_unit_mask, one_unit_mask, visible_gpus  # noqa: F401, for lit.cfg.py
+# For lit.cfg.py.
+from gpu_info import (  # noqa: F401
+    fabric_linked, gpu_unit_mask, one_unit_mask, visible_gpus)
 
 
 def gpus_of(test):

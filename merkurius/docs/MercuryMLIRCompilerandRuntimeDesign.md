@@ -145,8 +145,9 @@ message; receive is selective, takes the oldest matching message across the
 mailboxes of a selector, as Erlang's does, and returns `message(R)` or
 `timeout`. Processes on different nodes find each other through a
 registry, and on different GPUs of a node send to each other directly
-(for now behind `MERK_GPU_PEER=1`; docs/INPROGRESS.md, Direct sends between
-the GPUs of a node).
+(for now behind `MERK_GPU_PEER=1` between GPUs joined by a GPU fabric, and
+`MERK_GPU_PCIE_PEER=1`, an experiment, between those joined only by PCIe;
+docs/INPROGRESS.md, Direct sends between the GPUs of a node).
 
 ### What the extensions add to the type system
 

@@ -30,13 +30,14 @@ config.excludes = ["Inputs", "CMakeLists.txt"]
 # MERK_HEAP_CHUNK_BYTES makes every program's heap chunks that size
 # (runtime/heap.cpp): MERK_HEAP_CHUNK_BYTES=64 llvm-lit runs every program
 # with nearly every allocation on the slow path. MERK_GPU_PEER=1 makes GPU
-# processes send directly to those on other GPUs (runtime/gpu-processes.cpp,
-# PeerWanted). ROCR_VISIBLE_DEVICES and HIP_VISIBLE_DEVICES choose the GPUs
+# processes send directly to those on other GPUs joined by a GPU fabric, and
+# MERK_GPU_PCIE_PEER=1 to those joined only by PCIe
+# (runtime/gpu-processes.cpp, PeerWanted). ROCR_VISIBLE_DEVICES and HIP_VISIBLE_DEVICES choose the GPUs
 # the tests may use, as utils/gpu/with-gpus.py sets them: on a machine that
 # others share, a test must not reach the GPUs they use.
 llvm_config.with_system_environment(
     ["HOME", "TMP", "TEMP", "MERK_HEAP_CHUNK_BYTES", "MERK_GPU_PEER",
-     "ROCR_VISIBLE_DEVICES", "HIP_VISIBLE_DEVICES"])
+     "MERK_GPU_PCIE_PEER", "ROCR_VISIBLE_DEVICES", "HIP_VISIBLE_DEVICES"])
 # The targets LLVM was built for, as in LLVM's tests: x86-registered-target,
 # amdgpu-registered-target and so on.
 for arch in config.targets_to_build.split():
@@ -161,11 +162,20 @@ if visible_gpus:
         gpu_ids, {gpu["id"]: gpu["arch"] for gpu in visible_gpus}, per_gpu,
         os.path.join(config.test_exec_root, "gpu-slots"))
     gpu_jobs = len(gpu_ids) * per_gpu
-    # The -two-gpus.test files run on two of them (GpuShTest), with GPU
-    # processes on each sending directly to the other's where the GPUs
-    # reach each other's memory, as every pair of r11's does.
+    # The -two-gpus.test files run on two of them (GpuShTest). Those whose
+    # GPU processes send directly to the other GPU's need the two joined by
+    # a GPU fabric, as every pair of r11's is: between cards joined only by
+    # PCIe, direct sends are an experiment (runtime/gpu-processes.cpp,
+    # PeerWanted), which the pcie-peer tests try with
+    # `llvm-lit --param pcie_peer=1`, as on some cards a GPU reads stale
+    # data and takes a memory fault.
     if len(gpu_ids) >= 2 and "amdgpu-gpu" in config.available_features:
         config.available_features.add("two-gpus")
+        taken = [gpu for gpu in visible_gpus if gpu["id"] in gpu_ids]
+        if merkurius_lit.fabric_linked(taken):
+            config.available_features.add("fabric-gpus")
+        if lit_config.params.get("pcie_peer") == "1":
+            config.available_features.add("pcie-peer")
 lit_config.parallelism_groups["merkurius-gpu"] = gpu_jobs
 
 # The script that runs a command on free GPUs (utils/gpu/with-gpus.py).

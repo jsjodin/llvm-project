@@ -1,0 +1,11 @@
+The program of peer-sends-two-gpus.test, with its checks, on two GPUs joined
+only by PCIe: MERK_GPU_PEER=1 sends directly only over a GPU fabric
+(runtime/gpu-processes.cpp, PeerWanted), so every message goes through the
+host and arrives, with MERK_GPU_PEER=1 as without it. Directly over PCIe,
+the gfx1201 read stale messages from the gfx1030's memory and took a memory
+fault (peer-sends-pcie-peer-two-gpus.test).
+REQUIRES: two-gpus, !fabric-gpus
+
+RUN: merkc -O2 -fprocess-declarations --offload-arch=%offload-arch %libomp-flags %S/Inputs/peer-sends.m -o %t
+RUN: %gpu-env MERK_GPU_PEER=1 MERK_CHECK_DEVICE_MEMORY=1 timeout -k 1 300 %t 2>&1 | FileCheck %S/peer-sends-two-gpus.test --check-prefixes=CHECK,HOST --match-full-lines
+RUN: %gpu-env MERK_GPU_PEER=0 MERK_CHECK_DEVICE_MEMORY=1 timeout -k 1 300 %t 2>&1 | FileCheck %S/peer-sends-two-gpus.test --check-prefixes=CHECK,HOST --match-full-lines

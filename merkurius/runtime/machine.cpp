@@ -10,6 +10,7 @@
 #include "devices.h"
 #include <cstdio>
 #include <cstring>
+#include <dirent.h>
 #include <elf.h>
 #include <fcntl.h>
 #include <link.h>
@@ -114,6 +115,91 @@ void ComputeBinaryId() {
   }
 }
 
+// The KFD topology's node of the GPU of PCI address `pci`, or -1: the node
+// whose properties give its domain and its location_id, the bus, device and
+// function as bus << 8 | device << 3 | function.
+int KfdNodeOf(const char *pci) {
+  unsigned domain{0};
+  unsigned bus{0};
+  unsigned device{0};
+  unsigned function{0};
+  if (std::sscanf(pci, "%x:%x:%x.%x", &domain, &bus, &device, &function) !=
+      4) {
+    return -1;
+  }
+  unsigned location{bus << 8 | device << 3 | function};
+  for (int node{0}; node < 256; ++node) {
+    char path[96];
+    std::snprintf(path, sizeof path,
+        "/sys/class/kfd/kfd/topology/nodes/%d/properties", node);
+    std::FILE *file{std::fopen(path, "r")};
+    if (!file) {
+      return -1;
+    }
+    bool locationMatches{false};
+    bool domainMatches{false};
+    char name[64];
+    unsigned long long value{0};
+    while (std::fscanf(file, "%63s %llu", name, &value) == 2) {
+      if (std::strcmp(name, "location_id") == 0) {
+        locationMatches = value == location;
+      } else if (std::strcmp(name, "domain") == 0) {
+        domainMatches = value == domain;
+      }
+    }
+    std::fclose(file);
+    if (locationMatches && domainMatches) {
+      return node;
+    }
+  }
+  return -1;
+}
+
+// Whether KFD node `from` has a link of `kind`, io_links or p2p_links, to
+// node `to` of type xGMI (HSA_IOLINK_TYPE_XGMI): a p2p link is a path
+// through other GPUs, which KFD gives the type of its links.
+bool XgmiLink(int from, int to, const char *kind) {
+  char directory[96];
+  std::snprintf(directory, sizeof directory,
+      "/sys/class/kfd/kfd/topology/nodes/%d/%s", from, kind);
+  DIR *links{opendir(directory)};
+  if (!links) {
+    return false;
+  }
+  constexpr unsigned long long kXgmi{11};
+  bool found{false};
+  while (dirent *entry{readdir(links)}) {
+    if (entry->d_name[0] == '.') {
+      continue;
+    }
+    char path[400];
+    std::snprintf(
+        path, sizeof path, "%s/%s/properties", directory, entry->d_name);
+    std::FILE *file{std::fopen(path, "r")};
+    if (!file) {
+      continue;
+    }
+    unsigned long long type{0};
+    long long nodeTo{-1};
+    char name[64];
+    unsigned long long value{0};
+    while (std::fscanf(file, "%63s %llu", name, &value) == 2) {
+      if (std::strcmp(name, "type") == 0) {
+        type = value;
+      } else if (std::strcmp(name, "node_to") == 0) {
+        nodeTo = static_cast<long long>(value);
+      }
+    }
+    std::fclose(file);
+    if (nodeTo == to && type == kXgmi) {
+      found = true;
+      break;
+    }
+  }
+  closedir(links);
+  return found;
+}
+
 } // namespace
 
 bool MachineId(std::uint8_t (&id)[kMachineIdBytes]) {
@@ -164,6 +250,20 @@ bool IdentityOfGpu(int device, GpuIdentity &identity) {
 bool SameGpu(const GpuIdentity &a, const GpuIdentity &b) {
   return std::memcmp(a.machine, b.machine, kMachineIdBytes) == 0 &&
       std::strncmp(a.pci, b.pci, sizeof a.pci) == 0;
+}
+
+GpuLink LinkBetween(const char *a, const char *b) {
+  if (std::strcmp(a, b) == 0) {
+    return GpuLink::kSameGpu;
+  }
+  int from{KfdNodeOf(a)};
+  int to{KfdNodeOf(b)};
+  if (from < 0 || to < 0 || from == to) {
+    return GpuLink::kPcie;
+  }
+  return XgmiLink(from, to, "io_links") || XgmiLink(from, to, "p2p_links")
+      ? GpuLink::kFabric
+      : GpuLink::kPcie;
 }
 
 } // namespace merkurius::runtime
