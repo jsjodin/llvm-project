@@ -87,14 +87,14 @@ main(!IO) :-
 % passes poison for the rest.
 % KERNEL0:define internal void @merk_process_summer(i64 %0, double %1, ptr %2, ptr %3) #{{[0-9]+}} {
 % KERNEL0-NEXT:  %5 = inttoptr i64 %0 to ptr
-% KERNEL0-NEXT:  %6 = getelementptr i64, ptr %5, i32 0
+% KERNEL0-NEXT:  %6 = getelementptr i8, ptr %5, i64 0
 % KERNEL0-NEXT:  %7 = load i64, ptr %6, align 8
-% KERNEL0-NEXT:  %8 = getelementptr i64, ptr %5, i32 1
+% KERNEL0-NEXT:  %8 = getelementptr i8, ptr %5, i64 8
 % KERNEL0-NEXT:  %9 = load i64, ptr %8, align 8
 % KERNEL0-NEXT:  %10 = bitcast i64 %9 to double
 % KERNEL0-NEXT:  %11 = call ptr @merk_device_alloc(i64 40)
 % KERNEL0:  %27 = call ptr @merk_device_alloc(i64 40)
-% KERNEL0:  %41 = getelementptr i64, ptr %5, i32 11
+% KERNEL0:  %41 = getelementptr i8, ptr %5, i64 88
 % KERNEL0:  musttail call void @process_kernels.summer_6_0(i64 %7, double %10, ptr %11, ptr %27)
 % KERNEL0-NEXT:  ret void
 % KERNEL0-NEXT:}

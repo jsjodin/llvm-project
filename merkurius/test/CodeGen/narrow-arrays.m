@@ -243,7 +243,7 @@ reversed_from(A, N, I, B) =
 :- func bump_u8(array(uint8), int) = array(uint8).
 :- mode bump_u8(array_di, in) = array_uo is det.
 % NARROW-LABEL: define {{.*}} @narrow_arrays.bump_u8_f2_0(
-% NARROW: %[[ELEMENTS:.*]] = getelementptr i64, ptr addrspace(1) %0, i32 1
+% NARROW: %[[ELEMENTS:.*]] = getelementptr i8, ptr addrspace(1) %0, i64 8
 % NARROW-NEXT: %[[AT:.*]] = getelementptr i8, ptr addrspace(1) %[[ELEMENTS]], i64 %1
 % NARROW-NEXT: %[[X:.*]] = load i8, ptr addrspace(1) %[[AT]], align 1
 % NARROW-NEXT: %[[Y:.*]] = add i8 %[[X]], 1

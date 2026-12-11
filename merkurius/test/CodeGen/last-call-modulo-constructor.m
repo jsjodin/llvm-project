@@ -24,7 +24,7 @@
 % itself last.
 % LLVM-LABEL: define internal tailcc ptr addrspace(1) @last_call_modulo_constructor.app_3_0(ptr addrspace(1) %0, ptr addrspace(1) %1, ptr addrspace(1) %2) {
 % LLVM: store ptr addrspace(1) null, ptr addrspace(1) %{{[0-9]+}}, align 8
-% LLVM-NEXT: %[[TERM:[0-9]+]] = getelementptr i8, ptr addrspace(1) %{{[0-9]+}}, i32 1
+% LLVM-NEXT: %[[TERM:[0-9]+]] = getelementptr i8, ptr addrspace(1) %{{[0-9]+}}, i64 1
 % LLVM: {{^}}  call tailcc void @last_call_modulo_constructor.app_3_0.lcmc(ptr addrspace(1) %0, ptr addrspace(1) %{{[0-9]+}}, ptr addrspace(1) %2, ptr addrspace(1) %[[TERM]], i64 7)
 % LLVM-NEXT: ret ptr addrspace(1) %[[TERM]]
 % LLVM-LABEL: define internal tailcc void @last_call_modulo_constructor.app_3_0.lcmc(ptr addrspace(1) %0, ptr addrspace(1) %1, ptr addrspace(1) %2, ptr addrspace(1) %3, i64 %4) {
@@ -32,9 +32,9 @@
 % LLVM-NEXT: ret void
 % LLVM: %[[CELL:[0-9]+]] = phi ptr addrspace(1)
 % LLVM-NEXT: store ptr addrspace(1) %{{[0-9]+}}, ptr addrspace(1) %[[CELL]], align 8
-% LLVM-NEXT: %[[HOLE:[0-9]+]] = getelementptr i8, ptr addrspace(1) %[[CELL]], i32 8
+% LLVM-NEXT: %[[HOLE:[0-9]+]] = getelementptr i8, ptr addrspace(1) %[[CELL]], i64 8
 % LLVM-NEXT: store ptr addrspace(1) null, ptr addrspace(1) %[[HOLE]], align 8
-% LLVM-NEXT: %[[TAGGED:[0-9]+]] = getelementptr i8, ptr addrspace(1) %[[CELL]], i32 1
+% LLVM-NEXT: %[[TAGGED:[0-9]+]] = getelementptr i8, ptr addrspace(1) %[[CELL]], i64 1
 % LLVM-NEXT: getelementptr i8, ptr addrspace(1) %{{[0-9]+}}, i64 %{{[0-9]+}}
 % LLVM-NEXT: store ptr addrspace(1) %[[TAGGED]], ptr addrspace(1) %{{[0-9]+}}, align 8
 % LLVM-NEXT: musttail call tailcc void @last_call_modulo_constructor.app_3_0.lcmc(ptr addrspace(1) %0, ptr addrspace(1) %{{[0-9]+}}, ptr addrspace(1) %2, ptr addrspace(1) %[[TAGGED]], i64 7)
@@ -141,11 +141,11 @@ double(node(L, X, R)) = node(double(L), 2 * X, double(R)).
 % LLVM-LABEL: define internal tailcc void @last_call_modulo_constructor.shows_f1_0.lcmc(ptr addrspace(1) %0, ptr addrspace(1) %1, i64 %2) {
 % LLVM: %[[CELL:[0-9]+]] = phi ptr addrspace(1)
 % LLVM-NEXT: store ptr addrspace(1) addrspacecast (ptr @merk.typeclass_info.{{[0-9]+}} to ptr addrspace(1)), ptr addrspace(1) %[[CELL]], align 8
-% LLVM-NEXT: %[[X:[0-9]+]] = getelementptr i8, ptr addrspace(1) %[[CELL]], i32 8
+% LLVM-NEXT: %[[X:[0-9]+]] = getelementptr i8, ptr addrspace(1) %[[CELL]], i64 8
 % LLVM-NEXT: store ptr addrspace(1) %{{[0-9]+}}, ptr addrspace(1) %[[X]], align 8
-% LLVM-NEXT: %[[HOLE:[0-9]+]] = getelementptr i8, ptr addrspace(1) %[[CELL]], i32 16
+% LLVM-NEXT: %[[HOLE:[0-9]+]] = getelementptr i8, ptr addrspace(1) %[[CELL]], i64 16
 % LLVM-NEXT: store ptr addrspace(1) null, ptr addrspace(1) %[[HOLE]], align 8
-% LLVM-NEXT: %[[TAGGED:[0-9]+]] = getelementptr i8, ptr addrspace(1) %[[CELL]], i32 1
+% LLVM-NEXT: %[[TAGGED:[0-9]+]] = getelementptr i8, ptr addrspace(1) %[[CELL]], i64 1
 % LLVM-NEXT: getelementptr i8, ptr addrspace(1) %{{[0-9]+}}, i64 %{{[0-9]+}}
 % LLVM-NEXT: store ptr addrspace(1) %[[TAGGED]], ptr addrspace(1) %{{[0-9]+}}, align 8
 % LLVM-NEXT: musttail call tailcc void @last_call_modulo_constructor.shows_f1_0.lcmc(ptr addrspace(1) %{{[0-9]+}}, ptr addrspace(1) %[[TAGGED]], i64 15)

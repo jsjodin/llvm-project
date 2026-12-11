@@ -780,7 +780,7 @@ void target_split_teams_distribute_parallel_for() {
 // LLVM-DEVICE-CIR:       define internal void @[[DEV_PAR]](
 // LLVM-DEVICE-CIR:         call void @[[DEV_DIST:__omp_offloading_[^(]+]](
 // LLVM-DEVICE-CIR:       define internal void @[[DEV_DIST]](
-// LLVM-DEVICE-CIR:         call void @__kmpc_distribute_for_static_loop_4u(ptr {{.*}}, ptr @[[DEV_BODY:[^,]+]], ptr {{.*}}, i32 10, i32 %{{.*}}, i32 0, i32 0, i8 0)
+// LLVM-DEVICE-CIR:         call void @__kmpc_distribute_for_static_loop_4u(ptr {{.*}}, ptr @[[DEV_BODY:[^,]+]], ptr {{.*}}, i32 10, i32 %{{.*}}, i32 0, i32 0, i8 2)
 // LLVM-DEVICE-CIR:         call void @__kmpc_barrier(
 // LLVM-DEVICE-CIR:       define internal void @[[DEV_BODY]](
 // LLVM-DEVICE-CIR:         call void @during(i32
@@ -819,7 +819,7 @@ void target_split_teams_distribute_parallel_for() {
 // LLVM-DEVICE-CIR:       define internal void @[[DEV_PAR2]](
 // LLVM-DEVICE-CIR:         call void @[[DEV_DIST2:__omp_offloading_[^(]+]](
 // LLVM-DEVICE-CIR:       define internal void @[[DEV_DIST2]](
-// LLVM-DEVICE-CIR:         call void @__kmpc_distribute_for_static_loop_4u(ptr {{.*}}, ptr @[[DEV_BODY2:[^,]+]], ptr {{.*}}, i32 10, i32 %{{.*}}, i32 0, i32 0, i8 0)
+// LLVM-DEVICE-CIR:         call void @__kmpc_distribute_for_static_loop_4u(ptr {{.*}}, ptr @[[DEV_BODY2:[^,]+]], ptr {{.*}}, i32 10, i32 %{{.*}}, i32 0, i32 0, i8 2)
 // LLVM-DEVICE-CIR:         call void @__kmpc_barrier(
 // LLVM-DEVICE-CIR:       define internal void @[[DEV_BODY2]](
 // LLVM-DEVICE-CIR:         call void @during(i32
@@ -858,7 +858,7 @@ void target_split_teams_distribute_parallel_for() {
 // LLVM-DEVICE-CIR:       define internal void @[[DEV_PAR3]](
 // LLVM-DEVICE-CIR:         call void @[[DEV_DIST3:__omp_offloading_[^(]+]](
 // LLVM-DEVICE-CIR:       define internal void @[[DEV_DIST3]](
-// LLVM-DEVICE-CIR:         call void @__kmpc_distribute_for_static_loop_4u(ptr {{.*}}, ptr @[[DEV_BODY3:[^,]+]], ptr {{.*}}, i32 10, i32 %{{.*}}, i32 0, i32 0, i8 0)
+// LLVM-DEVICE-CIR:         call void @__kmpc_distribute_for_static_loop_4u(ptr {{.*}}, ptr @[[DEV_BODY3:[^,]+]], ptr {{.*}}, i32 10, i32 %{{.*}}, i32 0, i32 0, i8 2)
 // LLVM-DEVICE-CIR:         call void @__kmpc_barrier(
 // LLVM-DEVICE-CIR:       define internal void @[[DEV_BODY3]](
 // LLVM-DEVICE-CIR:         call void @during(i32
@@ -897,7 +897,7 @@ void target_split_teams_distribute_parallel_for() {
 // LLVM-DEVICE-CIR:       define internal void @[[DEV_PAR4]](
 // LLVM-DEVICE-CIR:         call void @[[DEV_DIST4:__omp_offloading_[^(]+]](
 // LLVM-DEVICE-CIR:       define internal void @[[DEV_DIST4]](
-// LLVM-DEVICE-CIR:         call void @__kmpc_distribute_for_static_loop_4u(ptr {{.*}}, ptr @[[DEV_BODY4:[^,]+]], ptr {{.*}}, i32 10, i32 %{{.*}}, i32 0, i32 0, i8 0)
+// LLVM-DEVICE-CIR:         call void @__kmpc_distribute_for_static_loop_4u(ptr {{.*}}, ptr @[[DEV_BODY4:[^,]+]], ptr {{.*}}, i32 10, i32 %{{.*}}, i32 0, i32 0, i8 2)
 // LLVM-DEVICE-CIR:         call void @__kmpc_barrier(
 // LLVM-DEVICE-CIR:       define internal void @[[DEV_BODY4]](
 // LLVM-DEVICE-CIR:         call void @during(i32

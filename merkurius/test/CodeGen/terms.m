@@ -56,11 +56,11 @@
 % LLVM: call ptr addrspace(1) @merk_alloc_slow(i64 24)
 % LLVM: %[[CELL:.*]] = phi ptr addrspace(1)
 % LLVM-NEXT: store ptr addrspace(1) null, ptr addrspace(1) %[[CELL]], align 8
-% LLVM-NEXT: %[[V:.*]] = getelementptr i8, ptr addrspace(1) %[[CELL]], i32 8
+% LLVM-NEXT: %[[V:.*]] = getelementptr i8, ptr addrspace(1) %[[CELL]], i64 8
 % LLVM-NEXT: store i64 %0, ptr addrspace(1) %[[V]], align 8
-% LLVM-NEXT: %[[R:.*]] = getelementptr i8, ptr addrspace(1) %[[CELL]], i32 16
+% LLVM-NEXT: %[[R:.*]] = getelementptr i8, ptr addrspace(1) %[[CELL]], i64 16
 % LLVM-NEXT: store ptr addrspace(1) null, ptr addrspace(1) %[[R]], align 8
-% LLVM-NEXT: %[[NODE:.*]] = getelementptr i8, ptr addrspace(1) %[[CELL]], i32 1
+% LLVM-NEXT: %[[NODE:.*]] = getelementptr i8, ptr addrspace(1) %[[CELL]], i64 1
 % LLVM-NEXT: ret ptr addrspace(1) %[[NODE]]
 % Constants only: a word.
 % LLVM-LABEL: define internal tailcc i64 @terms.next_f1_0(i64 %0) {
@@ -90,13 +90,13 @@
 % A field is at its word less the tag.
 % LLVM-EMPTY:
 % LLVM-NEXT: {{.*}}:
-% LLVM-NEXT: getelementptr i8, ptr addrspace(1) %0, i32 -1
+% LLVM-NEXT: getelementptr i8, ptr addrspace(1) %0, i64 -1
 % LLVM: [[CONSTANTS]]:
 % LLVM-NEXT: switch i64 %[[WORD]], label %{{.*}} [
 % LLVM-NEXT: i64 0, label %{{.*}}
 % LLVM-NEXT: i64 8, label %{{.*}}
 % LLVM: [[SHARED]]:
-% LLVM-NEXT: %[[SP:.*]] = getelementptr i8, ptr addrspace(1) %0, i32 -7
+% LLVM-NEXT: %[[SP:.*]] = getelementptr i8, ptr addrspace(1) %0, i64 -7
 % LLVM-NEXT: %[[S:.*]] = load i64, ptr addrspace(1) %[[SP]], align 8
 % LLVM-NEXT: switch i64 %[[S]], label %{{.*}} [
 % LLVM-NEXT: i64 0, label %{{.*}}
@@ -106,7 +106,7 @@
 % if the term is a constant, which has no cell.
 % LLVM-LABEL: define internal tailcc i1 @terms.is_g_1_0(ptr addrspace(1) %0) {
 % LLVM: %[[IS7:.*]] = icmp eq i64 %{{.*}}, 7
-% LLVM-NEXT: %[[P:.*]] = getelementptr i8, ptr addrspace(1) %0, i32 -7
+% LLVM-NEXT: %[[P:.*]] = getelementptr i8, ptr addrspace(1) %0, i64 -7
 % LLVM-NEXT: %[[AT:.*]] = select i1 %[[IS7]], ptr addrspace(1) %[[P]], ptr addrspace(1) addrspacecast (ptr @merk_no_secondary_tag to ptr addrspace(1))
 % LLVM-NEXT: %[[SEC:.*]] = load i64, ptr addrspace(1) %[[AT]], align 8
 % LLVM-NEXT: %[[IS0:.*]] = icmp eq i64 %[[SEC]], 0

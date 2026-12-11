@@ -19,8 +19,8 @@
 
 % An element is read whole, from after the header.
 % O0-LABEL: define {{.*}} @record_arrays.live_sum_f3_0(
-% O0: %[[AT:.*]] = getelementptr i64, ptr addrspace(1) %0, i32 2
-% O0: %[[TILE:.*]] = getelementptr { { i32, i32 }, i32, i8, i32, double }, ptr addrspace(1) %[[AT]], i64 %1
+% O0: %[[AT:.*]] = getelementptr i8, ptr addrspace(1) %0, i64 16
+% O0: %[[TILE:.*]] = getelementptr [32 x i8], ptr addrspace(1) %[[AT]], i64 %1
 % O0: load { { i32, i32 }, i32, i8, i32, double }, ptr addrspace(1) %[[TILE]]
 
 % Optimized, the loop reads the live field alone, 24 bytes into the array's

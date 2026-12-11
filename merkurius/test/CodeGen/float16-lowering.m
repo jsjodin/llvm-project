@@ -62,12 +62,12 @@
 
 % An element 2 bytes after the one before it.
 % LLVM-LABEL: define {{.*}} half @float16_lowering.second_f1_0(
-% LLVM: %[[E:.*]] = getelementptr i64, ptr addrspace(1) %0, i32 1
-% LLVM-NEXT: %[[AT:.*]] = getelementptr i16, ptr addrspace(1) %[[E]], i64 1
+% LLVM: %[[E:.*]] = getelementptr i8, ptr addrspace(1) %0, i64 8
+% LLVM-NEXT: %[[AT:.*]] = getelementptr i8, ptr addrspace(1) %[[E]], i64 2
 % LLVM-NEXT: load half, ptr addrspace(1) %[[AT]], align 2
 % LLVM-LABEL: define {{.*}} bfloat @float16_lowering.bsecond_f1_0(
-% LLVM: %[[E:.*]] = getelementptr i64, ptr addrspace(1) %0, i32 1
-% LLVM-NEXT: %[[AT:.*]] = getelementptr i16, ptr addrspace(1) %[[E]], i64 1
+% LLVM: %[[E:.*]] = getelementptr i8, ptr addrspace(1) %0, i64 8
+% LLVM-NEXT: %[[AT:.*]] = getelementptr i8, ptr addrspace(1) %[[E]], i64 2
 % LLVM-NEXT: load bfloat, ptr addrspace(1) %[[AT]], align 2
 
 % OUTPUT:2.5

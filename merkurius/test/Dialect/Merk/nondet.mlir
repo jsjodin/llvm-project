@@ -167,14 +167,14 @@ module @nd attributes {llvm.target_triple = "x86_64-unknown-linux-gnu"} {
 // the slot is not set.
 // LLVM-LABEL: define tailcc i1 @nd.big_1_0(i64 %0, ptr %1, ptr %2)
 // LLVM: %[[THEN:.*]] = alloca { ptr, ptr, i1 }
-// LLVM: %[[FOUND:.*]] = getelementptr { ptr, ptr, i1 }, ptr %[[THEN]], i32 0, i32 2
+// LLVM: %[[FOUND:.*]] = getelementptr i8, ptr %[[THEN]], i64 16
 // LLVM-NEXT: store i1 false, ptr %[[FOUND]]
 // LLVM: call tailcc i1 @nd.digit_1_0(ptr @nd.big_1_0.cont.1, ptr %{{.*}})
 // LLVM: load i1, ptr
 // LLVM-NEXT: xor i1 %{{.*}}, true
 // LLVM: musttail call tailcc i1 %1(ptr %2, i64 0)
 // LLVM-LABEL: define internal tailcc i1 @nd.big_1_0.cont.0(ptr %0, i64 %1)
-// LLVM: %[[SET:.*]] = getelementptr { ptr, ptr, i1 }, ptr %0, i32 0, i32 2
+// LLVM: %[[SET:.*]] = getelementptr i8, ptr %0, i64 16
 // LLVM-NEXT: store i1 true, ptr %[[SET]]
 // LLVM-LABEL: define tailcc i1 @nd.call_1_0(ptr addrspace(1) %0, ptr addrspace(1) %1, ptr %2, ptr %3)
 // LLVM: %[[CODE:.*]] = load ptr, ptr addrspace(1) %0
@@ -183,7 +183,7 @@ module @nd attributes {llvm.target_triple = "x86_64-unknown-linux-gnu"} {
 // that passes an environment in its own frame is not.
 // LLVM-LABEL: define tailcc i1 @nd.method_1_0(ptr addrspace(1) %0, ptr addrspace(1) %1, ptr %2, ptr %3)
 // LLVM: %[[TABLE:.*]] = load ptr, ptr addrspace(1) %0
-// LLVM-NEXT: %[[SLOT:.*]] = getelementptr i8, ptr %[[TABLE]], i32 16
+// LLVM-NEXT: %[[SLOT:.*]] = getelementptr i8, ptr %[[TABLE]], i64 16
 // LLVM-NEXT: %[[METHOD:.*]] = load ptr, ptr %[[SLOT]]
 // LLVM-NEXT: musttail call tailcc i1 %[[METHOD]](ptr addrspace(1) %0, ptr addrspace(1) %1, ptr %2, ptr %3)
 // LLVM-LABEL: define tailcc i1 @nd.give_0_0(ptr %0, ptr %1)

@@ -53,7 +53,7 @@ main(!IO) :-
 % OUTPUT:63
 
 % X86-LABEL: define internal tailcc void @results_in_memory.four_9_0(ptr %0, i64 %1, i64 %2, i64 %3, i64 %4, i64 %5) {
-% X86:         %[[OUT:.*]] = getelementptr { i64, i64, i64, i64 }, ptr %0, i32 0, i32 3
+% X86:         %[[OUT:.*]] = getelementptr i8, ptr %0, i64 24
 % X86-NEXT:    store i64 %{{.*}}, ptr %[[OUT]]
 % X86-NEXT:    ret void
 % X86:         musttail call tailcc void @results_in_memory.four_9_0(ptr %0,
@@ -119,7 +119,7 @@ pong(N, A0, B0, C0, A, B, C, D) :-
 % X86-LABEL: define internal tailcc void @results_in_memory.loop_5_0(ptr %0, ptr addrspace(1) %1) {
 % X86:         %[[SLOT:.*]] = alloca { i64, i64, i64, ptr addrspace(1) }
 % X86:         call tailcc void @results_in_memory.loop__loop_{{.*}}(ptr %[[SLOT]],
-% X86-NEXT:    %[[FIRST:.*]] = getelementptr { i64, i64, i64, ptr addrspace(1) }, ptr %[[SLOT]], i32 0, i32 0
+% X86-NEXT:    %[[FIRST:.*]] = getelementptr i8, ptr %[[SLOT]], i64 0
 % X86-NEXT:    load i64, ptr %[[FIRST]]
 :- pred loop(array(int)::array_di, array(int)::array_uo,
     int::out, int::out, int::out) is det.

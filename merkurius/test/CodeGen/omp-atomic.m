@@ -67,7 +67,7 @@ counts(N, !H) :-
 %
 % An atomicrmw, at the element after the header word.
 % LLVM-LABEL: define {{.*}} @omp_atomic.counts__body_
-% LLVM:         %[[P:.*]] = getelementptr i64, ptr addrspace(1) %{{.*}}, i64 %{{.*}}
+% LLVM:         %[[P:.*]] = getelementptr [8 x i8], ptr addrspace(1) %{{.*}}, i64 %{{.*}}
 % LLVM-NEXT:    %[[Q:.*]] = addrspacecast ptr addrspace(1) %[[P]] to ptr
 % LLVM-NEXT:    atomicrmw add ptr %[[Q]], i64 1 monotonic
 

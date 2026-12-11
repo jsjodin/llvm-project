@@ -24,8 +24,8 @@
 % The device reads and writes a cell in place, after the header's two words,
 % and makes an array of 24-byte records.
 % DEVICE-LABEL: define {{.*}} @omp_target_record_arrays.step_3_0(
-% DEVICE: %[[AT:.*]] = getelementptr i64, ptr %{{.*}}, i32 2
-% DEVICE: %[[CELL:.*]] = getelementptr { { i32, i32 }, i8, i32, double }, ptr %[[AT]], i64 %{{.*}}
+% DEVICE: %[[AT:.*]] = getelementptr i8, ptr %{{.*}}, i64 16
+% DEVICE: %[[CELL:.*]] = getelementptr [24 x i8], ptr %[[AT]], i64 %{{.*}}
 % DEVICE: load { { i32, i32 }, i8, i32, double }, ptr %[[CELL]]
 % DEVICE: store { { i32, i32 }, i8, i32, double } %{{.*}}, ptr %{{.*}}
 % DEVICE-LABEL: define {{.*}} @omp_target_record_arrays.made_3_0(

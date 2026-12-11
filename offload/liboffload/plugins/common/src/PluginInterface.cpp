@@ -894,7 +894,7 @@ Expected<void *> PluginContextTy::allocateShareable(GenericDeviceTy &Device,
       std::lock_guard<std::mutex> Lock(ShareableAllocationsMutex);
       ShareableAllocations.insert(*AllocOrErr);
     }
-    trackAllocation(Device, *AllocOrErr, Size, Kind);
+    AllocsRegistry.add(*AllocOrErr, Size, Kind, &Device);
     Device.recordAllocation(*AllocOrErr, Size, Kind);
   }
   return AllocOrErr;

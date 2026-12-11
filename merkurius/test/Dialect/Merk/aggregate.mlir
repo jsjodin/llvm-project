@@ -82,16 +82,16 @@ module @ag attributes {llvm.target_triple = "x86_64-unknown-linux-gnu"} {
 // are read from their slots after it.
 // LLVM-LABEL: define tailcc { i64, i64 } @ag.sum_3_0(i64 %0)
 // LLVM-NEXT: %[[ENV:.*]] = alloca { i64, i64, i64 }
-// LLVM: %[[K:.*]] = getelementptr { i64, i64, i64 }, ptr %[[ENV]], i32 0, i32 0
+// LLVM: %[[K:.*]] = getelementptr i8, ptr %[[ENV]], i64 0
 // LLVM-NEXT: store i64 %0, ptr %[[K]]
-// LLVM-NEXT: %[[S0:.*]] = getelementptr { i64, i64, i64 }, ptr %[[ENV]], i32 0, i32 1
+// LLVM-NEXT: %[[S0:.*]] = getelementptr i8, ptr %[[ENV]], i64 8
 // LLVM-NEXT: store i64 0, ptr %[[S0]]
-// LLVM-NEXT: %[[N0:.*]] = getelementptr { i64, i64, i64 }, ptr %[[ENV]], i32 0, i32 2
+// LLVM-NEXT: %[[N0:.*]] = getelementptr i8, ptr %[[ENV]], i64 16
 // LLVM-NEXT: store i64 0, ptr %[[N0]]
 // LLVM: call tailcc i1 @ag.sum_3_0.cont.1(ptr %[[ENV]])
-// LLVM: %[[S:.*]] = getelementptr { i64, i64, i64 }, ptr %[[ENV]], i32 0, i32 1
+// LLVM: %[[S:.*]] = getelementptr i8, ptr %[[ENV]], i64 8
 // LLVM-NEXT: load i64, ptr %[[S]]
-// LLVM-NEXT: %[[N:.*]] = getelementptr { i64, i64, i64 }, ptr %[[ENV]], i32 0, i32 2
+// LLVM-NEXT: %[[N:.*]] = getelementptr i8, ptr %[[ENV]], i64 16
 // LLVM-NEXT: load i64, ptr %[[N]]
 // The generator gives its solutions to the step.
 // LLVM-LABEL: define internal tailcc i1 @ag.sum_3_0.cont.1(ptr %0)
@@ -99,15 +99,15 @@ module @ag attributes {llvm.target_triple = "x86_64-unknown-linux-gnu"} {
 // The step reads the accumulators from their slots and writes the new ones
 // back; it asks to stop if it says not to go on.
 // LLVM-LABEL: define internal tailcc i1 @ag.sum_3_0.cont.0(ptr %0, i64 %1)
-// LLVM: getelementptr { i64, i64, i64 }, ptr %0, i32 0, i32 1
+// LLVM: getelementptr i8, ptr %0, i64 8
 // LLVM-NEXT: %[[S:.*]] = load i64
-// LLVM-NEXT: getelementptr { i64, i64, i64 }, ptr %0, i32 0, i32 2
+// LLVM-NEXT: getelementptr i8, ptr %0, i64 16
 // LLVM-NEXT: %[[N:.*]] = load i64
 // LLVM: %[[S1:.*]] = add i64 %[[S]],
 // LLVM-NEXT: %[[N1:.*]] = add i64 %[[N]], 1
-// LLVM-NEXT: %[[SS:.*]] = getelementptr { i64, i64, i64 }, ptr %0, i32 0, i32 1
+// LLVM-NEXT: %[[SS:.*]] = getelementptr i8, ptr %0, i64 8
 // LLVM-NEXT: store i64 %[[S1]], ptr %[[SS]]
-// LLVM-NEXT: %[[NS:.*]] = getelementptr { i64, i64, i64 }, ptr %0, i32 0, i32 2
+// LLVM-NEXT: %[[NS:.*]] = getelementptr i8, ptr %0, i64 16
 // LLVM-NEXT: store i64 %[[N1]], ptr %[[NS]]
 // LLVM-NEXT: br i1 false,
 // LLVM-LABEL: define internal tailcc i1 @ag.until_2_0.cont.0(ptr %0, i64 %1)

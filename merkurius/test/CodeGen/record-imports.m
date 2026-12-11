@@ -13,8 +13,8 @@
 % RUN: merkc -O2 -I %S/Inputs %S/Inputs/record_tiles.m %s -o %t2 && %t2 | FileCheck %s --check-prefix=OUTPUT --match-full-lines --strict-whitespace
 % RUN: env MERK_GC_EVERY_ALLOC=1 MERK_CHECK_ROOTS=1 %t0 2>/dev/null | FileCheck %s --check-prefix=OUTPUT --match-full-lines --strict-whitespace
 
-% IMPORTS: getelementptr { i64, i64, i32 }, ptr addrspace(1) %{{.*}}
-% TILES: getelementptr { i64, i64, i32 }, ptr addrspace(1) %{{.*}}
+% IMPORTS: load { i64, i64, i32 }, ptr addrspace(1) %{{.*}}
+% TILES: load { i64, i64, i32 }, ptr addrspace(1) %{{.*}}
 
 % OUTPUT:array([tile(0, 0, red), tile(1, 101, blue), tile(2, 4, red), tile(30, 7, blue), tile(4, 16, red)])
 % OUTPUT-NEXT:128

@@ -64,14 +64,14 @@
 
 % An element 4 bytes after the header's word, loaded and stored as a float.
 % LLVM-LABEL: define {{.*}} @float32_lowering.scale_3_0(
-% LLVM: %[[E:.*]] = getelementptr i64, ptr addrspace(1) %1, i32 1
-% LLVM-NEXT: %[[AT:.*]] = getelementptr i32, ptr addrspace(1) %[[E]], i64 %0
+% LLVM: %[[E:.*]] = getelementptr i8, ptr addrspace(1) %1, i64 8
+% LLVM-NEXT: %[[AT:.*]] = getelementptr [4 x i8], ptr addrspace(1) %[[E]], i64 %0
 % LLVM-NEXT: %[[X:.*]] = load float, ptr addrspace(1) %[[AT]], align 4
 % LLVM-NEXT: %[[Y:.*]] = fmul float %[[X]], 2.000000e+00
 % LLVM: store float %[[Y]], ptr addrspace(1) %{{.*}}, align 4
 % LLVM-LABEL: define {{.*}} float @float32_lowering.second_f1_0(
-% LLVM: %[[E:.*]] = getelementptr i64, ptr addrspace(1) %0, i32 1
-% LLVM-NEXT: %[[AT:.*]] = getelementptr i32, ptr addrspace(1) %[[E]], i64 1
+% LLVM: %[[E:.*]] = getelementptr i8, ptr addrspace(1) %0, i64 8
+% LLVM-NEXT: %[[AT:.*]] = getelementptr i8, ptr addrspace(1) %[[E]], i64 4
 % LLVM-NEXT: load float, ptr addrspace(1) %[[AT]], align 4
 
 % OUTPUT:2.5

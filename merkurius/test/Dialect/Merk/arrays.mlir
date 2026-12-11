@@ -106,7 +106,7 @@ module @arrays attributes {llvm.target_triple = "x86_64-unknown-linux-gnu", merk
 // LLVM-NEXT: unreachable
 // LLVM: [[GET]]:
 // LLVM: %[[SLOT:.*]] = add i64 %1, 1
-// LLVM-NEXT: %[[P:.*]] = getelementptr i64, ptr addrspace(1) %0, i64 %[[SLOT]]
+// LLVM-NEXT: %[[P:.*]] = getelementptr [8 x i8], ptr addrspace(1) %0, i64 %[[SLOT]]
 // LLVM-NEXT: %[[X:.*]] = load i64, ptr addrspace(1) %[[P]]
 // LLVM-NEXT: bitcast i64 %[[X]] to double
 // A set stores in place; the others are the runtime's.
@@ -127,7 +127,7 @@ module @arrays attributes {llvm.target_triple = "x86_64-unknown-linux-gnu", merk
 // LLVM: call ptr addrspace(1) @merk_array_from_list_typed(ptr addrspace(1) %3, i64 1, ptr %{{.*}})
 // LLVM: %[[W:.*]] = call i64 @merk_array_words(ptr addrspace(1) %{{.*}})
 // LLVM: call ptr addrspace(1) @merk_array_alloc(i64 %[[W]], i64 1, i64 0)
-// LLVM: %[[E:.*]] = getelementptr i64, ptr addrspace(1) %[[B:.*]], i32 1
+// LLVM: %[[E:.*]] = getelementptr i8, ptr addrspace(1) %[[B:.*]], i64 8
 // LLVM-NEXT: %[[AT:.*]] = getelementptr i8, ptr addrspace(1) %[[E]], i64 %1
 // LLVM-NEXT: %[[X:.*]] = load i8, ptr addrspace(1) %[[AT]]
 // LLVM: store i8 %[[X]], ptr addrspace(1)

@@ -24,9 +24,9 @@ module @holes attributes {llvm.target_triple = "x86_64-unknown-linux-gnu"} {
   // LLVM-LABEL: define tailcc void @holes.fill_3_0(i64 %0, ptr addrspace(1) %1, i64 %2) {
   // LLVM: %[[CELL:.*]] = phi ptr addrspace(1)
   // LLVM-NEXT: store i64 %0, ptr addrspace(1) %[[CELL]], align 8
-  // LLVM-NEXT: %[[HOLE:.*]] = getelementptr i8, ptr addrspace(1) %[[CELL]], i32 8
+  // LLVM-NEXT: %[[HOLE:.*]] = getelementptr i8, ptr addrspace(1) %[[CELL]], i64 8
   // LLVM-NEXT: store ptr addrspace(1) null, ptr addrspace(1) %[[HOLE]], align 8
-  // LLVM-NEXT: %[[TERM:.*]] = getelementptr i8, ptr addrspace(1) %[[CELL]], i32 1
+  // LLVM-NEXT: %[[TERM:.*]] = getelementptr i8, ptr addrspace(1) %[[CELL]], i64 1
   // LLVM-NEXT: %[[FIRST:.*]] = getelementptr i8, ptr addrspace(1) %1, i64 %2
   // LLVM-NEXT: store ptr addrspace(1) %[[TERM]], ptr addrspace(1) %[[FIRST]], align 8
   // LLVM-NEXT: %[[FIELD:.*]] = getelementptr i8, ptr addrspace(1) %[[TERM]], i64 7

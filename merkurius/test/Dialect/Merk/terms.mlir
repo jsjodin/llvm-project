@@ -44,9 +44,9 @@ module @terms attributes {llvm.target_triple = "x86_64-unknown-linux-gnu"} {
   // LLVM: call ptr addrspace(1) @merk_alloc_slow(i64 16)
   // LLVM: %[[CELL:.*]] = phi ptr addrspace(1)
   // LLVM-NEXT: store i64 %0, ptr addrspace(1) %[[CELL]]
-  // LLVM-NEXT: %[[T:.*]] = getelementptr i8, ptr addrspace(1) %[[CELL]], i32 8
+  // LLVM-NEXT: %[[T:.*]] = getelementptr i8, ptr addrspace(1) %[[CELL]], i64 8
   // LLVM-NEXT: store ptr addrspace(1) %1, ptr addrspace(1) %[[T]]
-  // LLVM-NEXT: %[[L:.*]] = getelementptr i8, ptr addrspace(1) %[[CELL]], i32 1
+  // LLVM-NEXT: %[[L:.*]] = getelementptr i8, ptr addrspace(1) %[[CELL]], i64 1
   // LLVM-NEXT: ret ptr addrspace(1) %[[L]]
   merk.proc @terms.cons_3_0(%h: i64, %t: !merk.term<"list.list(int)">) -> !merk.term<"list.list(int)"> attributes {determinism = #merk.determinism<det>} {
     %l = merk.construct #merk.functor<"[|]", 2>(%h, %t : i64, !merk.term<"list.list(int)">) -> !merk.term<"list.list(int)">
@@ -62,9 +62,9 @@ module @terms attributes {llvm.target_triple = "x86_64-unknown-linux-gnu"} {
   // LLVM-NEXT: %[[TAG:.*]] = and i64 %[[W]], 7
   // LLVM-NEXT: %[[IS:.*]] = icmp eq i64 %[[TAG]], 1
   // LLVM-NEXT: br i1 %[[IS]]
-  // LLVM: %[[CELL:.*]] = getelementptr i8, ptr addrspace(1) %0, i32 -1
+  // LLVM: %[[CELL:.*]] = getelementptr i8, ptr addrspace(1) %0, i64 -1
   // LLVM-NEXT: load i64, ptr addrspace(1) %[[CELL]]
-  // LLVM-NEXT: %[[TP:.*]] = getelementptr i8, ptr addrspace(1) %[[CELL]], i32 8
+  // LLVM-NEXT: %[[TP:.*]] = getelementptr i8, ptr addrspace(1) %[[CELL]], i64 8
   // LLVM-NEXT: load ptr addrspace(1), ptr addrspace(1) %[[TP]]
   merk.proc @terms.head_2_0(%l: !merk.term<"list.list(int)">) -> i64 attributes {determinism = #merk.determinism<semidet>} {
     %is = merk.has_functor #merk.functor<"[|]", 2> %l : !merk.term<"list.list(int)">
@@ -107,7 +107,7 @@ module @terms attributes {llvm.target_triple = "x86_64-unknown-linux-gnu"} {
   // LLVM-NEXT: i64 7, label %[[SHARED:.*]]
   // LLVM-NEXT: ]
   // LLVM: [[SHARED]]:
-  // LLVM-NEXT: %[[SP:.*]] = getelementptr i8, ptr addrspace(1) %0, i32 -7
+  // LLVM-NEXT: %[[SP:.*]] = getelementptr i8, ptr addrspace(1) %0, i64 -7
   // LLVM-NEXT: %[[S:.*]] = load i64, ptr addrspace(1) %[[SP]]
   // LLVM-NEXT: switch i64 %[[S]], label %[[NO]] [
   // LLVM-NEXT: i64 1, label %[[A]]
@@ -128,9 +128,9 @@ module @terms attributes {llvm.target_triple = "x86_64-unknown-linux-gnu"} {
   // LLVM: call ptr addrspace(1) @merk_alloc_slow(i64 16)
   // LLVM: %[[CELL:.*]] = phi ptr addrspace(1)
   // LLVM-NEXT: store i64 1, ptr addrspace(1) %[[CELL]]
-  // LLVM-NEXT: %[[X:.*]] = getelementptr i8, ptr addrspace(1) %[[CELL]], i32 8
+  // LLVM-NEXT: %[[X:.*]] = getelementptr i8, ptr addrspace(1) %[[CELL]], i64 8
   // LLVM-NEXT: store i64 %0, ptr addrspace(1) %[[X]]
-  // LLVM-NEXT: getelementptr i8, ptr addrspace(1) %[[CELL]], i32 7
+  // LLVM-NEXT: getelementptr i8, ptr addrspace(1) %[[CELL]], i64 7
   merk.proc @terms.h_2_0(%x: i64) -> !merk.term<"terms.many"> attributes {determinism = #merk.determinism<det>} {
     %h = merk.construct #merk.functor<"h", 1>(%x : i64) -> !merk.term<"terms.many">
     merk.succeed %h : !merk.term<"terms.many">

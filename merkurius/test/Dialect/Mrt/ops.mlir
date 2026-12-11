@@ -23,8 +23,8 @@ module @mrt attributes {llvm.target_triple = "x86_64-unknown-linux-gnu"} {
   // LLVM-LABEL: define tailcc ptr addrspace(1) @mrt.cons_3_0(i64 %0, ptr addrspace(1) %1) {
   // LLVM-NEXT: %[[HEAP:.*]] = call ptr asm sideeffect "movq %fs:0, $0\0A\09leaq merk_heap@tpoff($0), $0", "=r"()
   // LLVM-NEXT: %[[NEXT:.*]] = load ptr addrspace(1), ptr %[[HEAP]], align 8
-  // LLVM-NEXT: %[[END:.*]] = getelementptr i8, ptr addrspace(1) %[[NEXT]], i32 16
-  // LLVM-NEXT: %[[LIMITP:.*]] = getelementptr { ptr, ptr }, ptr %[[HEAP]], i32 0, i32 1
+  // LLVM-NEXT: %[[END:.*]] = getelementptr i8, ptr addrspace(1) %[[NEXT]], i64 16
+  // LLVM-NEXT: %[[LIMITP:.*]] = getelementptr i8, ptr %[[HEAP]], i64 8
   // LLVM-NEXT: %[[LIMIT:.*]] = load ptr addrspace(1), ptr %[[LIMITP]], align 8
   // LLVM-NEXT: %[[FITS:.*]] = icmp ule ptr addrspace(1) %[[END]], %[[LIMIT]]
   // LLVM-NEXT: br i1 %[[FITS]], label %[[FAST:.*]], label %[[SLOW:.*]], !prof ![[WEIGHTS:.*]]
@@ -37,9 +37,9 @@ module @mrt attributes {llvm.target_triple = "x86_64-unknown-linux-gnu"} {
   // LLVM: [[JOIN]]:
   // LLVM-NEXT: %[[C:.*]] = phi ptr addrspace(1) [ %[[NEW]], %[[SLOW]] ], [ %[[NEXT]], %[[FAST]] ]
   // LLVM-NEXT: store i64 %0, ptr addrspace(1) %[[C]], align 8
-  // LLVM-NEXT: %[[F1:.*]] = getelementptr i8, ptr addrspace(1) %[[C]], i32 8
+  // LLVM-NEXT: %[[F1:.*]] = getelementptr i8, ptr addrspace(1) %[[C]], i64 8
   // LLVM-NEXT: store ptr addrspace(1) %1, ptr addrspace(1) %[[F1]], align 8
-  // LLVM-NEXT: %[[TAGGED:.*]] = getelementptr i8, ptr addrspace(1) %[[C]], i32 1
+  // LLVM-NEXT: %[[TAGGED:.*]] = getelementptr i8, ptr addrspace(1) %[[C]], i64 1
   // LLVM-NEXT: ret ptr addrspace(1) %[[TAGGED]]
   merk.proc @mrt.cons_3_0(%h: i64, %t: !llvm.ptr<1>) -> !llvm.ptr<1> attributes {determinism = #merk.determinism<det>} {
     %cell = mrt.alloc 2 : !llvm.ptr<1>
@@ -72,7 +72,7 @@ module @mrt attributes {llvm.target_triple = "x86_64-unknown-linux-gnu"} {
   // LLVM-LABEL: define tailcc { i64, i64 } @mrt.fields_3_0(ptr addrspace(1) %0) {
   // LLVM-NEXT: %[[W:.*]] = ptrtoint ptr addrspace(1) %0 to i64
   // LLVM-NEXT: %[[TAG:.*]] = and i64 %[[W]], 7
-  // LLVM-NEXT: %[[CELL:.*]] = getelementptr i8, ptr addrspace(1) %0, i32 -1
+  // LLVM-NEXT: %[[CELL:.*]] = getelementptr i8, ptr addrspace(1) %0, i64 -1
   // LLVM-NEXT: %[[H:.*]] = load i64, ptr addrspace(1) %[[CELL]], align 8
   merk.proc @mrt.fields_3_0(%l: !llvm.ptr<1>) -> (i64, i64) attributes {determinism = #merk.determinism<det>} {
     %tag = mrt.primary_tag %l : !llvm.ptr<1>
