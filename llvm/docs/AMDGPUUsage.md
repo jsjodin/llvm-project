@@ -13942,11 +13942,23 @@ the instruction in the code sequence that references the table.
     - system
   - - global
     - generic
-  - 1. `global_wb scope:SCOPE_SYS`
+  - 1. `s_wait_loadcnt 0x0`\
+       `s_wait_storecnt 0x0`\
+       `s_wait_kmcnt 0x0`\
+       `s_wait_samplecnt 0x0`\
+       `s_wait_bvhcnt 0x0`
+
+       - If agent scope, omit.
+       - Must happen before `global_wb`, so that the preceding stores
+         have reached L2 and are written back by it: otherwise the
+         writeback may get ahead of a store, which then stays dirty in
+         L2 after the release.
+
+    2. `global_wb scope:SCOPE_SYS`
 
     > - If agent scope, omit.
 
-    2. `s_wait_bvhcnt 0x0`\
+    3. `s_wait_bvhcnt 0x0`\
        `s_wait_samplecnt 0x0`\
        `s_wait_storecnt 0x0`\
        `s_wait_loadcnt 0x0`\
@@ -13960,7 +13972,7 @@ the instruction in the code sequence that references the table.
     > - Must happen before the following atomic.
     > - Ensures that all memory operations to global and local have completed before performing the atomicrmw that is being released.
 
-    3. buffer/global/flat_atomic
+    4. buffer/global/flat_atomic
 
     > - Apply {ref}`amdgpu-amdhsa-memory-model-code-sequences-gfx12-scopes-table`.
 * - fence
@@ -13993,11 +14005,23 @@ the instruction in the code sequence that references the table.
   - - agent
     - system
   - *none*
-  - 1. `global_wb scope:SCOPE_SYS`
+  - 1. `s_wait_loadcnt 0x0`\
+       `s_wait_storecnt 0x0`\
+       `s_wait_kmcnt 0x0`\
+       `s_wait_samplecnt 0x0`\
+       `s_wait_bvhcnt 0x0`
+
+       - If agent scope, omit.
+       - Must happen before `global_wb`, so that the preceding stores
+         have reached L2 and are written back by it: otherwise the
+         writeback may get ahead of a store, which then stays dirty in
+         L2 after the release.
+
+    2. `global_wb scope:SCOPE_SYS`
 
     > - If agent scope, omit.
 
-    2. `s_wait_bvhcnt 0x0`\
+    3. `s_wait_bvhcnt 0x0`\
        `s_wait_samplecnt 0x0`\
        `s_wait_storecnt 0x0`\
        `s_wait_loadcnt 0x0`\
@@ -14140,11 +14164,23 @@ the instruction in the code sequence that references the table.
   - - agent
     - system
   - - global
-  - 1. `global_wb scope:SCOPE_SYS`
+  - 1. `s_wait_loadcnt 0x0`\
+       `s_wait_storecnt 0x0`\
+       `s_wait_kmcnt 0x0`\
+       `s_wait_samplecnt 0x0`\
+       `s_wait_bvhcnt 0x0`
+
+       - If agent scope, omit.
+       - Must happen before `global_wb`, so that the preceding stores
+         have reached L2 and are written back by it: otherwise the
+         writeback may get ahead of a store, which then stays dirty in
+         L2 after the release.
+
+    2. `global_wb scope:SCOPE_SYS`
 
     > - If agent scope, omit.
 
-    2. `s_wait_bvhcnt 0x0`\
+    3. `s_wait_bvhcnt 0x0`\
        `s_wait_samplecnt 0x0`\
        `s_wait_storecnt 0x0`\
        `s_wait_loadcnt 0x0`\
@@ -14158,12 +14194,12 @@ the instruction in the code sequence that references the table.
     > - Must happen before the following atomicrmw.
     > - Ensures that all memory operations to global have completed before performing the atomicrmw that is being released.
 
-    3. buffer/global_atomic
+    4. buffer/global_atomic
 
     > - Apply {ref}`amdgpu-amdhsa-memory-model-code-sequences-gfx12-scopes-table`.
     > - If atomic with return, use `th:TH_ATOMIC_RETURN`.
 
-    4. **Atomic with return:**\
+    5. **Atomic with return:**\
        `s_wait_loadcnt 0x0`\
        **Atomic without return:**\
        `s_wait_storecnt 0x0`
@@ -14171,7 +14207,7 @@ the instruction in the code sequence that references the table.
     > - Must happen before following `global_inv`.
     > - Ensures the atomicrmw has completed before invalidating the caches.
 
-    5. `global_inv`
+    6. `global_inv`
 
     > - Apply {ref}`amdgpu-amdhsa-memory-model-code-sequences-gfx12-scopes-table`.
     > - Must happen before any following global/generic load/load atomic/atomicrmw.
@@ -14181,11 +14217,23 @@ the instruction in the code sequence that references the table.
   - - agent
     - system
   - - generic
-  - 1. `global_wb scope:SCOPE_SYS`
+  - 1. `s_wait_loadcnt 0x0`\
+       `s_wait_storecnt 0x0`\
+       `s_wait_kmcnt 0x0`\
+       `s_wait_samplecnt 0x0`\
+       `s_wait_bvhcnt 0x0`
+
+       - If agent scope, omit.
+       - Must happen before `global_wb`, so that the preceding stores
+         have reached L2 and are written back by it: otherwise the
+         writeback may get ahead of a store, which then stays dirty in
+         L2 after the release.
+
+    2. `global_wb scope:SCOPE_SYS`
 
     > - If agent scope, omit.
 
-    2. `s_wait_bvhcnt 0x0`\
+    3. `s_wait_bvhcnt 0x0`\
        `s_wait_samplecnt 0x0`\
        `s_wait_storecnt 0x0`\
        `s_wait_loadcnt 0x0`\
@@ -14199,12 +14247,12 @@ the instruction in the code sequence that references the table.
     > - Must happen before the following atomicrmw.
     > - Ensures that all memory operations have completed before performing the atomicrmw that is being released.
 
-    3. flat_atomic
+    4. flat_atomic
 
     > - Apply {ref}`amdgpu-amdhsa-memory-model-code-sequences-gfx12-scopes-table`.
     > - If atomic with return, use `th:TH_ATOMIC_RETURN`.
 
-    4. **Atomic with return:**\
+    5. **Atomic with return:**\
        `s_wait_loadcnt 0x0`\
        `s_wait_dscnt 0x0`\
        **Atomic without return:**\
@@ -14215,7 +14263,7 @@ the instruction in the code sequence that references the table.
     > - Must happen before following `global_inv`.
     > - Ensures the atomicrmw has completed before invalidating the caches.
 
-    5. `global_inv`
+    6. `global_inv`
 
     > - Apply {ref}`amdgpu-amdhsa-memory-model-code-sequences-gfx12-scopes-table`.
     > - Must happen before any following global/generic load/load atomic/atomicrmw.
@@ -14262,11 +14310,23 @@ the instruction in the code sequence that references the table.
   - - agent
     - system
   - *none*
-  - 1. `global_wb scope:SCOPE_SYS`
+  - 1. `s_wait_loadcnt 0x0`\
+       `s_wait_storecnt 0x0`\
+       `s_wait_kmcnt 0x0`\
+       `s_wait_samplecnt 0x0`\
+       `s_wait_bvhcnt 0x0`
+
+       - If agent scope, omit.
+       - Must happen before `global_wb`, so that the preceding stores
+         have reached L2 and are written back by it: otherwise the
+         writeback may get ahead of a store, which then stays dirty in
+         L2 after the release.
+
+    2. `global_wb scope:SCOPE_SYS`
 
     > - If agent scope, omit.
 
-    2. `s_wait_bvhcnt 0x0`\
+    3. `s_wait_bvhcnt 0x0`\
        `s_wait_samplecnt 0x0`\
        `s_wait_storecnt 0x0`\
        `s_wait_loadcnt 0x0`\
@@ -14285,7 +14345,7 @@ the instruction in the code sequence that references the table.
     > - Ensures that all previous memory operations have completed before a following global/local/generic store atomic/atomicrmw with an equal or wider sync scope and memory ordering stronger than unordered (this is termed the release-fence-paired-atomic).
     >   This satisfies the requirements of release.
 
-    3. `global_inv scope:`
+    4. `global_inv scope:`
 
     > - Apply {ref}`amdgpu-amdhsa-memory-model-code-sequences-gfx12-scopes-table`.
     > - Must happen before any following global/generic load/load atomic/store/store atomic/atomicrmw.

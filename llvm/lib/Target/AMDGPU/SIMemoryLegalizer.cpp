@@ -2058,15 +2058,15 @@ bool SIGfx12CacheControl::insertWriteback(MachineBasicBlock::iterator &MI,
   }
 
   if (NeedsWB) {
-    // Target requires a waitcnt to ensure that the proceeding store
-    // proceeding store/rmw operations have completed in L2 so their data will
-    // be written back by the WB instruction.
-    if (ST.hasINVWBL2WaitCntRequirement()) {
-      insertWait(MI, Scope, AddrSpace, SIMemOp::LOAD | SIMemOp::STORE,
-                 /*IsCrossAddrSpaceOrdering=*/false, Pos,
-                 AtomicOrdering::Release,
-                 /*AtomicsOnly=*/false);
-    }
+    // Wait for the preceding store/rmw operations to complete in L2 so that
+    // their data is written back by the WB instruction. Without the wait, the
+    // WB may get ahead of a store still on its way to L2, which then stays
+    // dirty there after the release: on GFX12.0, a store followed by a
+    // release fence and a SCOPE_SYS flag store let the host see the flag but
+    // not the data, and the device later read its own stale store back.
+    insertWait(MI, Scope, AddrSpace, SIMemOp::LOAD | SIMemOp::STORE,
+               /*IsCrossAddrSpaceOrdering=*/false, Pos, AtomicOrdering::Release,
+               /*AtomicsOnly=*/false);
 
     BuildMI(MBB, MI, DL, TII->get(AMDGPU::GLOBAL_WB)).addImm(*NeedsWB);
     Changed = true;
