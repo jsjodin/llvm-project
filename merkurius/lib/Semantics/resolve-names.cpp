@@ -25,11 +25,14 @@
 
 #include "merkurius/Semantics/resolve-names.h"
 #include "merkurius/Common/idioms.h"
+#include "merkurius/Parser/source.h"
 #include "merkurius/Semantics/insts.h"
 #include "llvm/ADT/DenseSet.h"
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/SmallVector.h"
 #include "llvm/ADT/StringExtras.h"
+#include "llvm/Support/Path.h"
+#include <cstring>
 #include <optional>
 #include <string>
 #include <utility>
@@ -249,6 +252,77 @@ parser::CharBlock NameSource(
     const parser::TokenSequence &tokens, const parser::SymName &name) {
   return parser::CharBlock{tokens.tokens[name.tokens.first].spelling.begin(),
       tokens.tokens[name.tokens.last].spelling.end()};
+}
+
+// An item's source up to the end of its first line, which names it without
+// underlining a whole clause.
+parser::CharBlock ItemStart(
+    const parser::TokenSequence &tokens, const parser::Item &item) {
+  parser::TokenRange range{
+      common::visit([](const auto *x) { return x->tokens; }, item)};
+  const char *begin{tokens.tokens[range.first].spelling.begin()};
+  const char *end{tokens.tokens[range.last].spelling.end()};
+  if (const void *newline{std::memchr(begin, '\n', end - begin)}) {
+    end = static_cast<const char *>(newline);
+  }
+  return parser::CharBlock{begin, end};
+}
+
+// mmc: "module must start with a `:- module' declaration", and "module `m'
+// should start with either an `:- interface' or an `:- implementation'
+// declaration". Each module starts with its `:- module` declaration, and its
+// items are in its interface or implementation section (reference manual,
+// "The module system"). Items in no section are read as the
+// implementation's, as mmc does.
+void CheckModuleStart(parser::Messages &messages,
+    const parser::TokenSequence &tokens,
+    llvm::ArrayRef<parser::Item> items, llvm::StringRef name) {
+  if (items.empty()) {
+    return;
+  }
+  const parser::ModuleDecl *module{nullptr};
+  for (const parser::Item &item : items) {
+    if (const auto *decl{std::get_if<const parser::ModuleDecl *>(&item)}) {
+      module = *decl;
+      break;
+    }
+  }
+  if (!module) {
+    // The name mmc expects of the file: its stem, if that is a name.
+    llvm::StringRef stem{
+        tokens.file ? llvm::sys::path::stem(tokens.file->path()) : ""};
+    bool named{!stem.empty() && llvm::isLower(stem.front()) &&
+        llvm::all_of(stem, [](char c) { return llvm::isAlnum(c) || c == '_'; })};
+    if (named) {
+      messages.Say(ItemStart(tokens, items.front()),
+          "this file has no ':- module' declaration; a module must start with one that names it, such as ':- module %s.'"_err_en_US,
+          stem);
+    } else {
+      messages.Say(ItemStart(tokens, items.front()),
+          "this file has no ':- module' declaration; a module must start with one that names it"_err_en_US);
+    }
+    return;
+  }
+  if (!std::holds_alternative<const parser::ModuleDecl *>(items.front())) {
+    messages
+        .Say(ItemStart(tokens, items.front()),
+            "this comes before the ':- module' declaration; a module must start with it"_err_en_US)
+        .Attach(NameSource(tokens, *module->name),
+            "module %s is declared here"_because_en_US, name);
+    return;
+  }
+  if (items.size() < 2 ||
+      std::holds_alternative<const parser::SectionDecl *>(items[1]) ||
+      std::holds_alternative<const parser::EndModuleDecl *>(items[1])) {
+    return;
+  }
+  messages
+      .Say(ItemStart(tokens, items[1]),
+          "this is in neither section of module %s; begin the section it belongs to with ':- interface.', for what other modules may use, or ':- implementation.', for the rest"_err_en_US,
+          name)
+      .Attach(NameSource(tokens, *module->name),
+          "module %s is declared here, and its first section must follow"_because_en_US,
+          name);
 }
 
 // The names that an item defines: its type, constructors, fields, inst,
@@ -1517,6 +1591,7 @@ void Resolver::Run(const parser::ParseTree &tree,
       break;
     }
   }
+  CheckModuleStart(messages_, tokens, tree.items, name);
   result_.module_ = std::make_unique<ModuleSymbols>(name, &tokens);
   ModuleSymbols &own{*result_.module_};
   own_ = &own;
