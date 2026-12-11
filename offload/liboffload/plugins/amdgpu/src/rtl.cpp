@@ -562,8 +562,10 @@ struct AMDGPUMemoryPoolTy {
   /// Get the allocation alignment of the pool.
   size_t getAlignment() const { return PoolAllocationAlignment; }
 
-  /// Allocate memory on the memory pool.
-  Error allocate(size_t Size, void **PtrStorage, size_t Alignment) {
+  /// Allocate memory on the memory pool, with the HSA allocation flags
+  /// \p Flags (hsa_amd_memory_pool_flag_t).
+  Error allocate(size_t Size, void **PtrStorage, size_t Alignment,
+                 uint32_t Flags = 0) {
     // A non-zero value passed as the Alignment indicates that the user expects
     // the allocation to have a specific alignment. However, the HSA API does
     // not allow users to define alignment. Therefore, the passed alignment is
@@ -578,7 +580,7 @@ struct AMDGPUMemoryPoolTy {
     }
 
     hsa_status_t Status =
-        hsa_amd_memory_pool_allocate(MemoryPool, Size, 0, PtrStorage);
+        hsa_amd_memory_pool_allocate(MemoryPool, Size, Flags, PtrStorage);
 
     if (Alignment > 0 && !isAddrAligned(Align(Alignment), *PtrStorage)) {
       if (auto FreeErr = deallocate(*PtrStorage)) {
@@ -2712,16 +2714,30 @@ struct AMDGenericDeviceTy {
     return Plugin::success();
   }
 
-  /// The agent's own fine-grained pool for device memory that other agents'
-  /// writes reach without a cache flush: a fine-grained one, or else an
-  /// extended-scope one, which is what ROCr gives a discrete GPU. Null if
-  /// it has neither.
+  /// The agent's own pool for device memory that other agents' writes
+  /// reach without a cache flush: a fine-grained one, or else an
+  /// extended-scope one, which is what ROCr gives a discrete GPU up to
+  /// gfx11. A gfx12 GPU has neither, only a coarse-grained pool, whose
+  /// memory is that too when allocated uncached
+  /// (getDeviceFineGrainedFlags). Null if it has none of them.
   AMDGPUMemoryPoolTy *getDeviceFineGrainedMemoryPool() const {
     if (!FineGrainedMemoryPools.empty())
       return FineGrainedMemoryPools[0];
     if (!ExtendedFineGrainedMemoryPools.empty())
       return ExtendedFineGrainedMemoryPools[0];
+    if (!CoarseGrainedMemoryPools.empty())
+      return CoarseGrainedMemoryPools[0];
     return nullptr;
+  }
+
+  /// The HSA allocation flags of fine-grained device memory from
+  /// getDeviceFineGrainedMemoryPool: uncached if the pool is the
+  /// coarse-grained one.
+  uint32_t getDeviceFineGrainedFlags() const {
+    return FineGrainedMemoryPools.empty() &&
+                   ExtendedFineGrainedMemoryPools.empty()
+               ? HSA_AMD_MEMORY_POOL_UNCACHED_FLAG
+               : 0;
   }
 
   /// Destroy all memory pools.
@@ -3376,9 +3392,18 @@ struct AMDGPUDeviceTy : public GenericDeviceTy, AMDGenericDeviceTy {
   }
 
   /// ROCr's IPC handle, which the plugin's allocations take as they are made
-  /// from ROCr's pools, whole.
+  /// from ROCr's pools, whole: of the size ROCr gives the allocation, which
+  /// is more than \p Size for uncached memory, rounded up to the pool's
+  /// granule (allocate()), as ROCr exports nothing less of it. The importer
+  /// may attach with \p Size.
   Error exportMemory(void *Ptr, size_t Size, uint8_t *Handle) override {
     static_assert(sizeof(hsa_amd_ipc_memory_t) <= MemoryHandleSize);
+    hsa_amd_pointer_info_t Info;
+    Info.size = sizeof(hsa_amd_pointer_info_t);
+    if (hsa_amd_pointer_info(Ptr, &Info, nullptr, nullptr, nullptr) ==
+            HSA_STATUS_SUCCESS &&
+        Info.sizeInBytes > Size)
+      Size = Info.sizeInBytes;
     hsa_amd_ipc_memory_t IpcHandle;
     hsa_status_t Status = hsa_amd_ipc_memory_create(Ptr, Size, &IpcHandle);
     if (auto Err = Plugin::check(Status, "error in hsa_amd_ipc_memory_create: %s"))
@@ -5627,6 +5652,7 @@ Expected<void *> AMDGPUDeviceTy::allocate(size_t Size, ol_alloc_type_t Kind,
 
   // Find the correct memory pool.
   AMDGPUMemoryPoolTy *MemoryPool = nullptr;
+  uint32_t Flags = 0;
   switch (Kind) {
   case OL_ALLOC_TYPE_DEVICE:
     MemoryPool = CoarseGrainedMemoryPools[0];
@@ -5638,8 +5664,10 @@ Expected<void *> AMDGPUDeviceTy::allocate(size_t Size, ol_alloc_type_t Kind,
     MemoryPool = &HostDevice.getFineGrainedMemoryPool();
     break;
   case OL_ALLOC_TYPE_DEVICE_FINE_GRAINED:
-    // The device's own fine-grained pool, if it has one.
+    // The device's own fine-grained pool, or its coarse-grained one with
+    // uncached memory.
     MemoryPool = getDeviceFineGrainedMemoryPool();
+    Flags = getDeviceFineGrainedFlags();
     break;
   default:
     llvm_unreachable("unexpected allocation type");
@@ -5649,9 +5677,14 @@ Expected<void *> AMDGPUDeviceTy::allocate(size_t Size, ol_alloc_type_t Kind,
     return Plugin::error(ErrorCode::UNSUPPORTED,
                          "no memory pool for the specified allocation kind");
 
+  // ROCr exports uncached memory only in whole granules, so a small
+  // allocation takes one (exportMemory).
+  if (Flags & HSA_AMD_MEMORY_POOL_UNCACHED_FLAG)
+    Size = alignTo(Size, MemoryPool->getGranule());
+
   // Allocate from the corresponding memory pool.
   void *Alloc = nullptr;
-  if (auto Err = MemoryPool->allocate(Size, &Alloc, Alignment))
+  if (auto Err = MemoryPool->allocate(Size, &Alloc, Alignment, Flags))
     return std::move(Err);
 
   if (Alloc) {

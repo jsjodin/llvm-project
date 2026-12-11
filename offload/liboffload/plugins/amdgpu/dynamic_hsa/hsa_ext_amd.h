@@ -44,6 +44,14 @@ typedef enum hsa_amd_memory_pool_global_flag_s {
   HSA_AMD_MEMORY_POOL_GLOBAL_FLAG_EXTENDED_SCOPE_FINE_GRAINED = 8
 } hsa_amd_memory_pool_global_flag_t;
 
+typedef enum hsa_amd_memory_pool_flag_s {
+  HSA_AMD_MEMORY_POOL_STANDARD_FLAG = 0,
+  HSA_AMD_MEMORY_POOL_PCIE_FLAG = (1 << 0),
+  HSA_AMD_MEMORY_POOL_CONTIGUOUS_FLAG = (1 << 1),
+  HSA_AMD_MEMORY_POOL_EXECUTABLE_FLAG = (1 << 2),
+  HSA_AMD_MEMORY_POOL_UNCACHED_FLAG = (1 << 3),
+} hsa_amd_memory_pool_flag_t;
+
 typedef enum {
   HSA_AMD_SEGMENT_GLOBAL = 0,
   HSA_AMD_SEGMENT_READONLY = 1,
