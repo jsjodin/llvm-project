@@ -39,6 +39,12 @@ try:
     node1 = subprocess.run(
         [PROGRAM, *node1_arguments, line.split()[1], ROUNDS],
         env=ENVIRONMENT, timeout=LIMIT)
+    # Node 1 failed, as with no image for the GPU: node 2 would wait for it
+    # until LIMIT, so it ends now and node 1's error is the run's.
+    if node1.returncode != 0:
+        partner.kill()
+        partner.wait()
+        sys.exit(node1.returncode if node1.returncode > 0 else 1)
     partner.wait(timeout=LIMIT)
     sys.exit(node1.returncode or partner.returncode)
 finally:
