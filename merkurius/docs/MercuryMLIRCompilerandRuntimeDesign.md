@@ -7181,6 +7181,61 @@ lowest failing index.
   `schedule(dynamic)` with no chunk still pays the entry for each
   iteration (INPROGRESS, Exceptions, step 5).
 
+### The RX 9070 XT, and the base of 2026-12-11
+
+The GPU comparison scripts with their default sizes, 2026-12-11, at
+5f83f0a184cd (upstream main of 2026-12-11), `-O2`, Firefox closed:
+`mandel/compare-c.sh`, `life/compare-c.sh`, `bandwidth/compare-c.sh`,
+`front/compare-c.sh`, `swe/compare-swe.sh`, `swe-muscl/compare-swe-muscl.sh`
+(5 rounds) and `math/compare-math.sh` (3 rounds). The gfx1201 (RX 9070 XT, 64
+compute units) ran whole. The gfx1030 had compute units 0-39
+(`LIBOMPTARGET_AMDGPU_CU_MASK` and `HSA_CU_MASK`), as in the sections above.
+Every program gave the same results as its references.
+
+| Program | gfx1201 | gfx1030, units 0-39 |
+| --- | ---: | ---: |
+| Mandelbrot, GPU process | 41.9 Giterations/s, 14% faster than C | 40.3, 8% faster |
+| Mandelbrot, C, a kernel a frame | 36.8 Giterations/s | 37.5 |
+| Life, target regions, 8-byte cells | 20.6 Gcells/s, 36% slower than C | 24.4, 5% slower |
+| Life, GPU process, 8-byte cells | 30.7 Gcells/s, 5% slower than C | 26.1, 2% faster |
+| Life, GPU process, `uint8` cells | 61.4 Gcells/s, 6% slower than C | 42.7, 16% faster |
+| Life, C, `int64_t` / `uint8_t` | 32.3 / 65.6 Gcells/s | 25.7 / 36.9 |
+| Reacting front | 2.643 ms, 26% slower than C | 2.387 ms, 1% slower |
+| Reacting front, C | 2.105 ms | 2.358 ms |
+| Shallow water, sparse tiles | 469 µs, HIP 530, C 522 | 424 µs, HIP 459, C 492 |
+| Shallow water, second order | 1102 µs, HIP 1231, C 1156 | 1091 µs, HIP 1113, C 1136 |
+
+Memory bandwidth (`bandwidth.m`'s target regions against `bandwidth.c`,
+2^25 elements, median MB/s):
+
+| Kernel | gfx1201 | C | gfx1030, units 0-39 | C |
+| --- | ---: | ---: | ---: | ---: |
+| Copy | 453,122 | 564,749 | 376,471 | 521,311 |
+| Mul | 437,789 | 547,804 | 323,465 | 441,940 |
+| Add | 479,164 | 578,810 | 340,891 | 55,513 |
+| Triad | 487,461 | 590,373 | 339,582 | 51,261 |
+| Dot | 508,234 | 591,668 | 428,343 | 525,906 |
+
+The math functions (double, 2^20 elements, 1000 applications each) took
+the same time on both GPUs, within 5%. Against ocml they stand as on the
+gfx1030 ("Math on the GPU"): `ln` 0.27x, `tanh` 0.29x, `pow` 0.44x, `exp`
+0.86x, `sqrt` 1.01x, `sin` and `cos` 1.25x.
+
+- **The new base costs nothing on the gfx1030.** Math is within 1% of
+  2026-11-28, second-order shallow water 2% faster than 2026-11-18, the
+  front level with C as on its earlier run. Life's numbers rose for both
+  Mercury and C since 2026-11-12, C's more, with the barrier after each
+  round of a combined loop.
+- **On the gfx1201, target regions lose to C:** Life's by 36%, the front's
+  by 26%, bandwidth's by 14 to 20%. The same programs are level with C on
+  the gfx1030. GPU processes are level or faster on both GPUs. The
+  driver's tuning defaults are chosen for each GPU (target defaults in the
+  driver); the gfx1201 has none of its own yet. Not yet looked into.
+- **C's Add and Triad are not slow on the gfx1201,** as they are on the
+  gfx1030 ("Memory bandwidth").
+- **Math is no faster on the gfx1201,** with 64 units against 40, nor
+  Mandelbrot: both are double precision, whose rate is low on both GPUs.
+
 ## Target applications
 
 Recorded on 2026-11-05. This is judgement, not a result: the only performance evidence so far is the bandwidth benchmark, whose program is no simpler than its C version (`benchmarks/bandwidth/README.md`). That the code is simpler has still to be shown on a program with real logic in it.
