@@ -15,13 +15,13 @@
 % RUN: merkc -O2 -fopen-types %s -o %t2
 % RUN: %t2 2>&1 | FileCheck %s --check-prefix=OUTPUT --match-full-lines --strict-whitespace
 % RUN: env MERK_GC_EVERY_ALLOC=1 %t2 2>&1 | FileCheck %s --check-prefix=OUTPUT --match-full-lines --strict-whitespace
-% OUTPUT:negated_unbound failed, X: _1
+% OUTPUT:negated_unbound failed, X: _0
 % OUTPUT-NEXT:negated_bound succeeded, X: 2
-% OUTPUT-NEXT:condition_undone else, L: [_1, _2]
-% OUTPUT-NEXT:condition_kept then, L: [5, _1]
-% OUTPUT-NEXT:disjunct_undone, L: [_1, _2, 3]
-% OUTPUT-NEXT:nested then, L: [_1, 8]
-% OUTPUT-NEXT:aliased else, L: [_1, _1]
+% OUTPUT-NEXT:condition_undone else, L: [_0, _1]
+% OUTPUT-NEXT:condition_kept then, L: [5, _0]
+% OUTPUT-NEXT:disjunct_undone, L: [_0, _1, 3]
+% OUTPUT-NEXT:nested then, L: [_0, 8]
+% OUTPUT-NEXT:aliased else, L: [_0, _0]
 % OUTPUT-NOT:{{.}}
 :- module run_negated.
 :- interface.

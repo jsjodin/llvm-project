@@ -34,7 +34,7 @@
 % OUTPUT-FLOAT-NEXT:["a", "b", "c"]
 % OUTPUT-FLOAT-NEXT:["var", "nonvar", "not var", "nonvar"]
 % OUTPUT-FLOAT-NEXT:1 - closed("filled")
-% OUTPUT-FLOAT-NEXT:{[1, _1, 3, _1, _2], _2}
+% OUTPUT-FLOAT-NEXT:{[1, _0, 3, _0, _1], _1}
 % OUTPUT-FLOAT-NOT:{{.}}
 % RUN: %instantiate %s float32 %t.float32.d
 % RUN: merkc -O0 -fopen-types %t.float32.d/run_to_from_open_float32.m -o %t.float32.0
@@ -59,7 +59,7 @@
 % OUTPUT-FLOAT32-NEXT:["a", "b", "c"]
 % OUTPUT-FLOAT32-NEXT:["var", "nonvar", "not var", "nonvar"]
 % OUTPUT-FLOAT32-NEXT:1 - closed("filled")
-% OUTPUT-FLOAT32-NEXT:{[1, _1, 3, _1, _2], _2}
+% OUTPUT-FLOAT32-NEXT:{[1, _0, 3, _0, _1], _1}
 % OUTPUT-FLOAT32-NOT:{{.}}
 % RUN: %instantiate %s float16 %t.float16.d
 % RUN: merkc -O0 -fopen-types %t.float16.d/run_to_from_open_float16.m -o %t.float16.0
@@ -84,7 +84,7 @@
 % OUTPUT-FLOAT16-NEXT:["a", "b", "c"]
 % OUTPUT-FLOAT16-NEXT:["var", "nonvar", "not var", "nonvar"]
 % OUTPUT-FLOAT16-NEXT:1 - closed("filled")
-% OUTPUT-FLOAT16-NEXT:{[1, _1, 3, _1, _2], _2}
+% OUTPUT-FLOAT16-NEXT:{[1, _0, 3, _0, _1], _1}
 % OUTPUT-FLOAT16-NOT:{{.}}
 % RUN: %instantiate %s bfloat16 %t.bfloat16.d
 % RUN: merkc -O0 -fopen-types %t.bfloat16.d/run_to_from_open_bfloat16.m -o %t.bfloat16.0
@@ -109,7 +109,7 @@
 % OUTPUT-BFLOAT16-NEXT:["a", "b", "c"]
 % OUTPUT-BFLOAT16-NEXT:["var", "nonvar", "not var", "nonvar"]
 % OUTPUT-BFLOAT16-NEXT:1 - closed("filled")
-% OUTPUT-BFLOAT16-NEXT:{[1, _1, 3, _1, _2], _2}
+% OUTPUT-BFLOAT16-NEXT:{[1, _0, 3, _0, _1], _1}
 % OUTPUT-BFLOAT16-NOT:{{.}}
 :- module run_to_from_open.
 :- interface.

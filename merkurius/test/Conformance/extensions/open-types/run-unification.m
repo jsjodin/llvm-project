@@ -17,14 +17,14 @@
 % RUN: merkc -O2 -fopen-types %s -o %t2
 % RUN: %t2 2>&1 | FileCheck %s --check-prefix=OUTPUT --match-full-lines --strict-whitespace
 % RUN: env MERK_GC_EVERY_ALLOC=1 %t2 2>&1 | FileCheck %s --check-prefix=OUTPUT --match-full-lines --strict-whitespace
-% OUTPUT:[5, 5, _1]
+% OUTPUT:[5, 5, _0]
 % OUTPUT-NEXT:[7, 7, 7]
 % OUTPUT-NEXT:clash
-% OUTPUT-NEXT:p(1, _1)
+% OUTPUT-NEXT:p(1, _0)
 % OUTPUT-NEXT:1
 % OUTPUT-NEXT:cyclic, not closed
 % OUTPUT-NEXT:unify_oc failed
-% OUTPUT-NEXT:neither [_1, _2]
+% OUTPUT-NEXT:neither [_0, _1]
 % OUTPUT-NEXT:1
 % OUTPUT-NEXT:[2, 3]
 % OUTPUT-NOT:{{.}}

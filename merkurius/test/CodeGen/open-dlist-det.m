@@ -34,7 +34,7 @@ annotated(!IO) :-
     L1 : dlist(int) = [1, 2, 3, 4 | D1] - D1,
     promise_pure ( impure open.write(L1, !IO) ),
     io.nl(!IO).
-% OUTPUT: [1, 2, 3, 4 | _1] - _1
+% OUTPUT: [1, 2, 3, 4 | _0] - _0
 
     % L1 is not used again.
 :- pred unused(io::di, io::uo) is det.
@@ -43,14 +43,14 @@ unused(!IO) :-
     L2 : dlist(int) = [5, 6 | D2] - D2,
     promise_pure ( impure open.write(L2, !IO) ),
     io.nl(!IO).
-% OUTPUT-NEXT: [5, 6 | _1] - _1
+% OUTPUT-NEXT: [5, 6 | _0] - _0
 
 :- pred scoped(io::di, io::uo) is det.
 scoped(!IO) :-
     L = [7, 8 | D] - D,
     promise_pure ( impure open.write(L : dlist(int), !IO) ),
     io.nl(!IO).
-% OUTPUT-NEXT: [7, 8 | _1] - _1
+% OUTPUT-NEXT: [7, 8 | _0] - _0
 
     % Appending: L2, the first list's hole, is bound to the second list.
 :- pred pattern(io::di, io::uo) is det.
@@ -62,4 +62,4 @@ pattern(!IO) :-
         impure open.write(L1, !IO)
     ),
     io.nl(!IO).
-% OUTPUT-NEXT: [1, 2, 3, 4 | _1]
+% OUTPUT-NEXT: [1, 2, 3, 4 | _0]

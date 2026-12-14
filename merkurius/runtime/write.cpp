@@ -14,8 +14,9 @@
 //
 // An open term (design document, Runtime system, "Support for open terms")
 // is written in its open layout, as from_open would give it, with each
-// unbound variable as _1, _2 and so on, numbered in the order the write
-// meets them, the same variable with the same number. A cell already on
+// unbound variable as _0, _1 and so on, as term_io writes unnamed variables,
+// numbered in the order the write meets them, the same variable with the
+// same number. A cell already on
 // the path from the term's root, as a cyclic term has, is written as ...,
 // so that the write ends.
 //
@@ -298,7 +299,7 @@ void PutChar(Out &out, std::uint32_t c, bool quoted) {
 // path, kept in `path` and, in order, in `stack`.
 struct OpenWrite {
   WordMap variables;
-  Word next{1};
+  Word next{0};
   WordMap path;
   Word *stack{nullptr};
   std::size_t depth{0};

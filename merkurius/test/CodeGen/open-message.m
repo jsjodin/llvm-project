@@ -60,10 +60,10 @@ twice(!IO) :-
             io.write_string("twice: no\n", !IO)
         )
     ).
-% OUTPUT: message([_1, _1, _2])
-% OUTPUT-NEXT: message([5, 5, _1])
-% OUTPUT-NEXT: [_1, _1, _2]
-% OUTPUT-NEXT: {[9, 9, _1], message([5, 5, _2])}
+% OUTPUT: message([_0, _0, _1])
+% OUTPUT-NEXT: message([5, 5, _0])
+% OUTPUT-NEXT: [_0, _0, _1]
+% OUTPUT-NEXT: {[9, 9, _0], message([5, 5, _1])}
 
     % Bound variables, through a chain, are sent as their values.
 :- pred bound(io::di, io::uo) is det.
@@ -76,7 +76,7 @@ bound(!IO) :-
         take(Box, R, !IO),
         impure open.write(R, !IO), io.nl(!IO)
     ).
-% OUTPUT-NEXT: message([3, 3, _1])
+% OUTPUT-NEXT: message([3, 3, _0])
 
     % Every field's encoding, bound and unbound, with the variables shared
     % across two messages kept apart: each message is its own copy.
@@ -100,8 +100,8 @@ layouts(!IO) :-
             io.write_string("layouts: no\n", !IO)
         )
     ).
-% OUTPUT-NEXT: message([item("a", 1.5, closed([1, 2]), p6(6)), item("s", _1, _2, p7(_3)), item("s", _1, _2, p5(_3))])
-% OUTPUT-NEXT: message([item("a", 1.5, closed([1, 2]), p6(6)), item(_1, 2.5, _2, p7(_3)), item(_1, 2.5, _2, p5(_3))])
+% OUTPUT-NEXT: message([item("a", 1.5, closed([1, 2]), p6(6)), item("s", _0, _1, p7(_2)), item("s", _0, _1, p5(_2))])
+% OUTPUT-NEXT: message([item("a", 1.5, closed([1, 2]), p6(6)), item(_0, 2.5, _1, p7(_2)), item(_0, 2.5, _1, p5(_2))])
 
     % A cyclic message is copied with its cycle, and the copy ends.
 :- pred cyclic(io::di, io::uo) is det.
@@ -121,7 +121,7 @@ cyclic(!IO) :-
             io.write_string("cyclic: no\n", !IO)
         )
     ).
-% OUTPUT-NEXT: message([1, _1 | ...])
+% OUTPUT-NEXT: message([1, _0 | ...])
 % OUTPUT-NEXT: message([1, 2 | ...])
 
     % A ground open term sent by process.send.
@@ -161,5 +161,5 @@ process(!IO) :-
         impure open.write(R, !IO), io.nl(!IO),
         impure open.write(L, !IO), io.nl(!IO)
     ).
-% OUTPUT-NEXT: message([4, _1, 4])
-% OUTPUT-NEXT: [_1, _2, _1]
+% OUTPUT-NEXT: message([4, _0, 4])
+% OUTPUT-NEXT: [_0, _1, _0]

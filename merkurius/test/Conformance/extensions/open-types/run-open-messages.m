@@ -13,10 +13,10 @@
 % RUN: merkc -O2 -fopen-types %s -o %t2
 % RUN: %t2 2>&1 | FileCheck %s --check-prefix=OUTPUT --match-full-lines --strict-whitespace
 % RUN: env MERK_GC_EVERY_ALLOC=1 %t2 2>&1 | FileCheck %s --check-prefix=OUTPUT --match-full-lines --strict-whitespace
-% OUTPUT:received: [1, 7, 1, _1]
-% OUTPUT-NEXT:sender's: [_1, 7, _1, 9]
+% OUTPUT:received: [1, 7, 1, _0]
+% OUTPUT-NEXT:sender's: [_0, 7, _0, 9]
 % OUTPUT-NEXT:copy: [3, 3]
-% OUTPUT-NEXT:original: [_1, _1]
+% OUTPUT-NEXT:original: [_0, _0]
 % OUTPUT-NOT:{{.}}
 :- module run_open_messages.
 :- interface.

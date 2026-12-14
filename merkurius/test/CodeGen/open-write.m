@@ -1,6 +1,6 @@
 % open.write of open terms (design document, "Open terms as built"): an
 % open term is written as from_open would give it, with each unbound variable
-% as _1, _2 and so on, numbered in the order the write meets them, one
+% as _0, _1 and so on, numbered in the order the write meets them, one
 % numbering for the whole call: the same variable has the same number,
 % wherever it is. Bound variables are their values. A cell already on the
 % path from the root, as a cyclic term has, is written as ..., so that the
@@ -45,7 +45,7 @@ ground_terms(!IO) :-
 % OUTPUT-NEXT: int(1) + - int(2)
 
     % Holes of each kind, and an open tail. A notag's word is its
-    % argument's, so an unbound open(wrap) is wrap(_1), all it can become.
+    % argument's, so an unbound open(wrap) is wrap(_0), all it can become.
 :- pred holes(io::di, io::uo) is det.
 holes(!IO) :-
     promise_pure (
@@ -60,11 +60,11 @@ holes(!IO) :-
         V = _ : open(int),
         impure open.write(V, !IO), io.nl(!IO)
     ).
-% OUTPUT-NEXT: [_1, 2 | _2]
-% OUTPUT-NEXT: item(_1, _2, _3, p7(_4), _5)
-% OUTPUT-NEXT: wrap(_1)
-% OUTPUT-NEXT: wrap(_1)
-% OUTPUT-NEXT: _1
+% OUTPUT-NEXT: [_0, 2 | _1]
+% OUTPUT-NEXT: item(_0, _1, _2, p7(_3), _4)
+% OUTPUT-NEXT: wrap(_0)
+% OUTPUT-NEXT: wrap(_0)
+% OUTPUT-NEXT: _0
 
     % The same variable twice in a term, and in two open values of one call.
 :- pred shared(io::di, io::uo) is det.
@@ -75,8 +75,8 @@ shared(!IO) :-
         M = [B] : open(list(int)),
         impure open.write({L, M}, !IO), io.nl(!IO)
     ).
-% OUTPUT-NEXT: [_1, _2, _1]
-% OUTPUT-NEXT: {[_1, _2, _1], [_2]}
+% OUTPUT-NEXT: [_0, _1, _0]
+% OUTPUT-NEXT: {[_0, _1, _0], [_1]}
 
     % Variables bound, through a chain, are their values.
 :- pred bound(io::di, io::uo) is det.
@@ -114,4 +114,4 @@ strings(!IO) :-
         impure S = open.string(L),
         io.write_string(S, !IO), io.nl(!IO)
     ).
-% OUTPUT-NEXT: [1, _1, 3]
+% OUTPUT-NEXT: [1, _0, 3]

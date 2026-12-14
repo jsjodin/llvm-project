@@ -1,7 +1,7 @@
 % Writes terms as Merkurius' io.write and open.write write them, for the
 % Prolog translations of the open-types tests: a list as [1, 2, 3], a
 % compound term as f(A, B), a tuple '{}'(...) as {A, B}, a pair as A - B,
-% a string in double quotes, and each unbound variable as _1, _2 and so
+% a string in double quotes, and each unbound variable as _0, _1 and so
 % on, numbered in the order the write meets them, depth first and left to
 % right. A float is written as a float of the type float_type/1 names,
 % float unless the translation asserts another, float_type(float32) or
@@ -14,7 +14,7 @@
 
 mercury_write(Term) :-
     \+ \+ ( term_variables(Term, Vars),
-            name_variables(Vars, 1),
+            name_variables(Vars, 0),
             write_term_m(Term) ).
 
 mercury_write_line(Term) :-
@@ -31,7 +31,7 @@ write_term_m(T) :-
     is_list(T), !,
     write('['), write_arguments(T), write(']').
 write_term_m([H | T]) :- !,
-    % A partial list: [1, 2 | _1].
+    % A partial list: [1, 2 | _0].
     write('['), write_term_m(H), write_tail(T), write(']').
 write_term_m(T) :-
     string(T), !,

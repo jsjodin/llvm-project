@@ -3,7 +3,7 @@
 % variables, bound by unification with the occurs check (unify_oc). A let-bound
 % name is polymorphic: each use infers its definition again, with new holes. A
 % type error is a failure: a clash, an occurs check, or a lambda-bound name used
-% at two types. The inferred types are written with their holes as _1, _2
+% at two types. The inferred types are written with their holes as _0, _1
 % (open.write), and a ground one is taken out by from_open. mmc has no open
 % types, so the outputs are checked by hand: each line says what it shows.
 %
@@ -151,15 +151,15 @@ main(!IO) :-
     show("if", if_then_else(bool("true"), int(1), bool("false")), !IO),
     show("unbound", var("y"), !IO),
     show("swap", lam("p", let("q", var("p"), var("q"))), !IO).
-% OUTPUT: id: arrow(_1, _1)
-% OUTPUT-NEXT: const: arrow(_1, arrow(_2, _1))
-% OUTPUT-NEXT: compose: arrow(arrow(_1, _2), arrow(arrow(_3, _1), arrow(_3, _2)))
-% OUTPUT-NEXT: s: arrow(arrow(_1, arrow(_2, _3)), arrow(arrow(_1, _2), arrow(_1, _3)))
-% OUTPUT-NEXT: apply: arrow(arrow(int, _1), arrow(int, _1))
+% OUTPUT: id: arrow(_0, _0)
+% OUTPUT-NEXT: const: arrow(_0, arrow(_1, _0))
+% OUTPUT-NEXT: compose: arrow(arrow(_0, _1), arrow(arrow(_2, _0), arrow(_2, _1)))
+% OUTPUT-NEXT: s: arrow(arrow(_0, arrow(_1, _2)), arrow(arrow(_0, _1), arrow(_0, _2)))
+% OUTPUT-NEXT: apply: arrow(arrow(int, _0), arrow(int, _0))
 % OUTPUT-NEXT: let id: pair(int, bool) (ground)
 % OUTPUT-NEXT: let twice: arrow(int, int) (ground)
 % OUTPUT-NEXT: lambda id: type error
 % OUTPUT-NEXT: self: type error
 % OUTPUT-NEXT: if: type error
 % OUTPUT-NEXT: unbound: type error
-% OUTPUT-NEXT: swap: arrow(_1, _1)
+% OUTPUT-NEXT: swap: arrow(_0, _0)
