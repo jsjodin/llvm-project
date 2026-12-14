@@ -3,7 +3,9 @@
 % a type with several functors, and of closed(T), which may be unbound;
 % closed(T) holds a ground value; a condition that may bind an open nonlocal
 % needs a purity promise; and free does not match any, so a branch may not leave
-% free what another binds; and an open term is never unique.
+% free what another binds; and an open term is never unique. A term with holes
+% given where a ground one is expected is the error, not the calls after it,
+% which would take a value that the waiting call makes.
 %
 % RUN: not merkc -fc1 -fopen-types -fdebug-dump-determinism %s 2>&1 | FileCheck --implicit-check-not=error: %s
 
@@ -16,7 +18,7 @@
 :- pred neg(open(int)::ia) is semidet.
 :- pred merge(int::in, open(int)::oa) is det.
 :- implementation.
-:- import_module int.
+:- import_module int, io, pair.
 
 nil(X) :- X = [].
 % CHECK: [[@LINE-9]]:9: error: the determinism declaration of nil(ia) is not satisfied: it is declared det, but inferred semidet
@@ -70,3 +72,18 @@ hoisted(L) :- promise_pure (
 poly(X, R) :- promise_pure ( ( R(X, 1) ; R(X, 2) ), R(X, 2) ).
 % CHECK: [[@LINE-2]]:9: error: the determinism declaration of poly(ia, in((pred(ia, in) is semidet))) is not satisfied: it is declared semidet, but inferred nondet
 % CHECK: [[@LINE-2]]:32: because: the disjunction has more than one disjunct with solutions
+
+:- pred printed(io::di, io::uo) is det.
+printed(!IO) :-
+    L : open(list(int)) = [1, 2 | _],
+    io.write(L, !IO),
+    io.nl(!IO).
+% CHECK: [[@LINE-2]]:5: error: in the clause for printed(di, uo): mode error in argument 1 of the call to pred io.write/3: L has inst bound('[|]'(bound(1), bound('[|]'(bound(2), any)))), but ground is expected
+% CHECK: [[@LINE-3]]:5: because: L may hold unbound variables of an open type; open.from_open gives its value once it is ground, and open.write prints it as it is
+:- pred printed_dlist(io::di, io::uo) is det.
+printed_dlist(!IO) :-
+    L : open(pair(list(int), list(int))) = [1, 2 | D] - D,
+    io.write(L, !IO),
+    io.nl(!IO).
+% CHECK: [[@LINE-2]]:5: error: in the clause for printed_dlist(di, uo): mode error in argument 1 of the call to pred io.write/3: L has inst bound('-'(bound('[|]'(bound(1), bound('[|]'(bound(2), any)))), any)), but ground is expected
+% CHECK: [[@LINE-3]]:5: because: L may hold unbound variables of an open type; open.from_open gives its value once it is ground, and open.write prints it as it is

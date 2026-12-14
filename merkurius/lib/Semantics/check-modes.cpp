@@ -2000,6 +2000,7 @@ private:
   Result RunWaitingGoal(const Goal &, ConjunctionRun &);
   void WakeChanged(ConjunctionRun &);
   VarId FirstWaitedVar(const Waiting &);
+  bool Consequence(const Waiting &, const ConjunctionRun &);
   void WakeAll(ConjunctionRun &);
   Result CheckUnify(const Unify &, const Goal &, InstMap &, const Live &);
   // Open types (design document, "Open terms as built").
@@ -3229,6 +3230,30 @@ void ProcedureChecker::WakeChanged(ConjunctionRun &state) {
   state.agenda.insert(state.agenda.begin(), woken.begin(), woken.end());
 }
 
+// Whether a waiting goal waits only for free variables that another waiting
+// goal has but does not wait for, so that it would bind them.
+bool ProcedureChecker::Consequence(
+    const Waiting &w, const ConjunctionRun &state) {
+  if (w.error.never || w.error.waits.empty()) {
+    return false;
+  }
+  for (VarId var : w.error.waits) {
+    if (!ops_.IsFree(state.map[var])) {
+      return false;
+    }
+    bool bound{llvm::any_of(state.waiting, [&](const Waiting &other) {
+      return &other != &w && !other.error.never &&
+          !other.error.waits.empty() &&
+          llvm::is_contained(form_->nonlocals[NumberOf(other.goal)], var) &&
+          !llvm::is_contained(other.error.waits, var);
+    })};
+    if (!bound) {
+      return false;
+    }
+  }
+  return true;
+}
+
 // The first variable a goal waits for, or the greatest there is if none.
 VarId ProcedureChecker::FirstWaitedVar(const Waiting &w) {
   llvm::ArrayRef<VarId> vars{w.error.waits};
@@ -3373,10 +3398,21 @@ ProcedureChecker::Result ProcedureChecker::Conjunction(const Goal &conj,
     // A head unification waits until the goals do, but its error is
     // reported only if no other goal waits, as in mmc, a single clause's
     // too.
-    auto first{llvm::find_if(state.waiting, [&](const Waiting &w) {
+    // Nor is a goal's that waits only for free variables that another
+    // waiting goal would bind, one that has them but does not wait for
+    // them: its error follows from the other's, as io.nl's of a free !IO
+    // after an io.write of a term with holes, which waited again behind it
+    // when the term was bound.
+    auto reportable{[&](const Waiting &w) {
       const auto *unify{std::get_if<const Unify *>(&w.goal)};
       return !unify || (!heads_.count(*unify) && !headTerms_.count(*unify));
+    }};
+    auto first{llvm::find_if(state.waiting, [&](const Waiting &w) {
+      return reportable(w) && !Consequence(w, state);
     })};
+    if (first == state.waiting.end()) {
+      first = llvm::find_if(state.waiting, reportable);
+    }
     Result r{
         (first != state.waiting.end() ? *first : state.waiting.front()).error};
     if (barrierGoal) {
@@ -4236,12 +4272,15 @@ ProcedureChecker::Result ProcedureChecker::CheckCall(const Goal &goal,
     if (procedures.size() == 1 &&
         procedures.front()->modes.size() == arguments.size()) {
       // An argument used after that the procedure would clobber is the
-      // error, before one whose inst does not match, as in mmc.
+      // error, before one whose inst does not match, as in mmc. A free one
+      // has no value to clobber: it is used after only by a waiting goal
+      // that would bind it, so its inst is the error.
       if (std::optional<Result> error{Clobbers(goal,
               instantiated[procedures.front()], arguments, live,
               [&](std::size_t i) {
                 return CallArgumentText(i, function, arguments.size(), what);
-              })}) {
+              })};
+          error && !ops_.IsFree(map[error->waits.front()])) {
         return *error;
       }
       // mmc: "in argument 1 of call to predicate `m.w'/2: mode error:
@@ -4468,11 +4507,21 @@ ProcedureChecker::Result ProcedureChecker::ArgumentError(const Goal &goal,
       j && arguments[*j] != var) {
     waits.push_back(arguments[*j]);
   }
-  return Error(goal,
+  Result r{Error(goal,
       "mode error in " + where(i) + ": " + Name(var) + " has inst " +
           InstText(map[var]) + ", but " + Expected(modes[i].initial, map[var]) +
           " is expected",
-      std::move(waits));
+      std::move(waits))};
+  // A term with holes where a ground one is expected, as one given to
+  // io.write (design document, "Open terms as built", The library module).
+  if (ops_.HasAny(map[var], TypeOf(var)) &&
+      !ops_.HasAny(modes[i].initial, TypeOf(var))) {
+    r.notes.emplace_back(Source(TokensOf(goal)),
+        Name(var) + " may hold unbound variables of an open type; "
+                    "open.from_open gives its value once it is ground, and "
+                    "open.write prints it as it is");
+  }
+  return r;
 }
 
 void ProcedureChecker::Pass(llvm::ArrayRef<ArgMode> modes,
