@@ -4155,8 +4155,10 @@ static const char *FirstError(const parser::Messages &messages) {
 // (design document, "Open terms as built"): so ground code is typed as before,
 // and a clause pays for the second pass only if it needs an open value. If both
 // fail, the second's errors are reported if its first comes later in the
-// clause, as the twins then took the first pass's first error away, and
-// otherwise the first's.
+// clause, as the twins then took the first pass's first error away, or if it
+// has none, as its only failure was reported already, as an undefined
+// predicate's; and otherwise the first's, which would be type errors of the
+// open terms the first pass cannot type.
 ClauseTypes TypeChecker::CheckClause(const ClauseForm &clause, bool inferring,
     const MethodDefinition *method) {
   if (!openLoaded_) {
@@ -4179,7 +4181,7 @@ ClauseTypes TypeChecker::CheckClause(const ClauseForm &clause, bool inferring,
   messages_ = messages;
   if (failed_) {
     const char *firstAt{FirstError(first)}, *secondAt{FirstError(second)};
-    if (firstAt && secondAt && secondAt > firstAt) {
+    if (!secondAt || (firstAt && secondAt > firstAt)) {
       messages_->Annex(std::move(second));
       return open;
     }
