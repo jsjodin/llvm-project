@@ -3589,15 +3589,41 @@ ProcedureChecker::Result ProcedureChecker::GetStructure(const Unify &unify,
 // unbound variable: a free one of an open type that a waiting goal waits
 // for, the first goal's first, and one that no waiting construction would
 // make if it can, so that a hole is the variable rather than the term
-// around it (design document, "Open terms", Checking rules). Not one that
-// the conjunction around this one has (ConjunctionRun::outside).
+// around it (design document, "Open terms", Checking rules). A variable a
+// waiting assignment aliases to one that is made is made too, as L in
+// `L : dl = [1 | D] - D`, whose annotation is an assignment of the term's
+// variable: made a hole, L would make each cell a get_structure, which
+// can fail. Not one that the conjunction around this one has
+// (ConjunctionRun::outside), or that a waiting assignment aliases to one,
+// which would make that one a hole too: the goal then waits, and the
+// conjunction around chooses.
 std::optional<VarId> ProcedureChecker::FreshVariable(
     const ConjunctionRun &state) {
   std::set<VarId> made;
+  std::vector<std::pair<VarId, VarId>> aliases;
   for (const Waiting &w : state.waiting) {
-    if (const auto *unify{std::get_if<const Unify *>(&w.goal)};
-        unify && !(*unify)->isVar) {
-      made.insert((*unify)->left);
+    if (const auto *unify{std::get_if<const Unify *>(&w.goal)}) {
+      if ((*unify)->isVar) {
+        aliases.emplace_back((*unify)->left, (*unify)->var);
+      } else {
+        made.insert((*unify)->left);
+      }
+    }
+  }
+  std::set<VarId> outside{state.outside};
+  for (bool grew{true}; grew;) {
+    grew = false;
+    for (auto [x, y] : aliases) {
+      if (made.count(x) != made.count(y)) {
+        made.insert(x);
+        made.insert(y);
+        grew = true;
+      }
+      if (outside.count(x) != outside.count(y)) {
+        outside.insert(x);
+        outside.insert(y);
+        grew = true;
+      }
     }
   }
   for (bool avoid : {true, false}) {
@@ -3611,7 +3637,7 @@ std::optional<VarId> ProcedureChecker::FreshVariable(
       }
       for (VarId var : vars) {
         if (ops_.IsFree(state.map[var]) && CanBeFresh(var) &&
-            !state.outside.count(var) && !(avoid && made.count(var))) {
+            !outside.count(var) && !(avoid && made.count(var))) {
           return var;
         }
       }
@@ -3747,6 +3773,9 @@ ProcedureChecker::Result ProcedureChecker::CheckUnify(
     // A construction. An argument with free parts that is used again
     // would be aliased to the new term's, which mode analysis does not
     // follow, so it waits, unless the term is not used again, as in mmc.
+    // A free argument of an open type that is used again waits even then:
+    // made a hole here, it would make the goal that constructs it a
+    // get_structure, which can fail (FreshVariable).
     // The term's copy of an argument used again is shared, and so are the
     // copies of an argument that the term has more than one of, as in mmc.
     // If the term is used again too, the argument is then shared as well,
@@ -3757,7 +3786,8 @@ ProcedureChecker::Result ProcedureChecker::CheckUnify(
     std::vector<VarId> waits;
     for (std::size_t i{0}; i < unify.arguments.size(); ++i) {
       VarId var{unify.arguments[i]};
-      if (ops_.HasFree(arguments[i], TypeOf(var)) && live[var] && live[x]) {
+      if (ops_.HasFree(arguments[i], TypeOf(var)) && live[var] &&
+          (live[x] || (ops_.IsFree(arguments[i]) && CanBeFresh(var)))) {
         waits.push_back(var);
       }
       bool repeated{llvm::count(unify.arguments, var) > 1};
