@@ -3632,17 +3632,23 @@ ProcedureChecker::Result ProcedureChecker::GetStructure(const Unify &unify,
 // can fail. Not one that the conjunction around this one has
 // (ConjunctionRun::outside), or that a waiting assignment aliases to one,
 // which would make that one a hole too: the goal then waits, and the
-// conjunction around chooses.
+// conjunction around chooses. Two waiting constructions of one variable with
+// one constructor, as `L1 - L2 = [1 | D] - D` makes, are a construction and
+// a deconstruction: the one with fewer arguments that others make takes the
+// other's values apart once it runs, so its arguments are avoided too, and
+// D, not L1, is the hole.
 std::optional<VarId> ProcedureChecker::FreshVariable(
     const ConjunctionRun &state) {
   std::set<VarId> made;
   std::vector<std::pair<VarId, VarId>> aliases;
+  std::map<VarId, std::vector<const Unify *>> constructions;
   for (const Waiting &w : state.waiting) {
     if (const auto *unify{std::get_if<const Unify *>(&w.goal)}) {
       if ((*unify)->isVar) {
         aliases.emplace_back((*unify)->left, (*unify)->var);
       } else {
         made.insert((*unify)->left);
+        constructions[(*unify)->left].push_back(*unify);
       }
     }
   }
@@ -3662,6 +3668,28 @@ std::optional<VarId> ProcedureChecker::FreshVariable(
       }
     }
   }
+  std::set<VarId> deconstructed;
+  for (const auto &[left, unifies] : constructions) {
+    if (unifies.size() < 2) {
+      continue;
+    }
+    auto madeArguments{[&](const Unify *u) {
+      return llvm::count_if(
+          u->arguments, [&](VarId var) { return made.count(var) > 0; });
+    }};
+    long most{0};
+    for (const Unify *u : unifies) {
+      most = std::max<long>(most, madeArguments(u));
+    }
+    const Symbol *symbol{clause_->symbols[unifies.front()->number]};
+    for (const Unify *u : unifies) {
+      if (symbol && clause_->symbols[u->number] == symbol &&
+          u->arguments.size() == unifies.front()->arguments.size() &&
+          madeArguments(u) < most) {
+        deconstructed.insert(u->arguments.begin(), u->arguments.end());
+      }
+    }
+  }
   for (bool avoid : {true, false}) {
     for (const Waiting &w : state.waiting) {
       if (w.error.never) {
@@ -3673,7 +3701,8 @@ std::optional<VarId> ProcedureChecker::FreshVariable(
       }
       for (VarId var : vars) {
         if (ops_.IsFree(state.map[var]) && CanBeFresh(var) &&
-            !outside.count(var) && !(avoid && made.count(var))) {
+            !outside.count(var) &&
+            !(avoid && (made.count(var) || deconstructed.count(var)))) {
           return var;
         }
       }

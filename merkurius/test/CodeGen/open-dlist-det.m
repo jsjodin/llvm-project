@@ -4,7 +4,10 @@
 % - through the assignment that a type annotation adds (l1);
 % - for a term that is not used again, whose cells would be holes (unused);
 % - inside a scope, where a hole aliased to the enclosing conjunction's
-%   variable would make that one a hole (scoped).
+%   variable would make that one a hole (scoped);
+% - for a pattern on the left, `L1 - L2 = [1 | D] - D`, two constructions of
+%   one pair, of which one takes the other apart, so that D is the hole, not
+%   L1 or L2 (pattern).
 % mmc has no open terms, so the outputs are checked by hand.
 %
 % RUN: merkc -fopen-types %s -o %t && %t | FileCheck %s --check-prefix=OUTPUT --match-full-lines
@@ -23,7 +26,8 @@
 main(!IO) :-
     annotated(!IO),
     unused(!IO),
-    scoped(!IO).
+    scoped(!IO),
+    pattern(!IO).
 
 :- pred annotated(io::di, io::uo) is det.
 annotated(!IO) :-
@@ -47,3 +51,15 @@ scoped(!IO) :-
     promise_pure ( impure open.write(L : dlist(int), !IO) ),
     io.nl(!IO).
 % OUTPUT-NEXT: [7, 8 | _1] - _1
+
+    % Appending: L2, the first list's hole, is bound to the second list.
+:- pred pattern(io::di, io::uo) is det.
+pattern(!IO) :-
+    L1 - L2 = ([1, 2 | D1] - D1) : dlist(int),
+    M1 - _ = ([3, 4 | D2] - D2) : dlist(int),
+    promise_pure (
+        ( if L2 = M1 then true else io.write_string("bound\n", !IO) ),
+        impure open.write(L1, !IO)
+    ),
+    io.nl(!IO).
+% OUTPUT-NEXT: [1, 2, 3, 4 | _1]
