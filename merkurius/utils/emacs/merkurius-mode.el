@@ -37,10 +37,19 @@
 ;; arguments that go on to another line are one offset in from the line
 ;; of the call. With an offset of 4 this is the layout of Mercury's
 ;; library.
+;;
+;; In a type declaration, `--->' on a line of its own is one offset in,
+;; and a `;' lines up under the `--->'. C-c C-t (`merkurius-format-type')
+;; lays out the declaration at point with one constructor a line:
+;;
+;;   :- type ping_msg
+;;     ---> ping(mailbox(pong_msg))
+;;     ;    finished.
 
 ;;; Code:
 
 (require 'smie)
+(require 'subr-x)
 
 (defgroup merkurius nil
   "Mercury and Merkurius source code."
@@ -586,10 +595,145 @@ an opening bracket."
                   (= (line-number-at-pos) (line-number-at-pos pos)))
            (+ (merkurius--base-column pos) merkurius-indent-offset)))))
 
+;;;; Type declarations
+
+(defun merkurius--type-declaration ()
+  "The start of the type declaration that point is in, out of brackets,
+or nil."
+  (save-excursion
+    (let ((start (merkurius--clause-start)))
+      (and (null (merkurius--enclosing-paren))
+           (progn (goto-char start)
+                  (looking-at ":-[ \t]*\\(solver[ \t]+\\)?type\\_>"))
+           start))))
+
+(defun merkurius--type-separators (start end)
+  "The positions of the `--->', `;' and `where' between START and END that
+are out of brackets, strings and comments, in order, each as (TEXT . POS)."
+  (save-excursion
+    (goto-char start)
+    (let ((depth (nth 0 (syntax-ppss start)))
+          (found nil))
+      (while (re-search-forward "--->\\|;\\|\\_<where\\_>" end t)
+        (let ((ppss (save-excursion (syntax-ppss (match-beginning 0)))))
+          (when (and (= (nth 0 ppss) depth) (not (nth 3 ppss))
+                     (not (nth 4 ppss)))
+            (push (cons (match-string-no-properties 0) (match-beginning 0))
+                  found))))
+      (nreverse found))))
+
+(defun merkurius--indent-type-line ()
+  "The indentation of a line of a type declaration's constructors: `--->'
+one offset in; `;' under the `--->', or one offset in if the `--->' ends
+its line; and the first constructor after such a `--->' two columns
+further, to line up with those after `; '."
+  (save-excursion
+    (back-to-indentation)
+    (let ((start (and (not (looking-at "%"))
+                      (merkurius--type-declaration))))
+      (when start
+        (let* ((arrow (cdr (assoc "--->" (merkurius--type-separators
+                                          start (point)))))
+               (hanging (and arrow
+                             (save-excursion
+                               (goto-char (+ arrow 4))
+                               (skip-chars-forward " \t")
+                               (or (eolp) (looking-at "%"))))))
+          (cond
+           ((looking-at "--->") merkurius-indent-offset)
+           ((not arrow) nil)
+           ((looking-at ";")
+            (if hanging
+                merkurius-indent-offset
+              (save-excursion (goto-char arrow) (current-column))))
+           ((and hanging
+                 (not (looking-at "where\\_>"))
+                 (save-excursion
+                   (forward-comment (- (point)))
+                   (= (point) (+ arrow 4))))
+            (+ merkurius-indent-offset 2))))))))
+
+(defun merkurius-format-type ()
+  "Lays out the type declaration at point with one constructor a line:
+`--->' and `;' one offset in, and the constructors after them in one
+column, as Mercury's library writes them. A `where' part goes on a line
+of its own. A declaration with comments in it is left alone."
+  (interactive)
+  (save-excursion
+    (back-to-indentation)
+    (let ((start (merkurius--type-declaration)))
+      (unless start
+        (user-error "Not in a type declaration"))
+      (goto-char start)
+      (let ((end (save-excursion
+                   (while (not (or (eobp)
+                                   (progn (forward-comment (point-max))
+                                          (merkurius--clause-end-p))))
+                     (if (memq (char-syntax (char-after)) '(?\( ?\"))
+                         (forward-sexp)
+                       (forward-char)))
+                   (point))))
+        (when (save-excursion
+                (goto-char start)
+                (re-search-forward "%\\|/\\*" end t)
+                (let ((ppss (syntax-ppss)))
+                  (nth 4 ppss)))
+          (user-error "The type declaration has comments; lay it out by hand"))
+        (let* ((separators (merkurius--type-separators start end))
+               (arrow (assoc "--->" separators)))
+          (unless arrow
+            (user-error "The type declaration has no `--->'"))
+          (let* ((pieces nil)
+                 (bounds (append separators (list (cons "." end))))
+                 (head (merkurius--squash start (cdr arrow))))
+            ;; Each piece: its separator and its text up to the next one.
+            (while (cdr bounds)
+              (let ((this (car bounds)) (next (cadr bounds)))
+                (push (cons (car this)
+                            (merkurius--squash
+                             (+ (cdr this) (length (car this))) (cdr next)))
+                      pieces))
+              (setq bounds (cdr bounds)))
+            (setq pieces (nreverse pieces))
+            (let ((indent (make-string merkurius-indent-offset ?\s))
+                  (lines (list head)))
+              (dolist (piece pieces)
+                (push (pcase (car piece)
+                        ("--->" (concat indent "---> " (cdr piece)))
+                        (";" (concat indent ";    " (cdr piece)))
+                        (_ (concat indent "where " (cdr piece))))
+                      lines))
+              (delete-region start end)
+              (goto-char start)
+              (insert (mapconcat #'identity (nreverse lines) "\n")))))))))
+
+(defun merkurius--squash (start end)
+  "The text between START and END with its layout outside strings made
+single spaces, or none after an opening bracket or before a closing one,
+and trimmed."
+  (let ((text "") (pos start))
+    (save-excursion
+      (goto-char start)
+      (while (re-search-forward "[ \t\n\f\v]+" end t)
+        (unless (nth 3 (save-excursion (syntax-ppss (match-beginning 0))))
+          (setq text (concat text
+                             (buffer-substring-no-properties
+                              pos (match-beginning 0))
+                             (if (or (memq (char-before (match-beginning 0))
+                                           '(?\( ?\[ ?\{))
+                                     (memq (char-after (match-end 0))
+                                           '(?\) ?\] ?\})))
+                                 ""
+                               " "))
+                pos (match-end 0))))
+      (setq text (concat text (buffer-substring-no-properties pos end))))
+    (string-trim text)))
+
 ;;;; Mode
 
 (defvar merkurius-mode-map
   (let ((map (make-sparse-keymap)))
+    (define-key map (kbd "C-c C-t") #'merkurius-format-type)
     map)
   "Keymap of `merkurius-mode'.")
 
@@ -610,6 +754,7 @@ Indentation is by `merkurius-indent-offset' columns."
               :backward-token #'merkurius--backward-token)
   (add-hook 'smie-indent-functions #'merkurius--clause-start-indent nil t)
   (add-hook 'smie-indent-functions #'merkurius--indent-declaration nil t)
+  (add-hook 'smie-indent-functions #'merkurius--indent-type-line nil t)
   (add-hook 'smie-indent-functions #'merkurius--indent-in-call nil t)
   (add-hook 'smie-indent-functions #'merkurius--indent-try nil t)
   (add-hook 'smie-indent-functions #'merkurius--indent-try-goal nil t)
