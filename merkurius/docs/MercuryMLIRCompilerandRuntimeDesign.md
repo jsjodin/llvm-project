@@ -3464,6 +3464,15 @@ limits until they are lifted. Handles are flat values, so they are mapped into t
   part then sends. Messages are batched, as their latency asks (Latency,
   above), and nothing sends from each lane. Rejected: `send` from each lane,
   which needs `io` in the iterations and contends for the RPC's ports.
+- **No spawn in a region** (decided with the user 2026-12-16). A region is
+  code on a GPU, so a spawn in it, or in what it calls, would be a GPU
+  spawning a process. The GPU code checker reports it in the host compile,
+  so that it is an error whether or not the program is compiled for a GPU,
+  where the region would run on the host (`Semantics/processes/gpu-spawn.m`).
+  Work that spawns is spawned before the region, or is a process kind
+  declared `on gpu`; a GPU process cannot spawn yet either
+  (docs/INPROGRESS.md, Spawning from a GPU process: later), which the
+  checker reports in the same way.
 - **Mailboxes made in a region live as long as it does.** A message that
   arrives after the region has ended goes to a mailbox nobody reads, as for
   a closed mailbox; the generation number tells them apart.

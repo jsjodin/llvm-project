@@ -7,6 +7,7 @@
 //===----------------------------------------------------------------------===//
 
 #include "merkurius/Semantics/check-gpu-code.h"
+#include "merkurius/Parser/parse-tree.h"
 #include "merkurius/Semantics/symbols.h"
 #include "merkurius/Semantics/types.h"
 #include "llvm/ADT/DenseSet.h"
@@ -484,6 +485,15 @@ void GpuCodeChecker::CheckKindMessage(
   }
 }
 
+// Whether a call spawns a process: one of process's spawn predicates, or
+// the spawn$ and spawn_at$ predicates that a process declaration makes for
+// its kind (convert-processes.cpp).
+static bool IsSpawn(const Symbol &symbol) {
+  return (symbol.module == "process" && symbol.name.starts_with("spawn")) ||
+      symbol.name.starts_with(parser::kSpawnPrefix) ||
+      symbol.name.starts_with(parser::kSpawnAtPrefix);
+}
+
 void GpuCodeChecker::Call(const ProcedureBody &body, const Body &goal,
     const Procedure *callee, Context context) {
   bool process{context != Context::Region};
@@ -491,6 +501,23 @@ void GpuCodeChecker::Call(const ProcedureBody &body, const Body &goal,
     return;
   }
   const Symbol &symbol{*callee->symbol};
+  // A target region is code on a GPU, so a spawn in it is a GPU spawning,
+  // the same with a GPU or without one, where the region runs on the host
+  // (design document, "Send and receive in a target region"). A GPU process
+  // cannot spawn yet (docs/INPROGRESS.md, Spawning from a GPU process).
+  // The spawn is not followed, as its predicates make closures and places.
+  if (IsSpawn(symbol)) {
+    if (reported_.insert(Source(goal.tokens).begin()).second) {
+      if (process) {
+        messages_.Say(Source(goal.tokens),
+            "a process kind that runs on a GPU cannot spawn a process yet; spawn it from a process on the host"_err_en_US);
+      } else {
+        messages_.Say(Source(goal.tokens),
+            "a target region runs on a GPU, which cannot spawn a process; spawn it before the region, or run the region's work as a process kind declared on gpu"_err_en_US);
+      }
+    }
+    return;
+  }
   bool send{
       symbol.module == "process" && symbol.name == "send" && symbol.arity == 4};
   bool receive{symbol.module == "process" && symbol.name == "receive" &&
@@ -656,6 +683,10 @@ static void FindCovered(
     if (symbol.module == "process" && symbol.name == "send" &&
         symbol.arity == 4 && goal.arguments.size() >= 2) {
       covered.push_back(goal.arguments[1]);
+    }
+    // A spawn is an error of its own (Call): not its closure or place too.
+    if (IsSpawn(symbol)) {
+      covered.append(goal.arguments.begin(), goal.arguments.end());
     }
   }
   if (goal.lambda) {
