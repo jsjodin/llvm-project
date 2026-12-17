@@ -604,6 +604,9 @@ private:
   llvm::ArrayRef<llvm::StringRef> rigidNames_;
   std::vector<Assignment> assignments_;
   std::vector<const parser::SymName *> names_; // by goal number
+  // By goal number, the variable that a unification with a functor gives
+  // its type, for the types that an ambiguity leaves it.
+  std::vector<std::optional<VarId>> lefts_;
   unsigned goal_{0}; // the goal whose options are tried
   bool tooMany_{false};
   // Open types (design document, "Open terms as built"): whether the module
@@ -3456,6 +3459,7 @@ const Signature &TypeChecker::NewSignature(
 
 void TypeChecker::CheckFunctor(const Unify &unify, const parser::SymName &name) {
   names_[unify.number] = &name;
+  lefts_[unify.number] = unify.left;
   goal_ = unify.number;
   // Name resolution found existentially typed constructors for 'new f'.
   bool constructing{name.name.starts_with("new ")};
@@ -4242,6 +4246,7 @@ ClauseTypes TypeChecker::CheckClauseOnce(const ClauseForm &clause,
   }
   assignments_ = {std::move(initial)};
   names_.assign(clause.goals, nullptr);
+  lefts_.assign(clause.goals, std::nullopt);
   pending_.clear();
   pinned_.clear();
   if (twins_ && clause.nonlocals.size() == clause.goals) {
@@ -4324,6 +4329,9 @@ ClauseTypes TypeChecker::Finish(const ClauseForm &clause,
   // goal's unifications give its most general unifier.
   const Assignment &chosen{assignments_.front()};
   parser::Message *ambiguity{nullptr};
+  // The goals that one term desugars into, such as the cells of a list,
+  // share its source, which is noted once.
+  llvm::DenseSet<const char *> noted;
   for (unsigned goal{0}; goal < clause.goals; ++goal) {
     llvm::SmallVector<const Symbol *, 2> choices;
     bool twinOrNot{false};
@@ -4334,13 +4342,45 @@ ClauseTypes TypeChecker::Finish(const ClauseForm &clause,
       twinOrNot |= a.twins[goal] != chosen.twins[goal];
     }
     if (twinOrNot && choices.size() == 1 && names_[goal] && !failed_) {
+      if (!noted.insert(Source(names_[goal]->tokens).begin()).second) {
+        continue;
+      }
       if (!ambiguity) {
         ambiguity = &messages_->Say(Source(clause.tokens),
             "ambiguous overloading causes type ambiguity"_err_en_US);
       }
-      ambiguity->Attach(Source(names_[goal]->tokens),
-          "%s may be open or not, or take open or ground arguments"_because_en_US,
-          Source(names_[goal]->tokens).ToString());
+      std::string term{Source(names_[goal]->tokens).ToString()};
+      // The term's types, if they differ; a type qualification of one
+      // that has no type variables chooses it.
+      llvm::SmallVector<std::string, 2> types;
+      std::optional<std::string> ground;
+      if (lefts_[goal]) {
+        for (const Assignment &a : assignments_) {
+          std::string text{TypeText(a, VarType(*lefts_[goal]))};
+          if (!llvm::is_contained(types, text)) {
+            types.push_back(text);
+            bool variables{false};
+            ForEachVariable(*Resolve(a, VarType(*lefts_[goal])),
+                [&](unsigned) { variables = true; });
+            if (!variables && !ground) {
+              ground = text;
+            }
+          }
+        }
+      }
+      if (types.size() < 2) {
+        ambiguity->Attach(Source(names_[goal]->tokens),
+            "%s may be open or not, or take open or ground arguments"_because_en_US,
+            term);
+      } else if (ground) {
+        ambiguity->Attach(Source(names_[goal]->tokens),
+            "%s may have type %s; a type qualification chooses one, such as %s : %s"_because_en_US,
+            term, llvm::join(types, " or "), term, *ground);
+      } else {
+        ambiguity->Attach(Source(names_[goal]->tokens),
+            "%s may have type %s; a type qualification chooses one"_because_en_US,
+            term, llvm::join(types, " or "));
+      }
       continue;
     }
     if (choices.size() < 2 || !names_[goal] || failed_) {
