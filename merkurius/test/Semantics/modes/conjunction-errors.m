@@ -61,6 +61,7 @@ function(Y, X) :-
     X = Z + Y,
 % CHECK: [[@LINE-1]]:9: error: in the clause for function(in, out): mode error in the call to func int.+/2: the arguments Z, Y and the result X have insts free, ground, free, which match none of its modes
     Z = W.
+% CHECK: [[@LINE-1]]:9: warning: variable W occurs only once in this scope [-Wsingleton-variables]
 construction(L, H) :-
     L = [H],
 % CHECK: [[@LINE-1]]:9: error: in the clause for construction(out, out): mode error in the unification of L and '[|]'(H, V_2): L has inst free, and '[|]'(H, V_2) has inst unique('[|]'(free, unique([])))
@@ -71,6 +72,7 @@ first_only(X) :-
     w(Y, X),
     w(Z, _).
 last_run(X) :-
+% CHECK: [[@LINE-1]]:10: warning: variable X occurs only once in this scope [-Wsingleton-variables]
     w(Y, _),
 % CHECK: [[@LINE-1]]:5: error: in the clause for last_run(out): mode error: argument 1, X, did not get sufficiently instantiated: its final inst is free, but ground is expected
     Y = 1.

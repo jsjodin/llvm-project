@@ -135,6 +135,9 @@ struct FrontendOptions {
   // -Wno-unselected-message turns off the warning about a mailbox whose
   // receive goals' arms leave out a constructor of its messages.
   bool warnUnselectedMessage{true};
+  // -Wno-singleton-variables turns off the warnings about a variable that
+  // occurs only once in its scope, and an _X that occurs more than once.
+  bool warnSingletonVariables{true};
   // --trace-flag=, for the flag(Name) conditions of trace goals.
   std::vector<std::string> traceFlags;
   // -mllvm, LLVM's command-line options, parsed before any action runs.

@@ -156,6 +156,8 @@ static bool parseFrontendArgs(FrontendOptions &opts, const InputArgList &args) {
   opts.stubUnimplemented = args.hasArg(OPT_fstub_unimplemented);
   opts.warnUnselectedMessage = args.hasFlag(
       OPT_Wunselected_message, OPT_Wno_unselected_message, true);
+  opts.warnSingletonVariables = args.hasFlag(
+      OPT_Wsingleton_variables, OPT_Wno_singleton_variables, true);
   opts.traceFlags = args.getAllArgValues(OPT_trace_flag_EQ);
   opts.llvmArgs = args.getAllArgValues(OPT_mllvm);
   if (const llvm::opt::Arg *arg =

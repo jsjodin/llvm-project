@@ -49,6 +49,7 @@ partial_argument(L) :-
     M = [_ | _],
     L = [M],
     M = [1].
+% CHECK: [[@LINE+1]]:12: warning: variable L occurs only once in this scope [-Wsingleton-variables]
 dead_alias(L) :-
     M = [1 | T],
     _ = M,

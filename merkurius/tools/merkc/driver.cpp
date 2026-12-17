@@ -162,6 +162,10 @@ static void addFrontendOptions(const InputArgList &args, Job &job,
           OPT_Wunselected_message, OPT_Wno_unselected_message)) {
     job.push_back(arg->getAsString(args));
   }
+  if (const llvm::opt::Arg *arg = args.getLastArg(
+          OPT_Wsingleton_variables, OPT_Wno_singleton_variables)) {
+    job.push_back(arg->getAsString(args));
+  }
   for (const llvm::opt::Arg *arg : args.filtered(OPT_trace_flag_EQ)) {
     job.push_back(arg->getAsString(args));
   }

@@ -28,6 +28,7 @@
 #include "merkurius/Semantics/check-pragmas.h"
 #include "merkurius/Semantics/check-purity.h"
 #include "merkurius/Semantics/check-receives.h"
+#include "merkurius/Semantics/check-singletons.h"
 #include "merkurius/Semantics/check-types.h"
 #include "merkurius/Semantics/check-uniqueness.h"
 #include "merkurius/Semantics/desugar.h"
@@ -334,12 +335,14 @@ void Resolve(CompilerInstance &ci, parser::SourceFile &file,
   parser::LexerOptions options;
   options.openMP = ci.getLangOpts().openMP;
   r.tokens = parser::Lex(file, options, r.messages);
-  r.tree = &semantics::ExpandProcesses(
-      semantics::DropNestedSubmodules(
-          parser::ConvertFile(r.tokens, r.arena, r.messages,
-              parser::TermReader::defaultMaxDepth, ReaderOptionsOf(ci)),
-          r.tokens, r.arena, r.messages),
-      r.tokens, r.arena, r.messages);
+  const parser::ParseTree &parsed{semantics::DropNestedSubmodules(
+      parser::ConvertFile(r.tokens, r.arena, r.messages,
+          parser::TermReader::defaultMaxDepth, ReaderOptionsOf(ci)),
+      r.tokens, r.arena, r.messages)};
+  if (ci.getFrontendOpts().warnSingletonVariables) {
+    semantics::CheckSingletons(parsed, r.tokens, r.messages);
+  }
+  r.tree = &semantics::ExpandProcesses(parsed, r.tokens, r.arena, r.messages);
   r.form = &semantics::Desugar(*r.tree, r.tokens, r.semanticArena, r.messages);
   r.loader = std::make_unique<semantics::ModuleLoader>(ci.getAllSources(),
       ci.getFrontendOpts().libraryDirectory, r.messages,

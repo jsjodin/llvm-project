@@ -7,6 +7,7 @@ add_merkurius_library(MerkuriusSemantics
   check-pragmas.cpp
   check-purity.cpp
   check-receives.cpp
+  check-singletons.cpp
   check-types.cpp
   check-uniqueness.cpp
   desugar.cpp

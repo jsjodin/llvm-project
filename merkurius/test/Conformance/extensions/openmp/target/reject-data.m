@@ -36,6 +36,7 @@ copied_to(!A) :-
     %$omp target data map(to: A)
     set_first(!A).
 % CHECK: reject-data.m:[[@LINE-2]]:5: error: the goal of the target data directive updates A, whose map type does not copy it back; use tofrom or from
+% CHECK: reject-data.m:[[@LINE+1]]:11: warning: variable B occurs only once in this scope [-Wsingleton-variables]
 unused(A, B, X) :-
     %$omp target data map(to: A) map(to: B)
     first(A, X).

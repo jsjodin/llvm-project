@@ -60,6 +60,12 @@ def Wunselected_message : Flag<["-"], "Wunselected-message">,
 def Wno_unselected_message : Flag<["-"], "Wno-unselected-message">,
   HelpText<"Do not warn about a mailbox whose receive goals' arms leave out "
            "a constructor of its messages">;
+def Wsingleton_variables : Flag<["-"], "Wsingleton-variables">,
+  HelpText<"Warn about a variable that occurs only once in its scope, or "
+           "one whose name starts with _ that occurs more than once (the "
+           "default)">;
+def Wno_singleton_variables : Flag<["-"], "Wno-singleton-variables">,
+  HelpText<"Do not warn about singleton variables">;
 def fstub_unimplemented : Flag<["-"], "fstub-unimplemented">,
   HelpText<"Give a procedure that code generation cannot make yet a body "
            "that reports it at run time, rather than report it; for "
