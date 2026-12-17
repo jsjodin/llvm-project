@@ -7,7 +7,10 @@
 %   variable would make that one a hole (scoped);
 % - for a pattern on the left, `L1 - L2 = [1 | D] - D`, two constructions of
 %   one pair, of which one takes the other apart, so that D is the hole, not
-%   L1 or L2 (pattern).
+%   L1 or L2 (pattern);
+% - for a new output assigned in a then part, whose condition takes a ground
+%   element out of an open list: the condition takes it before the output is
+%   made a hole, so the assignment stays one (dequeue).
 % mmc has no open terms, so the outputs are checked by hand.
 %
 % RUN: merkc -fopen-types %s -o %t && %t | FileCheck %s --check-prefix=OUTPUT --match-full-lines
@@ -19,7 +22,7 @@
 :- import_module io.
 :- pred main(io::di, io::uo) is det.
 :- implementation.
-:- import_module list, open, pair.
+:- import_module list, open, pair, require.
 
 :- type dlist(T) == open(pair(list(T), list(T))).
 
@@ -27,7 +30,8 @@ main(!IO) :-
     annotated(!IO),
     unused(!IO),
     scoped(!IO),
-    pattern(!IO).
+    pattern(!IO),
+    queue(!IO).
 
 :- pred annotated(io::di, io::uo) is det.
 annotated(!IO) :-
@@ -63,3 +67,33 @@ pattern(!IO) :-
     ),
     io.nl(!IO).
 % OUTPUT-NEXT: [1, 2, 3, 4 | _0]
+
+:- type queue(T) == pair(open(list(T)), open(list(T))).
+
+:- pred enqueue(T::ia, queue(T)::ia, queue(T)::oa) is det.
+enqueue(X, Front - Hole, Front - NewHole) :-
+    promise_pure (
+        ( if Hole = [X | NewHole] then true
+        else unexpected($pred, "hole bound") )
+    ).
+
+:- pred dequeue(T::out, queue(T)::ia, queue(T)::oa) is det.
+dequeue(X, Front - Hole, Rest - Hole) :-
+    promise_pure (
+        ( if Front = [X1 | Rest0] then
+            X = X1,
+            Rest = Rest0
+        else
+            unexpected($pred, "empty")
+        )
+    ).
+
+:- pred queue(io::di, io::uo) is det.
+queue(!IO) :-
+    Q0 = (D - D) : queue(int),
+    enqueue(5, Q0, Q1),
+    enqueue(6, Q1, Q2),
+    dequeue(X, Q2, Q3),
+    dequeue(Y, Q3, _),
+    io.write_line({X, Y}, !IO).
+% OUTPUT-NEXT: {5, 6}

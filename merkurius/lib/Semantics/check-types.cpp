@@ -463,6 +463,7 @@ private:
     bool ambiguous;
   };
   Inferred InferPass(const Symbol &, llvm::ArrayRef<const ClauseForm *>);
+  void WarnMisspelled(const SemanticForm &, const Undeclared &);
   const Type *Generalization(const Type *, const Type *,
       std::map<std::pair<const Type *, const Type *>, unsigned> &);
   Signature General(const Symbol &, unsigned arity);
@@ -5060,6 +5061,43 @@ void TypeChecker::ComputeSuperclasses(const ModuleSymbols &symbols) {
   }
 }
 
+// A clause of a predicate or function without a declaration, whose name is
+// a near miss of one of the module's that is declared and has no clauses, of
+// the same kind and arity, is most likely a misspelling: its inferred type
+// leads to type errors at its calls, far from the cause, and the declared
+// one's "has no clauses" comes only after type checking. A warning, as the
+// declared one may be a foreign_proc's, which this pass does not see.
+void TypeChecker::WarnMisspelled(
+    const SemanticForm &form, const Undeclared &undeclared) {
+  if (undeclared.empty()) {
+    return;
+  }
+  llvm::DenseSet<const Symbol *> defined;
+  for (const ClauseForm *clause : form.clauses) {
+    if (const Symbol *definition{Definition(*clause)}) {
+      defined.insert(definition);
+    }
+  }
+  for (const auto &[symbol, clauses] : undeclared) {
+    for (const Symbol *declared : resolution_.module().symbols()) {
+      if (declared->kind != symbol->kind || declared->arity != symbol->arity ||
+          declared->owner || defined.contains(declared) ||
+          std::holds_alternative<std::monostate>(declared->declaration) ||
+          declared->name.size() < 3 || symbol->name.size() < 3 ||
+          declared->name.edit_distance(symbol->name) > 2) {
+        continue;
+      }
+      bool function{symbol->kind == SymbolKind::Function};
+      const char *kind{function ? "function" : "predicate"};
+      messages_->Say(Source(clauses.front()->tokens),
+          "%s %s/%u has clauses but no declaration, and %s %s/%u is declared but has no clauses; is one of the names misspelled?"_warn_en_US,
+          kind, symbol->name.str(), symbol->arity, kind,
+          declared->name.str(), declared->arity);
+      break;
+    }
+  }
+}
+
 void TypeChecker::Run(const SemanticForm &form) {
   const ModuleSymbols *open{resolution_.Module("open")};
   if (options_.openTypes && resolution_.module().name() == "open") {
@@ -5123,6 +5161,7 @@ void TypeChecker::Run(const SemanticForm &form) {
           symbol->arity, function ? "func" : "pred");
     }
   }
+  WarnMisspelled(form, undeclared);
   Infer(undeclared);
   for (const ClauseForm *clause : form.clauses) {
     result_.clauses_.push_back(CheckClause(*clause, false));

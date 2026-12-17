@@ -2001,6 +2001,8 @@ private:
   void WakeChanged(ConjunctionRun &);
   VarId FirstWaitedVar(const Waiting &);
   bool Consequence(const Waiting &, const ConjunctionRun &);
+  void RetryWithGroundOutputs(ConjunctionRun &);
+  bool WaitsOnlyInside(const ConjunctionRun &);
   void WakeAll(ConjunctionRun &);
   Result CheckUnify(const Unify &, const Goal &, InstMap &, const Live &);
   // Open types (design document, "Open terms as built").
@@ -3230,6 +3232,33 @@ void ProcedureChecker::WakeChanged(ConjunctionRun &state) {
   state.agenda.insert(state.agenda.begin(), woken.begin(), woken.end());
 }
 
+// Lets a get_structure take a ground argument out of its field, which fails
+// if that is unbound, and retries the waiting goals.
+void ProcedureChecker::RetryWithGroundOutputs(ConjunctionRun &state) {
+  state.groundOutputs = true;
+  state.triedGroundOutputs = true;
+  std::vector<Waiting> still;
+  for (Waiting &w : state.waiting) {
+    if (state.kept.count(NumberOf(w.goal))) {
+      still.push_back(std::move(w));
+    } else {
+      state.agenda.push_back(w.goal);
+    }
+  }
+  state.waiting = std::move(still);
+}
+
+// Whether a waiting goal waits only for variables that are its own, not
+// among its nonlocals, so that no other goal can bind them.
+bool ProcedureChecker::WaitsOnlyInside(const ConjunctionRun &state) {
+  return llvm::any_of(state.waiting, [&](const Waiting &w) {
+    llvm::ArrayRef<VarId> nonlocals{form_->nonlocals[NumberOf(w.goal)]};
+    return !w.error.never && !w.error.waits.empty() &&
+        llvm::none_of(w.error.waits,
+            [&](VarId var) { return llvm::is_contained(nonlocals, var); });
+  });
+}
+
 // Whether a waiting goal waits only for free variables that another waiting
 // goal has but does not wait for, so that it would bind them.
 bool ProcedureChecker::Consequence(
@@ -3331,6 +3360,16 @@ ProcedureChecker::Result ProcedureChecker::Conjunction(const Goal &conj,
       }
       state.waiting = std::move(still);
       continue;
+    } else if (!state.triedGroundOutputs && WaitsOnlyInside(state)) {
+      // A goal that waits only for variables of its own, as a condition's
+      // get_structure for a ground element, which no goal of this
+      // conjunction can bind and a fresh variable cannot help, takes its
+      // ground outputs before a variable is made fresh: else the fresh
+      // variable would be one that the goal could have bound, as the
+      // output EH in `( if LH = [X | EH0] then EH = EH0 else ... )`, making
+      // the goal's assignment of it a binding, which can fail.
+      RetryWithGroundOutputs(state);
+      continue;
     } else if (std::optional<VarId> var{FreshVariable(state)}) {
       // No goal can run: a variable of an open type that one waits for
       // becomes a fresh unbound variable, and the goals that wait for it
@@ -3343,17 +3382,7 @@ ProcedureChecker::Result ProcedureChecker::Conjunction(const Goal &conj,
     } else if (!state.triedGroundOutputs && !state.waiting.empty()) {
       // Still none: a get_structure may take a ground argument out of its
       // field, which fails if that is unbound.
-      state.groundOutputs = true;
-      state.triedGroundOutputs = true;
-      std::vector<Waiting> still;
-      for (Waiting &w : state.waiting) {
-        if (state.kept.count(NumberOf(w.goal))) {
-          still.push_back(std::move(w));
-        } else {
-          state.agenda.push_back(w.goal);
-        }
-      }
-      state.waiting = std::move(still);
+      RetryWithGroundOutputs(state);
       continue;
     } else {
       if (barrier && state.next < goals.size() && IsImpure(goals[state.next])) {
