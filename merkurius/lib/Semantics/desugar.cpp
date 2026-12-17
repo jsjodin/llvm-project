@@ -356,7 +356,8 @@ private:
   // The head's arguments and, for a DCG rule, its implicit ones; and the
   // clause, once its body is desugared into `goals`.
   void Head(llvm::ArrayRef<const parser::ModedTerm *> arguments,
-      const parser::ModedTerm *result, Goals &goals);
+      const parser::ModedTerm *result, Goals &goals,
+      bool lambdaResult = false);
   void DcgHead(TokenRange);
   const ClauseForm *Finish(TokenRange, parser::PredOrFunc,
       const parser::SymName *, Goals &goals,
@@ -1426,7 +1427,7 @@ void ClauseDesugarer::AddHead(VarId id, TokenRange range, Goals &goals) {
 }
 
 void ClauseDesugarer::Head(llvm::ArrayRef<const parser::ModedTerm *> arguments,
-    const parser::ModedTerm *result, Goals &goals) {
+    const parser::ModedTerm *result, Goals &goals, bool lambdaResult) {
   // A state variable that the head names as !X, !.X or !:X is in scope in
   // the whole clause. Its first version is the head's !.X; its last is the
   // head's !:X, which is filled in after the body.
@@ -1450,7 +1451,10 @@ void ClauseDesugarer::Head(llvm::ArrayRef<const parser::ModedTerm *> arguments,
   }
   // A head argument that is a variable not already among the head's stays
   // as it is; any other becomes a fresh variable, unified with the
-  // argument at the start of the body.
+  // argument at the start of the body. So does a lambda expression's
+  // result: only its arguments are its own (manual, "Lambda expressions"),
+  // and quantification makes the head's variables local, so a result that
+  // occurs outside it must not be among them.
   for (const parser::ModedTerm *moded : arguments) {
     if (const parser::StateVar * state{HeadStateVar(*moded)}) {
       if (state->kind != parser::StateVarKind::Next) {
@@ -1461,7 +1465,8 @@ void ClauseDesugarer::Head(llvm::ArrayRef<const parser::ModedTerm *> arguments,
         head_.push_back(unfilled);
       }
     } else if (const auto *var{
-                   std::get_if<const parser::Variable *>(&moded->term)}) {
+                   std::get_if<const parser::Variable *>(&moded->term)};
+               var && !(lambdaResult && moded == result)) {
       AddHead(ProgramVar(**var), moded->tokens, goals);
     } else {
       VarId fresh{Fresh(moded->tokens)};
@@ -1858,7 +1863,7 @@ const Lambda *ClauseDesugarer::DesugarLambda(const parser::Lambda &lambda) {
   // The body is not under the goal's annotation.
   parser::Purity savedAnnotation{annotation_};
   annotation_ = parser::Purity::Pure;
-  Head(arguments, lambda.result, goals);
+  Head(arguments, lambda.result, goals, true);
   llvm::SmallVector<std::optional<parser::Mode>, 4> modes;
   for (const parser::ModedTerm *argument : arguments) {
     modes.push_back(argument->mode);

@@ -471,10 +471,14 @@ TEST(DesugarTest, Lambdas) {
   EXPECT_EQ(shadowed.messages, V{"variable X has overlapping scopes"});
   // A function's result is its last argument; arguments that are not
   // variables are unified at the start of the body, as in a clause head.
+  // So is a result that is a variable, which is not the lambda's own
+  // (manual, "Lambda expressions").
   EXPECT_EQ(Form("p(F) :- F = (func([H | _]) = H).\n"),
       "Predicate p(F)\n"
-      "| Unify #1 F = func($1) = (H)\n"
-      "| | Unify #0 $1 = [H | _$3]\n");
+      "| Unify #3 F = func($1) = ($4)\n"
+      "| | Conj #2\n"
+      "| | | Unify #0 $1 = [H | _$3]\n"
+      "| | | Unify #1 $4 = H\n");
   // The state variables outside may be read; those that the head names
   // are the lambda's own.
   EXPECT_EQ(Form("p(!S, F) :- F = (pred(!.S::in, !:S::out) is det :- "
