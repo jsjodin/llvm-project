@@ -1,0 +1,10 @@
+process-notag-free.m's worker spawned on the machine's GPU: the sum comes
+back in its notag, and the array that box(A) moves to the host is whole.
+No device memory is left once it ends.
+REQUIRES: amdgpu-gpu
+
+RUN: merkc -O2 -fprocess-declarations --offload-arch=%offload-arch %libomp-flags %S/process-notag-free.m -o %t2
+RUN: %gpu-env MERK_CHECK_DEVICE_MEMORY=1 timeout -k 1 60 %t2 gpu > %t.out 2>&1
+RUN: FileCheck %S/process-notag-free.m --match-full-lines --strict-whitespace < %t.out
+RUN: FileCheck %s --match-full-lines < %t.out
+CHECK:Merkurius runtime: 0 chunks of the devices' arenas and 0 rings are allocated

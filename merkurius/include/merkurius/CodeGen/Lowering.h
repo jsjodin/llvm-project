@@ -18,6 +18,7 @@
 #include "merkurius/Dialect/Merk/IR/MerkDialect.h"
 #include "mlir/IR/BuiltinOps.h"
 #include "llvm/ADT/STLFunctionalExtras.h"
+#include "llvm/ADT/StringSet.h"
 #include "llvm/IR/LLVMContext.h"
 #include "llvm/IR/Module.h"
 #include "llvm/Support/CodeGen.h"
@@ -44,8 +45,11 @@ void OutlineNondeterminism(mlir::ModuleOp);
 // Puts a merk.free after the last use of each cell, array and string that
 // a GPU process's code makes or receives, where it can tell (Frees.cpp).
 // False, after reporting it, if a group-private array may outlive its
-// iteration of its loop.
-bool FreeAtLastUse(mlir::ModuleOp);
+// iteration of its loop. The types that are their one field (a notag:
+// one constructor of one argument) are the module's merk.type_defs', or
+// `noTag` when lowering has already made the type_defs layouts.
+bool FreeAtLastUse(
+    mlir::ModuleOp, const llvm::StringSet<> *noTag = nullptr);
 
 // Puts a merk.live before each safepoint (Liveness.cpp).
 void MarkSafepoints(mlir::ModuleOp);

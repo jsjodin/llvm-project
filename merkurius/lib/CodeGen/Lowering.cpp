@@ -6879,7 +6879,14 @@ llvm::LogicalResult Lowerer::Lower() {
   }
   // A GPU process's values, which nothing collects, are freed at their last
   // use; before the pass below, which knows nothing of merk.free.
-  if (kernels_ && !FreeAtLastUse(module_)) {
+  // Layouts made the type_defs layouts, and erased them.
+  llvm::StringSet<> noTag;
+  for (const auto &[name, layout] : layouts_) {
+    if (layout.kind == TermLayout::Kind::NoTag) {
+      noTag.insert(name);
+    }
+  }
+  if (kernels_ && !FreeAtLastUse(module_, &noTag)) {
     return llvm::failure();
   }
   LastCallModuloConstructor(module_, [this](mlir::Type type,

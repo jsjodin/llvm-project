@@ -2080,10 +2080,13 @@ bool ClearOwnedInputs(llvm::ArrayRef<merk::ProcOp> procs,
   return any;
 }
 
-bool FreeAtLastUse(mlir::ModuleOp module) {
+bool FreeAtLastUse(mlir::ModuleOp module, const llvm::StringSet<> *given) {
   llvm::SmallVector<merk::ProcOp> procs{
       llvm::to_vector(module.getOps<merk::ProcOp>())};
   llvm::StringSet<> noTag;
+  if (given) {
+    noTag = *given;
+  }
   for (auto def : module.getOps<merk::TypeDefOp>()) {
     auto constructors{def.getConstructors()};
     if (constructors.size() == 1 &&
