@@ -1,19 +1,13 @@
 % Receive goals that a process kind that runs on a GPU cannot make yet
 % (docs/INPROGRESS.md, Concurrency in merk, step 1). The device's runtime
 % keeps at most 8 cases of one receive (device.cpp, kMostSelectCases), one
-% for each mailbox, as desugaring makes a mailbox's selects one case. A
-% selected message that holds an array or a cell may be in what its case
-% gives, which the merk.free pass does not follow, so only words and flat
-% records are selected (Lowering.cpp, CheckSelects;
-% Inputs/process_gpu_select_array.m). On the host, neither is an error.
+% for each mailbox, as desugaring makes a mailbox's selects one case. On
+% the host, it is not an error.
 %
 % REQUIRES: amdgpu-registered-target
 % RUN: not merkc -fc1 -freceive-goal -fprocess-declarations -Wno-unselected-message -fprocess-kernels -triple amdgpu10.30-amd-amdhsa -emit-llvm %s -o /dev/null 2>&1 \
 % RUN:   | FileCheck %s --implicit-check-not=error:
-% RUN: not merkc -fc1 -freceive-goal -fprocess-declarations -Wno-unselected-message -fprocess-kernels -triple amdgpu10.30-amd-amdhsa -emit-llvm %S/Inputs/process_gpu_select_array.m -o /dev/null 2>&1 \
-% RUN:   | FileCheck %s --check-prefix=ARRAY --implicit-check-not=error:
 % RUN: merkc -fc1 -freceive-goal -fprocess-declarations -Wno-unselected-message -emit-llvm %s -o /dev/null
-% RUN: merkc -fc1 -freceive-goal -fprocess-declarations -Wno-unselected-message -emit-llvm %S/Inputs/process_gpu_select_array.m -o /dev/null
 
 :- module process_gpu_select_errors.
 :- interface.
@@ -44,5 +38,3 @@ main(!IO) :-
     new_mailbox(Report, !IO),
     spawn(gpu(0), nine(Report, Report, Report, Report, Report, Report,
         Report, Report), _, !IO).
-
-% ARRAY: process_gpu_select_array.m:12:5: error: 'merk.select' op not yet implemented: selecting messages that hold arrays or cells in a GPU process

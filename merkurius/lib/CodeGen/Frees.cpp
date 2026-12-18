@@ -136,6 +136,17 @@ struct Step {
 using Path = llvm::SmallVector<Step, 2>;
 using Paths = llvm::SmallVector<Path>;
 
+// The index of a path's last step that is no field but a functor that the
+// block its other steps reach may have: a shape's paths say so of each
+// block freed through it whose functors are known, so that parts of a
+// result that disagree on what a cell holds can still be told apart
+// (MergeShape). Frees follow only the other paths (PathsOf).
+constexpr unsigned kFunctorMarker{~0u};
+
+bool IsMarker(const Path &path) {
+  return path.back().index == kFunctorMarker;
+}
+
 // For each functor that a value may have, the paths to the blocks it holds
 // that are freed through it; none if what it may be is not known.
 using Functors = llvm::SmallVector<std::pair<merk::FunctorAttr, Paths>>;
@@ -411,6 +422,7 @@ private:
   void VisitBranches(mlir::Operation *, llvm::ArrayRef<mlir::Region *>);
   void VisitCall(merk::CallOp);
   void VisitForeignCall(merk::ForeignCallOp);
+  void VisitSelect(merk::SelectOp);
   // For each result of the call, the owned input of its callee that it
   // gives back in its place, or -1: a whole value whose blocks, which may
   // be several, as a branch's, are the procedure's own.
@@ -420,7 +432,9 @@ private:
 
   bool HiddenContained(mlir::Value) const;
   Shape ShapeOf(mlir::Value) const;
-  Paths PathsOf(mlir::Value) const;
+  // The paths of the blocks freed through the value, the inner ones first;
+  // with `markers`, also the functors of each block that are known.
+  Paths PathsOf(mlir::Value, bool markers = false) const;
 
   class Holds;
   // Where a class's blocks are freed: after their last use on each path,
@@ -472,6 +486,10 @@ private:
   llvm::DenseSet<mlir::Value> successors_;
   // Each such result, with the input it replaces.
   llvm::SmallVector<std::pair<mlir::Value, mlir::Value>> replaces_;
+  // Each new cell that holds an argument of the caller's, with the
+  // argument, which are not joined (Visit, merk.construct): a result that
+  // is the cell holds the argument, and the argument is kept if the cell is.
+  llvm::SmallVector<std::pair<mlir::Value, mlir::Value>> heldArgs_;
 };
 
 mlir::Value Analysis::Find(mlir::Value value) {
@@ -752,6 +770,83 @@ llvm::SmallVector<llvm::SmallVector<unsigned, 2>> Analysis::HandOver(
   return successors;
 }
 
+// A GPU process's select (merk.select with messages): each case's message
+// is its received block, a new one, null when another case is selected, or
+// a word that holds none; what it gives is what the case's matcher gives
+// for the message, as the matcher's summary says. The mailboxes are only
+// read.
+void Analysis::VisitSelect(merk::SelectOp select) {
+  auto messages{select.getMessages()};
+  if (messages.empty()) {
+    EscapeOperands(select);
+    UnknownResults(select);
+    return;
+  }
+  auto kinds{select.getRingKinds()};
+  for (auto [index, message] : llvm::enumerate(messages)) {
+    if (!MayHold(message.getType())) {
+      continue;
+    }
+    if (kinds[index] != 0 && IsHeap(message.getType())) {
+      Track(message, Origin::Alloc, message);
+    } else {
+      Track(message, Origin::Static);
+    }
+  }
+  mlir::Value result{select.getWord()};
+  bool fresh{true}, pending{false}, unknown{false};
+  llvm::SmallVector<mlir::Value> holds;
+  mlir::OperandRange captured{select.getCaptured()};
+  std::size_t at{0};
+  for (auto [index, matcher] : llvm::enumerate(select.getMatchers())) {
+    auto count{static_cast<std::size_t>(select.getCapturedCounts()[index])};
+    llvm::SmallVector<mlir::Value> inputs{captured.slice(at, count)};
+    at += count;
+    inputs.push_back(messages[index]);
+    auto symbol{mlir::dyn_cast<mlir::FlatSymbolRefAttr>(matcher)};
+    auto it{symbol ? summaries_.find(symbol.getValue()) : summaries_.end()};
+    if (it == summaries_.end() || it->second.results.size() != 1) {
+      unknown = true;
+      for (mlir::Value input : inputs) {
+        Escape(input);
+      }
+      continue;
+    }
+    const Summary &summary{it->second};
+    for (auto [arg, input] : llvm::enumerate(inputs)) {
+      if (arg < summary.kept.size() && summary.kept[arg]) {
+        Escape(input);
+      }
+    }
+    const ResultSummary &given{summary.results[0]};
+    if (!given.determined) {
+      pending = true;
+    } else if (given.unknown) {
+      unknown = true;
+    } else {
+      fresh = fresh && given.fresh;
+      for (unsigned arg : given.args) {
+        holds.push_back(inputs[arg]);
+      }
+    }
+  }
+  if (!MayHold(result.getType())) {
+    return;
+  }
+  if (unknown) {
+    Track(result, Origin::Unknown);
+  } else if (pending) {
+    Track(result, Origin::Pending);
+  } else if (fresh && IsHeap(result.getType())) {
+    Track(result, Origin::Alloc, result);
+  } else {
+    Track(result, Origin::Alias);
+  }
+  for (mlir::Value held : holds) {
+    Join(result, held);
+  }
+}
+
 void Analysis::VisitForeignCall(merk::ForeignCallOp call) {
   llvm::StringRef callee{call.getCallee()};
   // A send copies its message, or stops the program for a team mailbox
@@ -808,7 +903,17 @@ void Analysis::Visit(mlir::Operation *op) {
         continue;
       }
       mlir::Value value{yield ? yield.getValues()[index] : mlir::Value{}};
-      if (value && Tracked(value)) {
+      mlir::Value id{value && Tracked(value) ? IdOf(value) : mlir::Value{}};
+      if (id && OriginOf(id) == Origin::Alloc && IsHeap(id.getType()) &&
+          IsHeap(argument.getType()) &&
+          ite.getCondition().isAncestor(id.getParentRegion()) &&
+          !yieldedInto_.count(id)) {
+        // A block that the condition made, as a select's message: the then
+        // part's, which can name it, as the code after the condition cannot.
+        Track(argument, Origin::Alloc, argument);
+        yieldedInto_[id] = argument;
+        Join(argument, value);
+      } else if (value && Tracked(value)) {
         Track(argument,
             OriginOf(value) == Origin::Static ? Origin::Static : Origin::Alias);
         Join(argument, value);
@@ -833,8 +938,9 @@ void Analysis::Visit(mlir::Operation *op) {
   if (auto construct{mlir::dyn_cast<merk::ConstructOp>(op)}) {
     mlir::Value term{construct.getTerm()};
     if (!mlir::isa<merk::TermType>(term.getType())) {
-      // A record by value holds no block.
-      EscapeOperands(op);
+      // A record by value holds no block, nor do its fields: numbers,
+      // enumerations and records (Records.h), so it keeps none of what it
+      // is made of, as an enumeration taken out of a cell.
       return;
     }
     if (noTag_.contains(mlir::cast<merk::TermType>(term.getType()).getName())) {
@@ -859,7 +965,17 @@ void Analysis::Visit(mlir::Operation *op) {
     Track(term,
         construct.getArguments().empty() ? Origin::Static : Origin::Alloc,
         construct.getArguments().empty() ? mlir::Value{} : term);
+    mlir::Block &entry{merk::ProcOp{proc_}.getBody().front()};
     for (mlir::Value argument : construct.getArguments()) {
+      // A cell that holds an argument the caller keeps, as a message that
+      // holds the process's mailbox, is not kept for it: nothing here frees
+      // the argument, so the cell is freed after its last use, unless it is
+      // returned or kept itself, which the summary says of the argument.
+      if (Tracked(argument) && OriginOf(argument) == Origin::Arg &&
+          !IsOwnedArgument(argument, entry)) {
+        heldArgs_.push_back({term, argument});
+        continue;
+      }
       Join(term, argument);
     }
     return;
@@ -882,6 +998,10 @@ void Analysis::Visit(mlir::Operation *op) {
       } else if (Tracked(term) && type) {
         Track(field, Origin::Part);
         Join(field, term);
+      } else if (mlir::isa<merk::RecordType>(term.getType())) {
+        // A flat record by value holds no block: its fields are numbers,
+        // enumerations and records (Records.h).
+        Track(field, Origin::Static);
       } else {
         Track(field, Origin::Unknown);
       }
@@ -997,6 +1117,10 @@ void Analysis::Visit(mlir::Operation *op) {
     VisitForeignCall(call);
     return;
   }
+  if (auto select{mlir::dyn_cast<merk::SelectOp>(op)}) {
+    VisitSelect(select);
+    return;
+  }
   if (auto store{mlir::dyn_cast<mlir::LLVM::StoreOp>(op)}) {
     VisitStore(store);
     return;
@@ -1042,6 +1166,12 @@ bool Analysis::Escapes(mlir::Value value) {
         grew |= classes.insert(Find(successor)).second;
       }
     }
+    // The cells that hold it.
+    for (auto [cell, argument] : heldArgs_) {
+      if (classes.contains(Find(argument))) {
+        grew |= classes.insert(Find(cell)).second;
+      }
+    }
   }
   for (mlir::Value escaping : escaping_) {
     if (classes.contains(Find(escaping))) {
@@ -1084,7 +1214,12 @@ Summary Analysis::Summarize() {
   mlir::Block &entry{proc_.getBody().front()};
   for (auto [index, argument] : llvm::enumerate(entry.getArguments())) {
     if (Tracked(argument)) {
-      summary.kept[index] = escaping.contains(Find(argument));
+      summary.kept[index] = escaping.contains(Find(argument)) ||
+          llvm::any_of(heldArgs_, [&](const auto &held) {
+            return Find(held.second) == Find(argument) &&
+                (escaping.contains(Find(held.first)) ||
+                    unknown.contains(Find(held.first)));
+          });
     }
   }
   llvm::SmallVector<merk::SucceedOp> succeeds;
@@ -1122,6 +1257,12 @@ Summary Analysis::Summarize() {
         if (behind.contains(Find(successor)) && Tracked(input)) {
           grew |= behind.insert(Find(input)).second;
         }
+      }
+    }
+    // The arguments that its cells hold.
+    for (auto [cell, argument] : heldArgs_) {
+      if (behind.contains(Find(cell))) {
+        behind.insert(Find(argument));
       }
     }
     bool replacesArgs{false};
@@ -1397,14 +1538,43 @@ bool Analysis::CheckOwnedInputs(Owned &owned) const {
   return changed;
 }
 
+// Whether a use gives the value nowhere: a branch's yield of it as a
+// result that nothing uses, as code generation yields a part's variables.
+static bool DeadYield(mlir::OpOperand &use) {
+  auto yield{mlir::dyn_cast<merk::YieldOp>(use.getOwner())};
+  if (!yield) {
+    return false;
+  }
+  mlir::Operation *parent{yield->getParentOp()};
+  if (auto ite{mlir::dyn_cast<merk::IteOp>(parent)};
+      ite && yield->getParentRegion() == &ite.getCondition()) {
+    return false;
+  }
+  if (!mlir::isa<merk::IteOp, merk::SwitchOp>(parent)) {
+    return false;
+  }
+  unsigned index{use.getOperandNumber()};
+  return index < parent->getNumResults() &&
+      parent->getResult(index).use_empty();
+}
+
 // A new block that is stored in one cell and used nowhere else, which is
 // freed through it.
 bool Analysis::HiddenContained(mlir::Value value) const {
-  if (OriginOf(value) != Origin::Alloc || IdOf(value) != value ||
-      !value.hasOneUse()) {
+  if (OriginOf(value) != Origin::Alloc || IdOf(value) != value) {
     return false;
   }
-  auto construct{mlir::dyn_cast<merk::ConstructOp>(*value.getUsers().begin())};
+  merk::ConstructOp construct;
+  for (mlir::OpOperand &use : value.getUses()) {
+    if (DeadYield(use)) {
+      continue;
+    }
+    auto user{mlir::dyn_cast<merk::ConstructOp>(use.getOwner())};
+    if (!user || construct) {
+      return false;
+    }
+    construct = user;
+  }
   if (!construct) {
     return false;
   }
@@ -1412,7 +1582,184 @@ bool Analysis::HiddenContained(mlir::Value value) const {
   return type && !noTag_.contains(type.getName());
 }
 
+namespace {
+// A shape's paths under one functor as a tree: each block freed through the
+// value, and the value itself, with the functors it may have, if `known`,
+// and for each, the fields whose blocks are freed through it.
+struct ShapeCell;
+struct ShapeNode {
+  bool known{false};
+  std::vector<ShapeCell> cells;
+};
+struct ShapeCell {
+  Step step;
+  std::vector<std::pair<unsigned, ShapeNode>> hidden;
+};
+} // namespace
+
+static ShapeCell &CellOf(ShapeNode &node, const Step &step) {
+  for (ShapeCell &cell : node.cells) {
+    if (cell.step.functor == step.functor) {
+      if (cell.step.fields.empty()) {
+        cell.step.fields = step.fields;
+      }
+      return cell;
+    }
+  }
+  node.cells.push_back({step, {}});
+  return node.cells.back();
+}
+
+static ShapeNode &HiddenOf(ShapeCell &cell, unsigned index) {
+  for (auto &[at, node] : cell.hidden) {
+    if (at == index) {
+      return node;
+    }
+  }
+  cell.hidden.push_back({index, ShapeNode{}});
+  return cell.hidden.back().second;
+}
+
+static ShapeNode TreeOf(merk::FunctorAttr functor, const Paths &paths) {
+  ShapeNode top;
+  top.known = true;
+  CellOf(top, Step{functor, kFunctorMarker, {}});
+  for (const Path &path : paths) {
+    ShapeNode *node{&top};
+    for (const Step &step : path) {
+      if (step.index == kFunctorMarker) {
+        node->known = true;
+        CellOf(*node, step);
+        break;
+      }
+      node = &HiddenOf(CellOf(*node, step), step.index);
+    }
+  }
+  return top;
+}
+
+static bool SameNodes(const ShapeNode &a, const ShapeNode &b) {
+  if (a.known != b.known || a.cells.size() != b.cells.size()) {
+    return false;
+  }
+  for (const ShapeCell &cell : a.cells) {
+    auto other{llvm::find_if(b.cells, [&](const ShapeCell &c) {
+      return c.step.functor == cell.step.functor;
+    })};
+    if (other == b.cells.end() ||
+        other->hidden.size() != cell.hidden.size()) {
+      return false;
+    }
+    for (auto &[index, node] : cell.hidden) {
+      auto same{llvm::find_if(
+          other->hidden, [&](const auto &entry) { return entry.first == index; })};
+      if (same == other->hidden.end() || !SameNodes(node, same->second)) {
+        return false;
+      }
+    }
+  }
+  return true;
+}
+
+// The blocks freed through either part's value: where both may have a
+// functor, they must free the same fields of it; where only one may, the
+// functor tells the parts apart, which needs every functor of both to be
+// known. None if they cannot be merged.
+static std::optional<ShapeNode> MergeNodes(
+    const ShapeNode &a, const ShapeNode &b) {
+  if (!a.known || !b.known) {
+    return SameNodes(a, b) ? std::optional<ShapeNode>{a} : std::nullopt;
+  }
+  ShapeNode merged{a};
+  for (const ShapeCell &cell : b.cells) {
+    auto same{llvm::find_if(merged.cells, [&](const ShapeCell &c) {
+      return c.step.functor == cell.step.functor;
+    })};
+    if (same == merged.cells.end()) {
+      merged.cells.push_back(cell);
+      continue;
+    }
+    if (same->hidden.size() != cell.hidden.size()) {
+      return std::nullopt;
+    }
+    for (auto &[index, node] : same->hidden) {
+      auto other{llvm::find_if(
+          cell.hidden, [&](const auto &entry) { return entry.first == index; })};
+      if (other == cell.hidden.end()) {
+        return std::nullopt;
+      }
+      std::optional<ShapeNode> inner{MergeNodes(node, other->second)};
+      if (!inner) {
+        return std::nullopt;
+      }
+      node = std::move(*inner);
+    }
+    if (same->step.fields.empty()) {
+      same->step.fields = cell.step.fields;
+    }
+  }
+  return merged;
+}
+
+// The tree's paths below `prefix`, each block's inner ones first, as frees
+// take a block's fields out before the block goes.
+static void PathsOfTree(const ShapeNode &node, Path &prefix, Paths &paths) {
+  if (node.known && !prefix.empty()) {
+    for (const ShapeCell &cell : node.cells) {
+      Path marker{prefix};
+      marker.push_back(Step{cell.step.functor, kFunctorMarker, {}});
+      paths.push_back(std::move(marker));
+    }
+  }
+  for (const ShapeCell &cell : node.cells) {
+    for (auto &[index, inner] : cell.hidden) {
+      Step step{cell.step};
+      step.index = index;
+      prefix.push_back(step);
+      PathsOfTree(inner, prefix, paths);
+      paths.push_back(prefix);
+      prefix.pop_back();
+    }
+  }
+}
+
+// Adds a part's shape to a result's, as long as the parts that may have the
+// same functor free the same paths through it, or paths that its blocks'
+// functors tell apart (MergeNodes).
+static void MergeShape(Functors &shape, const Functors &part) {
+  for (auto &[functor, paths] : part) {
+    auto same{llvm::find_if(
+        shape, [&](const auto &entry) { return entry.first == functor; })};
+    if (same == shape.end()) {
+      shape.push_back({functor, paths});
+      continue;
+    }
+    if (same->second == paths) {
+      continue;
+    }
+    std::optional<ShapeNode> merged{MergeNodes(
+        TreeOf(functor, same->second), TreeOf(functor, paths))};
+    same->second.clear();
+    if (merged) {
+      Path prefix;
+      PathsOfTree(*merged, prefix, same->second);
+    } else {
+      // Parts disagree on what a cell of this functor holds: nothing is
+      // freed through it.
+    }
+  }
+}
+
 Shape Analysis::ShapeOf(mlir::Value value) const {
+  if (auto argument{mlir::dyn_cast<mlir::BlockArgument>(value)}) {
+    // A then part's block, which the condition made (Visit, merk.ite).
+    for (auto [id, into] : yieldedInto_) {
+      if (into == value && id != value) {
+        return ShapeOf(id);
+      }
+    }
+    return std::nullopt;
+  }
   if (auto construct{value.getDefiningOp<merk::ConstructOp>()}) {
     Paths paths;
     bool hiddenTypes{llvm::any_of(construct.getArguments(), [](mlir::Value a) {
@@ -1427,10 +1774,16 @@ Shape Analysis::ShapeOf(mlir::Value value) const {
           continue;
         }
         step.index = static_cast<unsigned>(index);
-        for (const Path &inner : PathsOf(argument)) {
+        for (const Path &inner : PathsOf(argument, /*markers=*/true)) {
           Path path{step};
           path.append(inner.begin(), inner.end());
           paths.push_back(std::move(path));
+        }
+        // The functors that the block may have.
+        if (Shape inner{ShapeOf(argument)}) {
+          for (auto &[functor, innerPaths] : *inner) {
+            paths.push_back(Path{step, Step{functor, kFunctorMarker, {}}});
+          }
         }
         paths.push_back(Path{step});
       }
@@ -1453,6 +1806,23 @@ Shape Analysis::ShapeOf(mlir::Value value) const {
       return std::nullopt;
     }
     return it->second.results[index].shape;
+  }
+  if (auto select{value.getDefiningOp<merk::SelectOp>()};
+      select && value == select.getWord() &&
+      OriginOf(value) == Origin::Alloc && IdOf(value) == value) {
+    // What the matcher that selected gave, a new block of each's, which
+    // says what it holds (VisitSelect).
+    Functors shape;
+    for (mlir::Attribute matcher : select.getMatchers()) {
+      auto symbol{mlir::dyn_cast<mlir::FlatSymbolRefAttr>(matcher)};
+      auto it{symbol ? summaries_.find(symbol.getValue()) : summaries_.end()};
+      if (it == summaries_.end() || it->second.results.size() != 1 ||
+          !it->second.results[0].fresh || !it->second.results[0].shape) {
+        return std::nullopt;
+      }
+      MergeShape(shape, *it->second.results[0].shape);
+    }
+    return shape;
   }
   mlir::Operation *op{value.getDefiningOp()};
   if (!op || !mlir::isa<merk::IteOp, merk::SwitchOp>(op) ||
@@ -1491,26 +1861,20 @@ Shape Analysis::ShapeOf(mlir::Value value) const {
     if (!part) {
       return std::nullopt;
     }
-    for (auto &[functor, paths] : *part) {
-      auto same{llvm::find_if(
-          shape, [&](const auto &entry) { return entry.first == functor; })};
-      if (same == shape.end()) {
-        shape.push_back({functor, paths});
-      } else if (same->second != paths) {
-        // Parts disagree on what a cell of this functor holds: nothing is
-        // freed through it.
-        same->second.clear();
-      }
-    }
+    MergeShape(shape, *part);
   }
   return shape;
 }
 
-Paths Analysis::PathsOf(mlir::Value value) const {
+Paths Analysis::PathsOf(mlir::Value value, bool markers) const {
   Paths paths;
   if (Shape shape{ShapeOf(value)}) {
     for (auto &[functor, functorPaths] : *shape) {
-      paths.append(functorPaths.begin(), functorPaths.end());
+      for (const Path &path : functorPaths) {
+        if (markers || !IsMarker(path)) {
+          paths.push_back(path);
+        }
+      }
     }
   }
   return paths;
@@ -1563,6 +1927,16 @@ public:
           }
           bool defines{llvm::any_of(inner->getResults(),
               [&](mlir::Value result) { return blocks_.contains(result); })};
+          // A branch's block arguments, as a typed select's messages
+          // (Lowering.cpp, ExpandReceiveAsSelect), are defined there.
+          for (mlir::Region &region : inner->getRegions()) {
+            for (mlir::Block &block : region) {
+              defines |= llvm::any_of(block.getArguments(),
+                  [&](mlir::Value argument) {
+                    return blocks_.contains(argument);
+                  });
+            }
+          }
           return uses || defines ? mlir::WalkResult::interrupt()
                                  : mlir::WalkResult::advance();
         })
@@ -1590,6 +1964,13 @@ private:
     if (auto get{mlir::dyn_cast<merk::ArrayGetOp>(op)}) {
       mlir::Value array{get->getOperand(0)};
       return !analysis_.Tracked(array) || analysis_.Find(array) == cls_;
+    }
+    // A typed select's result is what a matcher made from a message, which
+    // may hold the message's parts; its messages are their own blocks.
+    if (auto select{mlir::dyn_cast<merk::SelectOp>(op)}) {
+      return llvm::any_of(select.getMessages(), [&](mlir::Value message) {
+        return analysis_.Tracked(message) && analysis_.Find(message) == cls_;
+      });
     }
     if (auto call{mlir::dyn_cast<merk::CallOp>(op)}) {
       auto it{analysis_.summaries_.find(call.getCallee())};

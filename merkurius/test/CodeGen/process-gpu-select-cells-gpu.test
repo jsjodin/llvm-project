@@ -1,0 +1,27 @@
+process-gpu-select-cells.m's kinds spawned on the machine's GPU: receive
+goals select pings that hold the pinger's mailbox, and whole arrays. Each
+selected message, and what its case's matcher made of it, is freed after
+the case's last use, so the processes hold no more blocks at once after
+1000 rounds than after 10. No message and no device memory is left once
+they end.
+REQUIRES: amdgpu-gpu
+
+RUN: merkc -O2 -freceive-goal -fprocess-declarations --offload-arch=%offload-arch %libomp-flags %S/process-gpu-select-cells.m -o %t2
+RUN: %gpu-env timeout -k 1 60 %t2 gpu 10 | FileCheck %S/process-gpu-select-cells.m --match-full-lines --strict-whitespace
+RUN: %gpu-env MERK_CHECK_MESSAGES=1 MERK_CHECK_PROCESS_MEMORY=1 MERK_CHECK_DEVICE_MEMORY=1 timeout -k 1 60 %t2 gpu 10 > %t.out 2>&1
+RUN: %gpu-env MERK_CHECK_MESSAGES=1 MERK_CHECK_PROCESS_MEMORY=1 MERK_CHECK_DEVICE_MEMORY=1 timeout -k 1 60 %t2 gpu 1000 >> %t.out 2>&1
+RUN: FileCheck %s --match-full-lines < %t.out
+CHECK:hello: 0
+CHECK-NEXT:pings: 55
+CHECK-NEXT:arrays: 220
+CHECK-NEXT:Merkurius runtime: 0 messages are neither read nor freed
+CHECK-NEXT:Merkurius runtime: 0 chunks of the devices' arenas and 0 rings are allocated
+CHECK-NEXT:Merkurius runtime: a GPU process held at most [[HELD:[0-9]+]] bytes of blocks at once
+CHECK-NEXT:Merkurius runtime: 0 blocks of messages between GPU processes are allocated
+CHECK-NEXT:hello: 0
+CHECK-NEXT:pings: 500500
+CHECK-NEXT:arrays: 2002000
+CHECK-NEXT:Merkurius runtime: 0 messages are neither read nor freed
+CHECK-NEXT:Merkurius runtime: 0 chunks of the devices' arenas and 0 rings are allocated
+CHECK-NEXT:Merkurius runtime: a GPU process held at most [[HELD]] bytes of blocks at once
+CHECK-NEXT:Merkurius runtime: 0 blocks of messages between GPU processes are allocated

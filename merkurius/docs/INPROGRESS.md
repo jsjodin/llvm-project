@@ -10333,14 +10333,28 @@ runtime has no such check now.
    host's receive keeps the same order (the test's `loop`).
 
    Not done in (b), each reported as not yet implemented:
-   - Arrays and terms of cells as selected messages, until the merk.free
-     pass follows a selected message into the matcher's result.
    - More than 8 cases in one receive (device.cpp, `kMostSelectCases`).
    - Receive goals outside a GPU process on a device, as in a target
      region.
-   Not measured: that the frees keep a long-running process's blocks
-   level; no check counts a running process's blocks, and its arena is
-   freed whole when it ends.
+   - *(f) Built 2026-12-18:* arrays and terms of cells as selected
+     messages, as a ping that carries the pinger's mailbox. The select
+     gives the messages to the goal's cases, and the merk.free pass frees
+     them with what the matchers made of them (design document, The
+     device runtime, "Selected messages in GPU processes"). Found on the
+     way, each a leak in the pass: a two-case goal's arms, three cells a
+     message; a sent cell that held a mailbox argument, with receive/5
+     too; and the cells inside the arms of a goal of three cases. Tests:
+     test/CodeGen/process-gpu-select-cells.m with its `-gpu.test`, which
+     checks that the processes hold the same blocks after 1000 rounds as
+     after 10, and frees.mlir's `kept`. Measured with
+     benchmarks/gpu-select: receive goals 10% slower than receive/5, from
+     the tuple and `receive_arm` cells the pong's matcher makes for each
+     message.
+   - *Next:* the arms without cells. The select's loop calls a copy of
+     each matcher that only tests, and the case takes the pattern's
+     variables out of the message itself, which the then part now names,
+     so no tuple or `receive_arm` is made; receive goals then make one
+     cell fewer a message than receive/5.
 
    Registers (utils/gpu/gpu-registers.py over every `-gpu.test`'s
    program, gfx1030 and gfx90a, 2026-11-27): the 120 programs without

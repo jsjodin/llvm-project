@@ -1472,7 +1472,7 @@ loop(Count, Self, Downs, !IO) :-
   - **What counts as selected.** A mailbox is its term's text, as for grouping the arms, over all the clauses of the predicate, so `Self` in two clauses is one mailbox. An arm selects the constructor of its pattern's functor, whatever the arguments, so `select(Box, data(1, _))` counts for every `data/2`: the warning is for messages that nothing in the predicate is written to take, not a check that the patterns cover every value, which would warn about every receive that waits for a particular reply. An arm whose pattern is a variable of its own selects every message; a tested variable, one that occurs outside the goal, selects no constructor. A type without a known set of constructors, such as `int`, a type variable or an abstract type, is selected only by such a variable.
   - **Where.** Once per predicate and mailbox, at the mailbox of the first arm for it, listing the constructors left out in the order of the type's definition. A predicate with a type error is left out, since its arms' constructors are not known.
   - **When.** It needs the mailboxes' types, so it is a pass of its own after type checking (`lib/Semantics/check-receives.cpp`); it runs after mode analysis, whose table of the types' constructors it uses. Desugaring records each selector case's mailbox and which of its arms take every message on the case's lambda expression (`ReceiveCase`), and the pass reads the patterns' constructors from the conditions of the case's chain of if-then-elses, where type checking chose them.
-- **Compiled** (2026-11-27): code generation makes the expansion's selector and call one `merk.receive`, which names each mailbox's predicate (`INPROGRESS.md`, Concurrency in merk, step 1), and lowering makes it a loop over the runtime's candidates (`merk.select`, `Lowering.cpp`, `LowerSelect`): the runtime offers the oldest untried message, by stamp, to its mailbox's predicates in order, each called directly, and takes the first one selected; no selector or closure is made. On the host each mailbox keeps a cursor at the last message passed, so a receive looks at each queued message once (`runtime/mailbox.cpp`, `merk_select_next`); a GPU process's receive does the same over its rings, in each mailbox's order but in no order across mailboxes. `CodeGen/receive-goal-host.m` and `CodeGen/process-gpu-select.m` test them; `benchmarks/receive-goal` measures the host's (Measurements, "Receive goals on the host").
+- **Compiled** (2026-11-27): code generation makes the expansion's selector and call one `merk.receive`, which names each mailbox's predicate (`INPROGRESS.md`, Concurrency in merk, step 1), and lowering makes it a loop over the runtime's candidates (`merk.select`, `Lowering.cpp`, `LowerSelect`): the runtime offers the oldest untried message, by stamp, to its mailbox's predicates in order, each called directly, and takes the first one selected; no selector or closure is made. On the host each mailbox keeps a cursor at the last message passed, so a receive looks at each queued message once (`runtime/mailbox.cpp`, `merk_select_next`); a GPU process's receive does the same over its rings, in each mailbox's order but in no order across mailboxes. A GPU process's goal selects any message a GPU process may receive, cells and arrays too, and frees it and what its case made of it after the case's last use (The device runtime, "Selected messages in GPU processes"). `CodeGen/receive-goal-host.m`, `CodeGen/process-gpu-select.m` and `CodeGen/process-gpu-select-cells.m` test them; `benchmarks/receive-goal` measures the host's (Measurements, "Receive goals on the host"), and `benchmarks/gpu-select` a GPU process's against receive/5 (Measurements, "Receive goals in GPU processes").
 - **Compiled, `receive/5`** (2026-11-27): every call of the one-mailbox `receive` is a `merk.receive` too, of one case, `plain`, giving `received(R)` (`INPROGRESS.md`, Concurrency in merk, step 1 (d)). A selector that is a named predicate or a lambda is its procedure, with the values its closure captured; any other selector is a closure, which the case calls. On the host it is the receive goal's loop, so a selector that rejects gets the cursor; `any` calls no matcher, and alone is one call of the runtime, `merk_select_first`, which takes the head of the queue and leaves anything else to the loop. On a device, `any` is the device runtime's `merk_device_receive` call, in any compile, as before; any other selector is not yet implemented there. A receive whose messages are a type variable's, as `open.receive`'s, keeps the message as its word, noted for the collector by R's type_info. `CodeGen/receive-plain.m` tests it; `benchmarks/receive-goal`'s receive/5 cases measure it (Measurements, "Plain receives on the host").
 - **Tests.** `Parser/convert/receive.m` and `receive-errors.m` read the goal and its errors, with the canonical layout and round trips in the unparser's tests; `Semantics/desugar/receive.m` checks the expansion, and `Semantics/receive/` the errors of each pass and the warning; `CodeGen/receive-goal.m` runs the counter loop above and the other cases at -O0 and -O2, its output written by hand, since mmc has no receive goal.
 - **Priority** is still the two-step receive: a `receive` with `timeout(after(0))` and only the urgent arms, whose `timeout` arm is the ordinary `receive`.
@@ -2207,7 +2207,7 @@ Two new dialects carry Mercury semantics until upstream dialects can take over: 
 | `merk.new_mailbox`, `merk.close_mailbox`, `merk.stop` | A new mailbox, given its messages' type_info; a mailbox closed; a mailbox's owner stopped (`INPROGRESS.md`, Concurrency in merk, step 2 (b)) |
 | `merk.monitor`, `merk.demonitor` | A monitor of a mailbox's owner, sending the watcher its function's message when the owner ends, and its removal (step 2 (b)) |
 | `merk.spawn` | A new process: the body it runs, a procedure with its captured values or a closure, the place, a stack's size, and a declared kind's name (`INPROGRESS.md`, Concurrency in merk, step 2 (c)) |
-| `merk.select` | Internal: a receive goal in lowering, a loop over the runtime's candidates (the host's or a GPU process's) that calls each case's matcher directly |
+| `merk.select` | Internal: a receive goal in lowering, a loop over the runtime's candidates (the host's or a GPU process's) that calls each case's matcher directly; in a GPU process it gives the arms by type and each case's message, for the merk.free pass |
 | `merk.ite`, `merk.not`, `merk.disj` | If-then-else, negation, disjunction |
 | `merk.succeed`, `merk.fail`, `merk.commit` | Produce a solution, fail, prune remaining solutions |
 | `merk.throw`, `merk.try` | Exceptions |
@@ -4141,6 +4141,48 @@ above. This brings them back.
   - Rejected: placing by class, which frees nothing on any path when one
     path returns a block; and freeing after every tail call, which keeps a
     frame for each round of a process's loop.
+- **Selected messages in GPU processes** (2026-12-18, the same pass and
+  `Lowering.cpp`). A receive goal's `merk.select` in a GPU process gives
+  each case's message besides the arms, which its matchers give by type
+  (`TypedSelectEntry`, a copy of the word entry named `$value`), and the
+  goal's switch on `receive_message` and `receive_nothing` becomes the
+  select's `merk.ite` (`FuseReceiveSwitch`), so the cases run in its then
+  part, where the arms and the message are block arguments. The pass:
+  - A selected message is a new block, and the arms hold what the
+    matcher's summary says of its message input (`VisitSelect`). A block
+    that a condition makes is the then part's from there on, so the then
+    part's argument is freed, not the condition's value.
+  - The arms are a new block whose shape is the matchers' (`ShapeOf`), so
+    the cells that a matcher made for them, a tuple of a pattern's
+    variables inside `receive_rest(receive_arm(...))`, are freed through
+    them.
+  - Shapes merge by functor: each path to a block freed through a value
+    also says which functors that block may have, so the parts of a
+    branch that disagree on what a cell of one functor holds are told
+    apart by the functors below it (`MergeNodes`), and only when they
+    cannot be does nothing go through it. A receive goal of three cases
+    gives `receive_rest(receive_arm(T))` and `receive_rest(receive_rest(N))`,
+    whose paths through `receive_rest` disagree.
+  - A block is hidden in a cell even when a branch also yields it as a
+    result that nothing uses, as code generation yields a part's
+    variables.
+  - A new cell that holds an argument that the caller keeps, as a ping
+    holds the process's mailbox, is not kept for it: the cell and the
+    argument are not joined, and a summary still says that a result that
+    is the cell holds the argument, and that the argument is kept if the
+    cell is (`heldArgs_`).
+  - A flat record's fields are numbers, enumerations and records, so
+    taking one apart or making one keeps nothing.
+  - Why: a receive goal that selected a ping with a mailbox could not be
+    compiled for a GPU, and one that selected `add(N)` or `stop` leaked
+    three cells a message. A pinger that sent `ping(Self)` kept each ping,
+    since the cell held its mailbox argument. Now a ping-pong's processes
+    hold the same blocks after 1000 rounds as after 10
+    (`CodeGen/process-gpu-select-cells-gpu.test`).
+  - Rejected: freeing the message in the select's loop, as for a flat
+    record, since the arms may hold its parts; and following the message
+    through the word the matcher gives, which the pass cannot name after
+    the condition.
 - **A target region's code may make terms,** as code compiled from ordinary
   procedures does, in an arena that lives as long as the region. A region
   is a computation and ends; a GPU process is an actor and may live for
@@ -5177,6 +5219,29 @@ position, walking the queue from its head, so a receive cost K² for K
 messages in front; the loop's cursor makes it K, about 22 ns a message passed,
 which each receive still pays: the matchers are tried again on every message
 left queued, as Erlang's receive does.
+
+### Receive goals in GPU processes
+
+2026-12-18, on 28b8f0fc2216 with the changes of "Selected messages in GPU
+processes" (The device runtime), the RX 9070 XT (gfx1201) at -O2:
+`benchmarks/gpu-select` (run.sh), microseconds a round trip between two GPU
+processes on one GPU, each ping `ping(From, N)`, seven alternating runs of
+100000 rounds, the median and range:
+
+| Case | Round trip |
+| --- | ---: |
+| Receive goals | 30.8 (30.1–34.8) |
+| receive/5 with `any` | 28.0 (27.0–39.0) |
+
+Receive goals are about 10% slower. Runs that mixed the two, a goal in one
+process and receive/5 in the other, put the difference in the pong's
+goal: its matcher makes a `{From, N}` tuple and a `receive_arm` cell for
+each message, which the case frees, where receive/5 makes one
+`message(...)` cell; the pinger's goal, whose arms are a flat union, costs
+nothing. The kernel's registers and scratch are unchanged (118 VGPRs, 572
+bytes, 12 waves); the pong itself takes 66 VGPRs against 64 and 444 bytes
+of scratch against 396, through `merk_device_select_next`, which the
+pinger's goal already calls.
 
 ### Plain receives on the host
 

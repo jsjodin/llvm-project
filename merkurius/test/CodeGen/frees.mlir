@@ -78,8 +78,14 @@ module @frees attributes {llvm.target_triple = "x86_64-unknown-linux-gnu"} {
   }
 
   // Returned, kept by a foreign call the pass does not know, or an
-  // argument's: not freed.
+  // argument's: not freed. A new cell that holds an argument is freed, but
+  // not the argument.
   // CHECK-LABEL: merk.proc @frees.kept_1_0
+  // CHECK-NOT: merk.free
+  // CHECK: %[[PAIR:.*]] = merk.construct #merk.functor<"pair", 2>
+  // CHECK-NOT: merk.free
+  // CHECK: merk.deconstruct
+  // CHECK-NEXT: merk.free %[[PAIR]] : !merk.term<"frees.pair">
   // CHECK-NOT: merk.free
   // CHECK: merk.succeed
   merk.proc @frees.kept_1_0(%arg0: !merk.array<i64>) -> !merk.array<i64> attributes {determinism = #merk.determinism<det>} {

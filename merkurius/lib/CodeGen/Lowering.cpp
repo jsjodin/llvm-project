@@ -4014,18 +4014,30 @@ merk::ForeignCallOp Lowerer::RuntimeForeignCall(llvm::StringRef callee,
   return call;
 }
 
-// A GPU process's select frees each copied message that it selects
-// (LowerSelect), as nothing else can: the merk.free pass sees only the word
-// a matcher gave. That is right for a copied flat record,
-// whose matcher takes its value out of the block, and a word, which holds
-// none; a message that holds blocks, an array or a term of cells, may be in
-// what the matcher gives, which only that pass could free.
-// Temporary (merk.receive step 1, docs/INPROGRESS.md, Concurrency in merk):
-// until the merk.free pass follows a selected message into the matcher's
-// result.
+// A GPU process's select whose matchers give the arms by type gives its
+// messages to the receive goal's cases, where the merk.free pass frees them
+// with what the matchers made of them (ExpandReceiveAsSelect,
+// FuseReceiveSwitch; Frees.cpp, VisitSelect); one whose result is used
+// otherwise is reported. A select that gives only the matchers' words, as
+// when a matcher's result is not its arms (TypedSelectEntry), frees each
+// copied message that it selects (LowerSelect), as nothing else can: that
+// is right for a flat record, whose matcher takes its value out of the
+// block, and a word, which holds none; a message that holds blocks, an
+// array or a term of cells, may be in what the matcher gives, so it is
+// reported.
 bool Lowerer::CheckSelects() {
   bool ok{true};
   module_.walk([&](merk::SelectOp select) {
+    // A typed select gives its messages, which the free pass frees once
+    // the receive goal's cases are done with them, where they can be named.
+    if (!select.getMessages().empty()) {
+      if (select->hasAttr("merk.unfused")) {
+        select.emitOpError("not yet implemented: this use of a receive "
+                           "goal's result in a GPU process");
+        ok = false;
+      }
+      return;
+    }
     for (auto [kind, type] :
         llvm::zip(select.getRingKinds(), select.getMessageTypes())) {
       mlir::Type message{mlir::cast<mlir::TypeAttr>(type).getValue()};
@@ -4078,8 +4090,18 @@ mlir::Block *Lowerer::LowerSelect(merk::SelectOp select, mlir::Block *fail) {
   bool host{!device_};
   merk::LiveOp live{host ? LiveBefore(select) : merk::LiveOp{}};
   mlir::Block *after{SplitAfter(select)};
-  mlir::Value selected{after->addArgument(Convert(word), loc)};
+  mlir::Type resultType{select.getWord().getType()};
+  mlir::Value selected{after->addArgument(Convert(resultType), loc)};
   rewriter_.replaceAllUsesWith(select.getWord(), selected);
+  // A typed select's messages (merk.select): each case's, null when
+  // another is selected. A flat record by value is no block of the free
+  // pass's: it is freed here, once its matcher has taken its value out, and
+  // given on as zero.
+  auto messages{select.getMessages()};
+  for (mlir::Value message : messages) {
+    mlir::Value argument{after->addArgument(Convert(message.getType()), loc)};
+    rewriter_.replaceAllUsesWith(message, argument);
+  }
   // The state, and each mailbox, first written first. On the host the state
   // is no heap pointer, which the collector would follow.
   rewriter_.setInsertionPoint(select);
@@ -4266,13 +4288,17 @@ mlir::Block *Lowerer::LowerSelect(merk::SelectOp select, mlir::Block *fail) {
           merk::Determinism::Semidet);
     } else {
       inputs.push_back(message);
-      call = merk::CallOp::create(
-          rewriter_, loc, mlir::TypeRange{word}, matcher.getValue(), inputs);
+      call = merk::CallOp::create(rewriter_, loc, mlir::TypeRange{resultType},
+          matcher.getValue(), inputs);
     }
     // A copied record's block, whose value the matcher took out, is freed
     // once it is selected; a constant has none. CheckSelects found that it
-    // is a record, whose term has a layout, so this cannot fail.
-    if (!host && select.getRingKinds()[i] == 2) {
+    // is a record, whose term has a layout, so this cannot fail; a typed
+    // select's message is one if lowering made its type a record.
+    bool record{!messages.empty() &&
+        mlir::isa<merk::RecordType>(messages[i].getType())};
+    if (!host && select.getRingKinds()[i] == 2 &&
+        (messages.empty() || record)) {
       mlir::Type type{
           mlir::cast<mlir::TypeAttr>(select.getMessageTypes()[i]).getValue()};
       (void)FreeValue(mlir::LLVM::IntToPtrOp::create(
@@ -4280,8 +4306,19 @@ mlir::Block *Lowerer::LowerSelect(merk::SelectOp select, mlir::Block *fail) {
           type, call);
     }
     RuntimeForeignCall(SelectRuntime(host, "take"), {}, {state}, false, loc);
-    mlir::LLVM::BrOp::create(
-        rewriter_, loc, mlir::ValueRange{call->getResult(0)}, after);
+    llvm::SmallVector<mlir::Value> given{call->getResult(0)};
+    for (auto [j, other] : llvm::enumerate(messages)) {
+      mlir::Type type{Convert(other.getType())};
+      if (j != i || mlir::isa<merk::RecordType>(other.getType())) {
+        given.push_back(mlir::LLVM::ZeroOp::create(rewriter_, loc, type));
+      } else if (mlir::isa<mlir::LLVM::LLVMPointerType>(type)) {
+        given.push_back(mlir::LLVM::IntToPtrOp::create(
+            rewriter_, loc, type, ToBits(message, loc)));
+      } else {
+        given.push_back(message);
+      }
+    }
+    mlir::LLVM::BrOp::create(rewriter_, loc, given, after);
     rewriter_.setInsertionPointToStart(skips[i]);
     RuntimeForeignCall(SelectRuntime(host, "skip"), {}, {state}, false, loc);
     mlir::LLVM::BrOp::create(rewriter_, loc, mlir::ValueRange{}, loop);
@@ -6194,6 +6231,69 @@ merk::ProcOp SelectEntry(mlir::ModuleOp module, merk::ProcOp matcher) {
   return entry;
 }
 
+// A matcher as a GPU process's select calls it (LowerSelect): a copy of it
+// that takes the message's word, which it makes the message's type at its
+// start as SelectEntry does, and gives the value it made, of `type`,
+// rather than its word. A value given as a word would be boxed in a cell
+// of its own if it is a flat record, as the arms of most receive goals
+// are, and the select would make a block for each message it selects;
+// given as it is, a record comes back in registers, and a cell is one
+// that the free pass sees made (Frees.cpp). Its name is the matcher's with
+// `$value`. Null if a success of the matcher gives anything but a value of
+// `type` as its word.
+merk::ProcOp TypedSelectEntry(
+    mlir::ModuleOp module, merk::ProcOp matcher, mlir::Type type) {
+  mlir::MLIRContext *context{module.getContext()};
+  auto word{merk::WordType::get(context)};
+  mlir::FunctionType matcherType{matcher.getFunctionType()};
+  if (matcher.isExternal() || matcherType.getNumResults() != 1 ||
+      matcherType.getResult(0) != word || matcherType.getNumInputs() == 0) {
+    return {};
+  }
+  bool ok{true};
+  matcher.walk([&](merk::SucceedOp succeed) {
+    auto toWord{succeed.getOutputs().size() == 1
+            ? succeed.getOutputs()[0].getDefiningOp<merk::ToWordOp>()
+            : merk::ToWordOp{}};
+    ok = ok && toWord && toWord->getOperand(0).getType() == type;
+  });
+  if (!ok) {
+    return {};
+  }
+  std::string name{matcher.getSymName().str() + "$value"};
+  if (auto entry{module.lookupSymbol<merk::ProcOp>(name)}) {
+    return entry;
+  }
+  mlir::OpBuilder builder{module.getBodyRegion()};
+  builder.setInsertionPointAfter(matcher);
+  auto entry{mlir::cast<merk::ProcOp>(builder.clone(*matcher))};
+  entry.setSymName(name);
+  entry.setPrivate();
+  llvm::SmallVector<mlir::Type> inputs{matcherType.getInputs().drop_back()};
+  inputs.push_back(word);
+  entry->setAttr(entry.getFunctionTypeAttrName(),
+      mlir::TypeAttr::get(builder.getFunctionType(inputs, {type})));
+  // The message, from its word.
+  mlir::Block &block{entry.getBody().front()};
+  mlir::BlockArgument message{block.getArguments().back()};
+  mlir::Type messageType{message.getType()};
+  if (messageType != word) {
+    message.setType(word);
+    builder.setInsertionPointToStart(&block);
+    auto typed{merk::FromWordOp::create(
+        builder, matcher.getLoc(), messageType, message)};
+    message.replaceAllUsesExcept(typed, typed);
+  }
+  entry.walk([&](merk::SucceedOp succeed) {
+    auto toWord{succeed.getOutputs()[0].getDefiningOp<merk::ToWordOp>()};
+    succeed->setOperand(0, toWord->getOperand(0));
+    if (toWord->use_empty()) {
+      toWord->erase();
+    }
+  });
+  return entry;
+}
+
 // A receive's timeout's milliseconds, -1 for infinity, as
 // library/process.m's milliseconds has them, made where the builder is.
 mlir::Value ReceiveMilliseconds(
@@ -6549,6 +6649,113 @@ void ExpandProcessOps(mlir::ModuleOp module, bool device) {
   }
 }
 
+// A GPU process's receive goal, a merk.ite of its select (ExpandReceiveAsSelect),
+// whose result code generation takes apart with a switch on receive_message
+// and receive_nothing, through words only: the switch's cases become the
+// ite's then and else parts, with what the select gave as the message's
+// arms. No receive_message cell is made, and the arms' code runs where the
+// select's messages can be named, which the free pass needs to free a
+// message once the arms are done with it (Frees.cpp). False, with nothing
+// changed, if the result is used otherwise.
+bool FuseReceiveSwitch(mlir::OpBuilder &builder, merk::IteOp ite) {
+  llvm::SmallVector<mlir::Operation *> chain;
+  mlir::Value value{ite.getResult(0)};
+  while (value.hasOneUse() &&
+      mlir::isa<merk::ToWordOp, merk::FromWordOp>(*value.getUsers().begin())) {
+    chain.push_back(*value.getUsers().begin());
+    value = chain.back()->getResult(0);
+  }
+  merk::SwitchOp select;
+  for (mlir::Operation *user : value.getUsers()) {
+    if (auto found{mlir::dyn_cast<merk::SwitchOp>(user)};
+        found && found.getValue() == value) {
+      select = found;
+    }
+  }
+  if (!select || select->getBlock() != ite->getBlock()) {
+    return false;
+  }
+  for (mlir::Operation *op{ite->getNextNode()}; op != select;
+      op = op->getNextNode()) {
+    if (!op || !llvm::is_contained(chain, op)) {
+      return false;
+    }
+  }
+  int message{-1}, nothing{-1};
+  for (auto [index, attr] : llvm::enumerate(select.getCases())) {
+    auto functors{mlir::cast<mlir::ArrayAttr>(attr)};
+    auto functor{functors.size() == 1
+            ? mlir::dyn_cast<merk::FunctorAttr>(functors[0])
+            : merk::FunctorAttr{}};
+    if (!functor) {
+      return false;
+    }
+    if (functor.getName() == "receive_message") {
+      message = static_cast<int>(index);
+    } else if (functor.getName() == "receive_nothing") {
+      nothing = static_cast<int>(index);
+    }
+  }
+  if (message < 0 || nothing < 0 || select.getCases().size() != 2) {
+    return false;
+  }
+  // Else only receive_message's arms, taken in its case.
+  mlir::Region &messageCase{select.getCaseRegions()[message]};
+  llvm::SmallVector<merk::DeconstructOp> arms;
+  for (mlir::Operation *user : value.getUsers()) {
+    if (user == select) {
+      continue;
+    }
+    auto deconstruct{mlir::dyn_cast<merk::DeconstructOp>(user)};
+    if (!deconstruct || deconstruct.getFields().size() != 1 ||
+        !messageCase.isAncestor(deconstruct->getParentRegion())) {
+      return false;
+    }
+    arms.push_back(deconstruct);
+  }
+  // Code generation's switch gives the arms, which nothing may use: a yield
+  // of them after a case's tail call would keep the message to the
+  // process's end (Frees.cpp), so an unused result is dropped.
+  bool used{!select->use_empty()};
+  builder.setInsertionPoint(select);
+  auto fused{merk::IteOp::create(builder, ite.getLoc(),
+      used ? mlir::TypeRange{select->getResultTypes()} : mlir::TypeRange{})};
+  fused.getCondition().takeBody(ite.getCondition());
+  fused.getThenRegion().takeBody(ite.getThenRegion());
+  mlir::Block &then{fused.getThenRegion().front()};
+  mlir::Value given{then.getArgument(0)};
+  while (!then.empty()) {
+    then.back().erase();
+  }
+  then.getOperations().splice(
+      then.end(), messageCase.front().getOperations());
+  for (merk::DeconstructOp deconstruct : arms) {
+    builder.setInsertionPoint(deconstruct);
+    deconstruct.getFields()[0].replaceAllUsesWith(CoerceTo(builder,
+        deconstruct.getLoc(), given, deconstruct.getFields()[0].getType()));
+    deconstruct->erase();
+  }
+  fused.getElseRegion().takeBody(select.getCaseRegions()[nothing]);
+  if (!used) {
+    for (mlir::Region *region : std::initializer_list<mlir::Region *>{
+             &fused.getThenRegion(), &fused.getElseRegion()}) {
+      if (auto yield{mlir::dyn_cast<merk::YieldOp>(
+              region->front().getTerminator())}) {
+        yield->setOperands({});
+      }
+    }
+  }
+  if (used) {
+    select->replaceAllUsesWith(fused->getResults());
+  }
+  select->erase();
+  for (mlir::Operation *op : llvm::reverse(chain)) {
+    op->erase();
+  }
+  ite->erase();
+  return true;
+}
+
 // A merk.receive as a merk.select, which lowering makes a loop that calls
 // the matchers (LowerSelect), in a condition whose then part is
 // receive_message of the word a matcher gave, and whose else part, at the
@@ -6583,35 +6790,80 @@ void ExpandReceiveAsSelect(mlir::OpBuilder &builder, merk::ReceiveOp receive,
   auto arms{receive->getAttrOfType<mlir::TypeAttr>("merk.arms_type")};
   mlir::Type armsType{arms ? arms.getValue() : mlir::Type{word}};
   auto ite{merk::IteOp::create(builder, loc, mlir::TypeRange{resultType})};
+  merk::SelectOp typedSelect;
   {
     mlir::OpBuilder::InsertionGuard guard{builder};
     builder.setInsertionPointToStart(&ite.getCondition().emplaceBlock());
-    llvm::SmallVector<mlir::Attribute> messageTypes, entries;
+    llvm::SmallVector<mlir::Attribute> messageTypes, entries, typedEntries;
     auto module{receive->getParentOfType<mlir::ModuleOp>()};
+    // On a device, the matchers give the arms by type when each can
+    // (TypedSelectEntry), and the select gives each case's message.
+    bool typed{device && armsType != word};
     // A closure's case takes the message's word; any's is not called.
     for (mlir::Attribute matcher : receive.getMatchers()) {
       auto symbol{mlir::dyn_cast<mlir::FlatSymbolRefAttr>(matcher)};
       if (!symbol) {
         messageTypes.push_back(mlir::TypeAttr::get(word));
         entries.push_back(matcher);
+        typed = false;
         continue;
       }
       auto proc{module.lookupSymbol<merk::ProcOp>(symbol.getValue())};
       messageTypes.push_back(
           mlir::TypeAttr::get(proc.getFunctionType().getInputs().back()));
-      entries.push_back(symbol.getValue() == kAnyMatcher
-              ? matcher
-              : mlir::FlatSymbolRefAttr::get(
-                    context, SelectEntry(module, proc).getSymName()));
+      if (symbol.getValue() == kAnyMatcher) {
+        entries.push_back(matcher);
+        typed = false;
+        continue;
+      }
+      entries.push_back(matcher);
+      merk::ProcOp entry{
+          typed ? TypedSelectEntry(module, proc, armsType) : merk::ProcOp{}};
+      typed = typed && entry;
+      typedEntries.push_back(
+          entry ? mlir::FlatSymbolRefAttr::get(context, entry.getSymName())
+                : mlir::Attribute{});
     }
-    auto select{merk::SelectOp::create(builder, loc, word,
-        milliseconds, receive.getMailboxes(), infos,
-        receive.getCaptured(), builder.getArrayAttr(entries),
-        receive.getCapturedCountsAttr(), builder.getDenseI64ArrayAttr(kinds),
+    // Otherwise each matcher's word entry.
+    if (!typed) {
+      for (mlir::Attribute &entry : entries) {
+        auto symbol{mlir::dyn_cast<mlir::FlatSymbolRefAttr>(entry)};
+        if (symbol && symbol.getValue() != kAnyMatcher) {
+          entry = mlir::FlatSymbolRefAttr::get(context,
+              SelectEntry(module,
+                  module.lookupSymbol<merk::ProcOp>(symbol.getValue()))
+                  .getSymName());
+        }
+      }
+    }
+    // Each case's message: its word, if it is one, or the type the matcher
+    // takes it in.
+    llvm::SmallVector<mlir::Type> messages;
+    if (typed) {
+      entries = typedEntries;
+      for (auto [kind, type] : llvm::zip(kinds, messageTypes)) {
+        messages.push_back(
+            kind == 0 ? mlir::Type{word}
+                      : mlir::cast<mlir::TypeAttr>(type).getValue());
+      }
+    }
+    auto select{merk::SelectOp::create(builder, loc,
+        typed ? armsType : mlir::Type{word}, messages, milliseconds,
+        receive.getMailboxes(), infos, receive.getCaptured(),
+        builder.getArrayAttr(entries), receive.getCapturedCountsAttr(),
+        builder.getDenseI64ArrayAttr(kinds),
         builder.getArrayAttr(messageTypes), receive.getPlain())};
-    merk::YieldOp::create(builder, loc, mlir::ValueRange{select.getWord()});
+    if (typed) {
+      typedSelect = select;
+    }
+    llvm::SmallVector<mlir::Value> yielded{select.getWord()};
+    llvm::append_range(yielded, select.getMessages());
+    merk::YieldOp::create(builder, loc, yielded);
     mlir::Block *then{&ite.getThenRegion().emplaceBlock()};
-    mlir::Value selected{then->addArgument(word, loc)};
+    mlir::Value selected{then->addArgument(select.getWord().getType(), loc)};
+    for (mlir::Type type : messages) {
+      then->addArgument(type, loc);
+    }
     builder.setInsertionPointToStart(then);
     // On the host, a polymorphic result stays the word, which the
     // collector knows by the result's type_info, R's, as code generation
@@ -6621,7 +6873,7 @@ void ExpandReceiveAsSelect(mlir::OpBuilder &builder, merk::ReceiveOp receive,
       merk::RootTypeOp::create(builder, loc, selected,
           mlir::ValueRange{receive.getResultInfo()});
     }
-    mlir::Value armValue{armsType == word || noted
+    mlir::Value armValue{armsType == word || noted || typed
             ? selected
             : merk::FromWordOp::create(builder, loc, armsType, selected)
                   .getResult()};
@@ -6642,6 +6894,12 @@ void ExpandReceiveAsSelect(mlir::OpBuilder &builder, merk::ReceiveOp receive,
   }
   receive.getResult().replaceAllUsesWith(ite.getResult(0));
   receive->erase();
+  // A typed select's arms go straight to the receive goal's cases; one
+  // whose result is used otherwise is reported (CheckSelects).
+  if (merk::SelectOp select{typedSelect};
+      select && !FuseReceiveSwitch(builder, ite)) {
+    select->setAttr("merk.unfused", builder.getUnitAttr());
+  }
 }
 
 // A plain receive that stays the library's, on a device, in code that the

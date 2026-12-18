@@ -602,8 +602,15 @@ def Merk_SelectOp : Merk_Op<"select", [AttrSizedOperandSegments]> {
   let description = [{
     Lowering's form of a `merk.receive`, made first in lowering and
     flattened into a loop (Lowering.cpp, ExpandReceives and LowerSelect):
-    the word that a case's matcher gave for the message it selected, or
-    failure once `milliseconds` pass (forever if negative). On a device,
+    what a case's matcher gave for the message it selected, or failure
+    once `milliseconds` pass (forever if negative). On the host, and for a
+    matcher that is a unit, it is a word. On a device, in a GPU process,
+    it is the value of the matcher's type, and `messages` are each case's
+    message: the one selected for its case, null for the others, and a
+    word for a message that is a word (ring kind 0). A message that is a
+    term or an array is its received block, which the free pass frees once
+    what the matcher gave holds none of it (Frees.cpp); one that lowering
+    makes a flat record by value is freed by the select (LowerSelect). On a device,
     in a GPU process, it fails too once every mailbox is closed;
     `ring_kinds` are the mailboxes' ring kinds (device-ring.h) and
     `message_infos` their messages' type_infos as C pointers, for copied
@@ -619,6 +626,11 @@ def Merk_SelectOp : Merk_Op<"select", [AttrSizedOperandSegments]> {
     %w = merk.select %ms matchers [@m.p$lambda0] counts [1] kinds [0]
         on(%box : !merk.term<"process.mailbox(int)">) infos(%ti : !llvm.ptr)
         captured(%ref : i64) : !merk.word
+    %v, %m = merk.select %ms matchers [@m.p$lambda1$select] counts [0]
+        kinds [2] types [!merk.term<"m.ping">]
+        on(%self : !merk.term<"process.mailbox(m.ping)">)
+        infos(%ti : !llvm.ptr)
+        : !merk.term<"process.receive_arms(m.r, m.s)">, !merk.term<"m.ping">
     ```
   }];
   let arguments = (ins I64:$milliseconds, Variadic<AnyType>:$mailboxes,
@@ -626,14 +638,14 @@ def Merk_SelectOp : Merk_Op<"select", [AttrSizedOperandSegments]> {
       ArrayAttr:$matchers, DenseI64ArrayAttr:$captured_counts,
       DenseI64ArrayAttr:$ring_kinds, TypeArrayAttr:$message_types,
       UnitAttr:$plain);
-  let results = (outs Merk_WordType:$word);
+  let results = (outs AnyType:$word, Variadic<AnyType>:$messages);
   let assemblyFormat = [{
     $milliseconds (`plain` $plain^)? `matchers` $matchers `counts` $captured_counts
     `kinds` $ring_kinds `types` $message_types
     `on` `(` $mailboxes `:` type($mailboxes) `)`
     `infos` `(` $message_infos `:` type($message_infos) `)`
     (`captured` `(` $captured^ `:` type($captured) `)`)?
-    attr-dict `:` qualified(type($word))
+    attr-dict `:` qualified(type($word)) (`,` qualified(type($messages))^)?
   }];
 }
 
