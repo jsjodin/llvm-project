@@ -9657,6 +9657,9 @@ changes no result and the second is a choice of library alone:
    truncated once to the type, as the library's C does; `fma` the `f64`
    one. `solve_quadratic` and `have_fma` stay calls, and a closure of a
    math function calls the library's procedure, which computes the same.
+   (Since then a closure is a wrapper holding the operations, and on
+   2026-12-17 the math modules' C was removed as dead code; they define
+   only `have_fma`.)
    Lowering, before the arith conversion: on the host `MathToLLVM`'s
    intrinsics, which the backend makes the same libm calls the C made;
    on an AMDGPU device, the operations that the backend expands, `sqrt`,

@@ -95,18 +95,21 @@ change; so a program checked with `-fmmc-uniqueness` cannot call them.
 `float64.m` declares only `float64`, an equivalence type for `float`
 (a Merkurius extension; docs/INPROGRESS.md, Sized floating point types),
 so it needs no implementation. `float.m` implements its
-functions but `hash`, and `math.m` all of its
-functions but `solve_quadratic`, with C's math library. `math.m` also has
-`cbrt`, the cube root, a Merkurius extension, as Mercury has none; every
-math module has it, and code generation makes it the math dialect's
-`math.cbrt`, a call of libm's `cbrt` on the host as on a GPU, as LLVM has
-no intrinsic for it. `float32.m` and
+functions but `hash`, with C's math library. `math.m` defines only
+`have_fma`: code generation builds every call of its other functions, and
+every closure of them, into math dialect operations after mmc's domain
+checks (design document, Code generation, Arithmetic), so a definition
+here would be dead code. `solve_quadratic` is not implemented yet.
+`math.m` also has `cbrt`, the cube root, a Merkurius extension, as
+Mercury has none; every math module has it, and code generation makes it
+the math dialect's `math.cbrt`, a call of libm's `cbrt` on the host as on
+a GPU, as LLVM has no intrinsic for it. `float32.m` and
 `math_float32.m` are the same for `float32`, IEEE single precision, also
-an extension, with C's single-precision functions; `math_float32` has
-`math`'s names, which overload `math`'s by the argument's type.
-`float16.m`, `bfloat16.m`, `math_float16.m` and `math_bfloat16.m` are the
-same for `float16` and `bfloat16`, computing in C's float and rounding
-back, which is exact for these. Each float module also has `bits` and
+an extension, `float32.m` with C's single-precision functions;
+`math_float32` has `math`'s names, which overload `math`'s by the
+argument's type. `float16.m`, `bfloat16.m`, `math_float16.m` and
+`math_bfloat16.m` are the same for `float16` and `bfloat16`, computing in
+float and rounding back, which is exact for these. Each float module also has `bits` and
 `from_bits`, a Merkurius extension: the float's IEEE bits as the unsigned
 integer of its width, and back, unchanged, which code generation makes
 bit casts, on the host as on a GPU. The
