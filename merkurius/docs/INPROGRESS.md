@@ -10347,14 +10347,50 @@ runtime has no such check now.
      test/CodeGen/process-gpu-select-cells.m with its `-gpu.test`, which
      checks that the processes hold the same blocks after 1000 rounds as
      after 10, and frees.mlir's `kept`. Measured with
-     benchmarks/gpu-select: receive goals 10% slower than receive/5, from
-     the tuple and `receive_arm` cells the pong's matcher makes for each
-     message.
-   - *Next:* the arms without cells. The select's loop calls a copy of
-     each matcher that only tests, and the case takes the pattern's
-     variables out of the message itself, which the then part now names,
-     so no tuple or `receive_arm` is made; receive goals then make one
-     cell fewer a message than receive/5.
+     benchmarks/gpu-select: receive goals 10% slower than receive/5,
+     about 1.5 µs a receive.
+   - *Tried, 2026-12-18, and dropped* (design document, Measurements,
+     "Receive goals in GPU processes", with the numbers): arms without
+     cells, the matchers' copies giving the arm's number and variables
+     (about 650 lines, no gain: the cells are not the cost); the select
+     sleeping between sweeps as receive/5 does (slower); a zero wait
+     polling once without the clock and the stop's flag (no gain). Don't
+     try these again without a measurement that points at them.
+   - *Timed, 2026-12-18:* each step's ticks of the device's steady clock
+     summed per process over receives 1001 to 101000 of
+     benchmarks/gpu-select, three runs each, scratch code since removed;
+     microseconds a receive, the mean. The clock's own reads and a lookup
+     of the process's sums at each step add about 0.3 µs a step, more to
+     the goal, which has more steps: rounds took 34.1 against 26.7.
+
+     | Step | Pong goal | Pong receive/5 | Pinger goal | Pinger receive/5 |
+     | --- | ---: | ---: | ---: | ---: |
+     | begin | 0.71 | | 0.72 | |
+     | case | 0.67 | | 0.67 | |
+     | next, waiting included | 20.8 | 18.3 (receive) | 8.5 | 6.1 (receive) |
+     | sweeps or polls a receive | 4.3 | 10.8 | 1.9 | 3.3 |
+     | stop checks in them | 3.0 | 1.6 | 0.76 | 0.29 |
+     | the poll that finds it | 3.9 | | 3.2 | |
+     | matcher and its glue | 1.84 | | 0.95 | |
+     | take | 0.39 | | 0.32 | |
+     | between receives | 8.6 | 8.4 | 21.5 | 20.6 |
+
+     Read: the goal's own steps, begin, case, the matcher and take, cost
+     2.6 to 3.6 µs a receive with the probes, about 1.5 without, which is
+     the gap: four calls into the runtime for receive/5's one, each
+     touching cold state (the arena's select, its cases, SavedListOf's
+     lists), with a stop check of host memory every sweep where receive/5
+     checks every eighth poll. The cells (above) and the sleep are not it.
+     Also seen: the pinger spends about 21 µs between receives in both
+     forms, most of the round trip; its `ping(Self, I)` send is the likely
+     cost, not timed apart.
+   - *Next* (not built; each to be measured as above): a select of one
+     mailbox, whose messages wait in no saved list, waits in the
+     receive's own loop (DirectReceive with the select's milliseconds)
+     rather than sweeping; begin and case one call for one mailbox; no
+     call to take for a message that was not saved, which next can say;
+     Deadline without the clock for a wait forever. Separately, why a
+     term send between two processes of one GPU takes about 20 µs.
 
    Registers (utils/gpu/gpu-registers.py over every `-gpu.test`'s
    program, gfx1030 and gfx90a, 2026-11-27): the 120 programs without

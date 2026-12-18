@@ -5235,10 +5235,22 @@ processes on one GPU, each ping `ping(From, N)`, seven alternating runs of
 
 Receive goals are about 10% slower. Runs that mixed the two, a goal in one
 process and receive/5 in the other, put the difference in the pong's
-goal: its matcher makes a `{From, N}` tuple and a `receive_arm` cell for
+goal, whose matcher makes a `{From, N}` tuple and a `receive_arm` cell for
 each message, which the case frees, where receive/5 makes one
 `message(...)` cell; the pinger's goal, whose arms are a flat union, costs
-nothing. The kernel's registers and scratch are unchanged (118 VGPRs, 572
+nothing. The cells are not the cost, though: tried the same day and
+dropped, each measured as above (median, microseconds, goal against
+receive/5), and run-to-run medians move by up to 3:
+
+| Tried | Goal | receive/5 |
+| --- | ---: | ---: |
+| Arms without cells: the matchers give the arm's number and its variables, no tuple or `receive_arm` (`merk.select` with several values, about 650 lines of lowering) | 31.2 | 29.2 |
+| The select's polls sleeping 127 (8 µs) between sweeps, as receive/5's, against 16 | 32.6 | 28.0 |
+| A zero wait polling once, without the clock or the stop's flag (`Wait`), which each of the select's polls was | 31.5 | 28.6 |
+
+None moved the goal past the noise; the gap, about 1.5 µs a receive, is
+somewhere else in the select's steps (`INPROGRESS.md`, Concurrency in
+merk, step 1 (f)). The kernel's registers and scratch are unchanged (118 VGPRs, 572
 bytes, 12 waves); the pong itself takes 66 VGPRs against 64 and 444 bytes
 of scratch against 396, through `merk_device_select_next`, which the
 pinger's goal already calls.
