@@ -267,6 +267,20 @@ def l : JoinedOrSeparate<["-"], "l">, MetaVarName<"<library>">,
   HelpText<"Link with the library <library>">;
 def fuse_ld_EQ : Joined<["-"], "fuse-ld=">, MetaVarName<"<linker>">,
   HelpText<"Link with the linker <linker>, as Clang's -fuse-ld= does">;
+def frtlib_add_rpath : Flag<["-"], "frtlib-add-rpath">,
+  HelpText<"Record the directory of the runtime libraries that a program "
+           "loads, such as LLVM's offload library, in the program, so that "
+           "it runs without LD_LIBRARY_PATH, as Clang's -frtlib-add-rpath "
+           "does">;
+def fno_rtlib_add_rpath : Flag<["-"], "fno-rtlib-add-rpath">,
+  HelpText<"Do not record the runtime libraries' directory in the program "
+           "(the default)">;
+def offload_add_rpath : Flag<["--"], "offload-add-rpath">,
+  Alias<frtlib_add_rpath>,
+  HelpText<"The same as -frtlib-add-rpath">;
+def no_offload_add_rpath : Flag<["--"], "no-offload-add-rpath">,
+  Alias<fno_rtlib_add_rpath>,
+  HelpText<"The same as -fno-rtlib-add-rpath">;
 def save_temps_EQ : Joined<["-", "--"], "save-temps=">,
   MetaVarName<"<where>">, Values<"cwd,obj">,
   HelpText<"Keep the intermediate files, and the link's, in the current "

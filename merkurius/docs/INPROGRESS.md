@@ -10384,7 +10384,9 @@ runtime has no such check now.
      Also seen: the pinger spends about 21 µs between receives in both
      forms, most of the round trip; its `ping(Self, I)` send is the likely
      cost, not timed apart.
-   - *Next* (not built; each to be measured as above): a select of one
+   - *Deferred, 2026-12-18:* receive goals work everywhere and their
+     speed is good enough for now; the candidates below wait.
+   - *Candidates* (not built; each to be measured as above): a select of one
      mailbox, whose messages wait in no saved list, waits in the
      receive's own loop (DirectReceive with the select's milliseconds)
      rather than sweeping; begin and case one call for one mailbox; no

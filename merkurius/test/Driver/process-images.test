@@ -21,6 +21,23 @@ CHECK-NEXT: "{{[^"]*}}clang{{(\.exe)?}}" "--target=amdgcn-amd-amdhsa" "-mcpu=gfx
 CHECK-NEXT: "-fc1" "-emit-obj" "-fprocess-declarations" "-O2" "-fembed-process-image=gfx1030:[[IMAGE]]" "-o" "[[OBJECT:[^"]*sumsq-[^"]*\.o]]" "{{[^"]*}}sumsq.m"{{$}}
 CHECK-NEXT: "{{[^"]*}}clang{{(\.exe)?}}" "-o" "prog" "[[OBJECT]]" "-L{{[^"]*}}lib" "-no-pie" "-Wl,--build-id=sha1" "-lmerkstd" "-lmerkrt" "-lLLVMOffload" "-lm"{{( "-fprofile-instr-generate")?}}{{$}}
 
+With -frtlib-add-rpath, or --offload-add-rpath as Clang spells it too, the
+link records the directory of the runtime libraries, among them LLVM's
+offload library, in the program, through Clang's -frtlib-add-rpath, so that
+the program runs without LD_LIBRARY_PATH. Without it, as above, or with
+-fno-rtlib-add-rpath or --no-offload-add-rpath last, it does not, as Clang
+and Flang do not.
+RUN: merkc -### -fprocess-declarations --offload-arch=gfx1030 -frtlib-add-rpath %S/Inputs/sumsq.m -o prog 2>&1 \
+RUN:   | FileCheck %s --check-prefix=RPATH
+RUN: merkc -### -fprocess-declarations --offload-arch=gfx1030 --offload-add-rpath %S/Inputs/sumsq.m -o prog 2>&1 \
+RUN:   | FileCheck %s --check-prefix=RPATH
+RPATH: "{{[^"]*}}clang{{(\.exe)?}}" "-o" "prog" "{{[^"]*}}" "-L{{[^"]*}}lib" "-frtlib-add-rpath" "-no-pie"
+RUN: merkc -### -fprocess-declarations --offload-arch=gfx1030 -frtlib-add-rpath -fno-rtlib-add-rpath %S/Inputs/sumsq.m -o prog 2>&1 \
+RUN:   | FileCheck %s --check-prefix=NO-RPATH
+RUN: merkc -### -fprocess-declarations --offload-arch=gfx1030 --offload-add-rpath --no-offload-add-rpath %S/Inputs/sumsq.m -o prog 2>&1 \
+RUN:   | FileCheck %s --check-prefix=NO-RPATH
+NO-RPATH: "{{[^"]*}}clang{{(\.exe)?}}" "-o" "prog" "{{[^"]*}}" "-L{{[^"]*}}lib" "-no-pie"
+
 With -save-temps the image's link runs again, writing its assembly, which lld
 names <stem>-<arch>-processes.lto.s, beside the image
 (utils/gpu/gpu-registers.py reads it). Without it there is one link.

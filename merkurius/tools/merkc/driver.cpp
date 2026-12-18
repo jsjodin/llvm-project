@@ -731,6 +731,13 @@ static bool buildJobs(const InputArgList &args, llvm::StringRef executable,
     if (const llvm::opt::Arg *arg = args.getLastArg(OPT_fuse_ld_EQ)) {
       job.push_back(arg->getAsString(args));
     }
+    // With -frtlib-add-rpath the program finds the runtime libraries it
+    // loads, such as LLVM's offload library and OpenMP's, in the directory
+    // Clang records: the target's under the install's lib. Only when asked,
+    // as Clang and Flang; otherwise LD_LIBRARY_PATH names it.
+    if (args.hasFlag(OPT_frtlib_add_rpath, OPT_fno_rtlib_add_rpath, false)) {
+      job.push_back("-frtlib-add-rpath");
+    }
     // The stack maps hold code addresses in a read-only section, which a
     // position-independent executable could only relocate at startup.
     job.push_back("-no-pie");
