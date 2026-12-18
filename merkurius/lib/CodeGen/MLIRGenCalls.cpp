@@ -1055,6 +1055,15 @@ void MerkGenerator::Called(const Body &goal, const Procedure &callee,
     if (Represent(type)->dummy || IsUnused(mode)) {
       continue;
     }
+    // An input with free parts, which the callee may bind, as mode
+    // (bound([free | free]) >> bound([1 | free])) does: the caller made no
+    // value of it, since a construction with free arguments is not yet
+    // generated either.
+    if (!IsOutput(mode) && !modes_.ops().IsFree(mode.initial) &&
+        modes_.ops().HasFree(mode.initial, body.vars[argument].type)) {
+      NotYet(at, "calls of partially instantiated arguments");
+      return;
+    }
     if (IsOutput(mode)) {
       outputs.push_back(dummy ? std::nullopt : std::make_optional(argument));
       if (open) {

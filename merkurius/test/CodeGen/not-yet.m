@@ -32,3 +32,16 @@ w(X) = pow(X, 3).
 :- func total(array(int)) = int.
 total(A) = list.foldl((func(X, S) = X + S), array.fetch_items(A, 0, 1), 0).
 % CHECK: not-yet.m:[[@LINE-1]]:45: error: not yet implemented: code generation for calls of array.fetch_items/3
+
+% Partially instantiated data: fill's argument has a free head, which fill
+% binds, so the call passes a cell that the caller has not made.
+:- pred partial(list(int)::out) is det.
+partial(L) :-
+    L = [_ | _],
+    fill(L),
+% CHECK: not-yet.m:[[@LINE-1]]:5: error: not yet implemented: code generation for calls of partially instantiated arguments
+    L = [_].
+:- pred fill(list(int)::(unique([free | free]) >> unique([unique(1) | free])))
+    is det.
+fill([1 | _]).
+% CHECK: not-yet.m:[[@LINE-1]]:6: error: not yet implemented: code generation for this unification
