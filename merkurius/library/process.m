@@ -535,9 +535,6 @@ extern void merk_select_resolve(MR_Integer state, MR_Word type_info,
 extern MR_Integer merk_mailbox_last_stamp(void);
 extern MR_Integer merk_mailbox_wait_arrival(MR_Integer seen,
     MR_Integer deadline);
-extern MR_Word merk_mailbox_message(MR_Integer node_high,
-    MR_Integer node_low, MR_Integer place_slot, MR_Integer generation,
-    MR_Integer secret, MR_Integer position);
 extern MR_Integer merk_mailbox_read(MR_Integer node_high,
     MR_Integer node_low, MR_Integer place_slot, MR_Integer generation,
     MR_Integer secret, MR_Integer position, MR_Word *value, MR_Word *function,
