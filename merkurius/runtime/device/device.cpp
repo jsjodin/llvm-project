@@ -399,6 +399,7 @@ void CloseQueue(ProcessQueue *queue);
 PeerQueue *OpenPeerQueue(PlaceTable *table, PlaceSlot *slot, uint64_t wave);
 void ClosePeerQueue(PeerQueue *queue);
 void FlushReturns();
+bool InProcess();
 
 // A process's control block, in its arena, through which it runs its loops
 // across its worker teams (place.h): the counts of the barrier that the
@@ -2937,6 +2938,25 @@ int ReceiveWord(
 extern "C" int merk_device_receive(
     const uint64_t *handle, int64_t milliseconds, uint64_t *message) {
   return ReceiveWord<false>(handle, milliseconds, message);
+}
+
+// process.sleep on a device (library/process.m): waits `milliseconds`,
+// positive, without receiving, its GPU's clock deciding when they have
+// passed. A GPU process's stop ends it, as it ends a receive, and the
+// blocks of messages it was sent and has freed go back as a waiting
+// receive gives them (FlushReturns); about 8 microseconds between looks,
+// as a receive through the host waits, so that a sleeping process leaves
+// its SIMD to the others.
+extern "C" void merk_device_sleep(int64_t milliseconds) {
+  StopIfAsked(false);
+  int64_t deadline{Deadline(milliseconds)};
+  while (Now() < deadline) {
+    StopIfAsked(true);
+    if (InProcess()) {
+      FlushReturns();
+    }
+    __builtin_amdgcn_s_sleep(127);
+  }
 }
 
 // As merk_device_receive, for a mailbox of arrays of one-word elements: the

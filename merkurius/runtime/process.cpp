@@ -10,9 +10,11 @@
 #include "data_region.h"
 #include "fragment.h"
 #include "node.h"
+#include <algorithm>
 #include <atomic>
 #include <cstdio>
 #include <cstdlib>
+#include <cerrno>
 #include <ctime>
 #include <sched.h>
 #include <unistd.h>
@@ -974,6 +976,35 @@ extern "C" void merk_process_run_main(void (*entry)(void)) {
 extern "C" void merk_process_stop(void) {
   merkurius::runtime::QuiesceWorkers();
   pthread_mutex_lock(&merkurius::runtime::schedulerLock);
+}
+
+// process.sleep (library/process.m): waits `milliseconds`, positive, without
+// receiving. A process gives its worker to others meanwhile, parked as a
+// receive's wait is (Block), until its deadline, which its timer wakes it
+// at; a message wakes it early, and it parks again. A stop ends it, as it
+// ends a receive. A thread that cannot suspend, which runs no process or is
+// pinned in a parallel region, sleeps itself.
+extern "C" void merk_process_sleep(std::int64_t milliseconds) {
+  using namespace merkurius::runtime;
+  CheckStop();
+  // About 146 years, past which the deadline would overflow.
+  constexpr std::int64_t kLongest{INT64_MAX / 2 / 1000000};
+  std::int64_t deadline{Now() + std::min(milliseconds, kLongest) * 1000000};
+  if (!CanSuspend()) {
+    for (std::int64_t now{Now()}; now < deadline; now = Now()) {
+      timespec left{static_cast<time_t>((deadline - now) / 1000000000),
+          static_cast<long>((deadline - now) % 1000000000)};
+      if (nanosleep(&left, nullptr) != 0 && errno != EINTR) {
+        break;
+      }
+    }
+    CheckStop();
+    return;
+  }
+  while (Now() < deadline) {
+    pthread_mutex_lock(&CurrentProcess()->waitLock);
+    Block(deadline);
+  }
 }
 
 extern "C" void merk_stack_limit_passed(void) {

@@ -1,0 +1,6 @@
+process-sleep.m's sleeper spawned on the machine's GPU: it sleeps 20 ms by
+its GPU's clock, keeps the message that came meanwhile, and reports.
+REQUIRES: amdgpu-gpu
+
+RUN: merkc -O2 -fprocess-declarations --offload-arch=%offload-arch %libomp-flags %S/process-sleep.m -o %t2
+RUN: %gpu-env timeout -k 1 60 %t2 gpu | FileCheck %S/process-sleep.m --check-prefix=OUTPUT --match-full-lines --strict-whitespace

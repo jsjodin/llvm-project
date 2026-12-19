@@ -354,6 +354,14 @@
     ;       gpu(int)
     ;       at(node, place).
 
+    % sleep(Milliseconds, !IO) waits Milliseconds without receiving: the
+    % process's messages stay in its mailbox, as Erlang's timer:sleep leaves
+    % them. A process on the host gives its thread to the others meanwhile;
+    % one on a GPU waits on its GPU. A stop ends a sleeping process as it
+    % ends a receiving one. A sleep of 0 returns at once, and a negative
+    % time is a software error.
+:- pred sleep(int::in, io::di, io::uo) is det.
+
     % How many GPUs this node has for processes: those that LLVM's offload
     % library finds. With OpenMP's offloading they have OpenMP's numbers
     % for them, and otherwise they are numbered from 0.
@@ -492,8 +500,10 @@ extern void merk_node_job_member(MR_Integer rank, MR_Integer *high,
 extern MR_Integer merk_node_job_rank(MR_Integer high, MR_Integer low);
 #ifdef __AMDGPU__
 extern void merk_device_team_barrier(void);
+extern void merk_device_sleep(MR_Integer milliseconds);
 #else
 extern void merk_team_barrier(void);
+extern void merk_process_sleep(MR_Integer milliseconds);
 #endif
 /* A team's number and the number of teams: on a device, its block's and
    the number of blocks, which are OpenMP's team number and number of teams
@@ -1258,6 +1268,28 @@ scan(Mailbox, Selector, Deadline, Position, Result, !IO) :-
     merk_device_team_barrier();
 #else
     merk_team_barrier();
+#endif
+").
+
+sleep(Milliseconds, !IO) :-
+    ( if Milliseconds < 0 then
+        error("process.sleep: the time to sleep is negative")
+    else if Milliseconds = 0 then
+        true
+    else
+        sleep_for(Milliseconds, !IO)
+    ).
+
+:- pred sleep_for(int::in, io::di, io::uo) is det.
+
+:- pragma foreign_proc("C",
+    sleep_for(Milliseconds::in, _IO0::di, _IO::uo),
+    [will_not_call_merkurius, promise_pure, thread_safe],
+"
+#ifdef __AMDGPU__
+    merk_device_sleep(Milliseconds);
+#else
+    merk_process_sleep(Milliseconds);
 #endif
 ").
 
