@@ -24,7 +24,9 @@ Options:
                         default. Each node takes every unit it is given, so
                         nodes that share a GPU must be given parts.
   --gpus-per-node K     give each node K GPUs of its own instead, by
-                        ROCR_VISIBLE_DEVICES, counting from 0 on each host
+                        ROCR_VISIBLE_DEVICES, counting from 0 on each host;
+                        merkrun stops before it starts any node if a host
+                        has fewer GPUs than its nodes would take
   --output lines|plain|ranks
                         lines: each line as it comes, prefixed with the
                         node's rank, "[r] " (the default); plain: each line
@@ -87,7 +89,83 @@ def arguments():
         parser.error("-n must be at least 1")
     if options.cu_mask and options.gpus_per_node:
         parser.error("--cu-mask and --gpus-per-node do not go together")
+    if options.gpus_per_node is not None and options.gpus_per_node < 1:
+        parser.error("--gpus-per-node must be at least 1")
     return options
+
+
+def placement(options):
+    """Each rank's host, None for this machine, and each host's ranks."""
+    hosts = options.hosts.split(",") if options.hosts else [None]
+    placed = [hosts[r % len(hosts)] for r in range(options.nodes)]
+    on_host = {}
+    for r, host in enumerate(placed):
+        on_host.setdefault(host, []).append(r)
+    return placed, on_host
+
+
+# The GPUs that ROCr numbers for ROCR_VISIBLE_DEVICES are the nodes of the
+# kernel driver's topology with a GPU id, which is 0 for a CPU. Reading it
+# needs no ROCm tools, on this machine or over ssh. MERKRUN_KFD_TOPOLOGY
+# names another directory for this machine's, for the tests.
+KFD_TOPOLOGY = "/sys/class/kfd/kfd/topology/nodes"
+
+
+def local_gpu_count():
+    topology = os.environ.get("MERKRUN_KFD_TOPOLOGY", KFD_TOPOLOGY)
+    try:
+        entries = os.listdir(topology)
+    except OSError:
+        return 0
+    count = 0
+    for entry in entries:
+        try:
+            with open(os.path.join(topology, entry, "gpu_id")) as f:
+                count += int(f.read().strip() or "0") != 0
+        except (OSError, ValueError):
+            pass
+    return count
+
+
+def remote_gpu_count(host):
+    """The host's GPUs, or None if merkrun cannot ask, which starting the
+    node there then reports."""
+    script = (f"n=0; for f in {KFD_TOPOLOGY}/*/gpu_id; do "
+              '[ -r "$f" ] && [ "$(cat "$f")" != 0 ] && n=$((n+1)); '
+              'done; echo "$n"')
+    try:
+        answer = subprocess.run(
+            ["ssh", "-o", "BatchMode=yes", "-T", host, script],
+            stdin=subprocess.DEVNULL, capture_output=True, text=True,
+            timeout=30)
+        return int(answer.stdout.strip())
+    except (OSError, ValueError, subprocess.TimeoutExpired):
+        return None
+
+
+def check_gpus(options):
+    """With --gpus-per-node, that each host has the GPUs that its nodes
+    would take, so that no node starts without them."""
+    k = options.gpus_per_node
+    if not k:
+        return
+    _, on_host = placement(options)
+    for host, ranks in on_host.items():
+        have = local_gpu_count() if host is None else remote_gpu_count(host)
+        need = len(ranks) * k
+        if have is None or need <= have:
+            continue
+        where = "this machine" if host is None else host
+        short = [r for i, r in enumerate(ranks) if (i + 1) * k > have]
+        first = ranks.index(short[0]) * k
+        nodes = f"{len(ranks)} node{'s' if len(ranks) > 1 else ''}"
+        verb = "need" if len(ranks) > 1 else "needs"
+        gpus = f"GPU{'s' if need > 1 else ''}"
+        given = f"GPU{'s' if k > 1 else ''} " + ",".join(
+            str(first + g) for g in range(k))
+        sys.exit(f"merkrun: {nodes} on {where} with --gpus-per-node {k} "
+                 f"{verb} {need} {gpus}, but it has {have}: rank {short[0]} "
+                 f"would get {given}")
 
 
 def free_port():
@@ -114,8 +192,7 @@ def split_mask(mask, parts):
 
 def node_environments(options):
     """Each rank's host (None for this machine) and environment variables."""
-    hosts = options.hosts.split(",") if options.hosts else [None]
-    placed = [hosts[r % len(hosts)] for r in range(options.nodes)]
+    placed, on_host = placement(options)
     root_host = placed[0] or "127.0.0.1"
     if options.port:
         port = options.port
@@ -128,9 +205,6 @@ def node_environments(options):
         cookie = "".join(secrets.choice(string.ascii_uppercase)
                          for _ in range(32))
     mask = options.cu_mask or os.environ.get("LIBOMPTARGET_AMDGPU_CU_MASK")
-    on_host = {}
-    for r, host in enumerate(placed):
-        on_host.setdefault(host, []).append(r)
     environments = []
     for r, host in enumerate(placed):
         environment = {
@@ -190,6 +264,7 @@ def kill(node):
 
 def main():
     options = arguments()
+    check_gpus(options)
     environments, cookie = node_environments(options)
     nodes = []
     outputs = [[] for _ in environments]

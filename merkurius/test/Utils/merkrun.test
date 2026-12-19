@@ -16,13 +16,37 @@ GIVEN-NEXT:== rank 2
 GIVEN-NEXT:2 3 127.0.0.1 8-11
 GIVEN-NEXT:root on loopback
 
-Each node gets its own GPUs instead.
-RUN: %merkrun -n 2 --output ranks --gpus-per-node 2 sh -c 'echo $ROCR_VISIBLE_DEVICES' \
+Each node gets its own GPUs instead, from a host's GPUs, which merkrun
+counts in the kernel driver's topology: the nodes with a GPU id, which is 0
+for the CPU's. MERKRUN_KFD_TOPOLOGY names a made-up one of four GPUs.
+RUN: rm -rf %t.kfd && mkdir -p %t.kfd/0 %t.kfd/1 %t.kfd/2 %t.kfd/3 %t.kfd/4
+RUN: echo 0 > %t.kfd/0/gpu_id && echo 44040 > %t.kfd/1/gpu_id && echo 19009 > %t.kfd/2/gpu_id
+RUN: echo 7 > %t.kfd/3/gpu_id && echo 8 > %t.kfd/4/gpu_id
+RUN: env MERKRUN_KFD_TOPOLOGY=%t.kfd %merkrun -n 2 --output ranks --gpus-per-node 2 sh -c 'echo $ROCR_VISIBLE_DEVICES' \
 RUN:   | FileCheck %s --check-prefix=GPUS --match-full-lines --strict-whitespace
 GPUS:== rank 0
 GPUS-NEXT:0,1
 GPUS-NEXT:== rank 1
 GPUS-NEXT:2,3
+
+With fewer GPUs than the nodes of a host would take, merkrun stops before
+it starts any node, naming the first rank that would go without; so does
+a host without the driver, which has none.
+RUN: rm %t.kfd/4/gpu_id %t.kfd/3/gpu_id
+RUN: not env MERKRUN_KFD_TOPOLOGY=%t.kfd %merkrun -n 2 --gpus-per-node 2 sh -c 'echo started' 2>&1 \
+RUN:   | FileCheck %s --check-prefix=FEW --implicit-check-not=started
+FEW:merkrun: 2 nodes on this machine with --gpus-per-node 2 need 4 GPUs, but it has 2: rank 1 would get GPUs 2,3
+RUN: env MERKRUN_KFD_TOPOLOGY=%t.kfd %merkrun -n 2 --output ranks --gpus-per-node 1 sh -c 'echo $ROCR_VISIBLE_DEVICES' \
+RUN:   | FileCheck %s --check-prefix=ONE --match-full-lines --strict-whitespace
+ONE:== rank 0
+ONE-NEXT:0
+ONE-NEXT:== rank 1
+ONE-NEXT:1
+RUN: not env MERKRUN_KFD_TOPOLOGY=%t.no-such-dir %merkrun -n 1 --gpus-per-node 1 sh -c 'echo started' 2>&1 \
+RUN:   | FileCheck %s --check-prefix=NONE --implicit-check-not=started
+NONE:merkrun: 1 node on this machine with --gpus-per-node 1 needs 1 GPU, but it has 0: rank 0 would get GPU 0
+RUN: not %merkrun -n 1 --gpus-per-node 0 sh -c true 2>&1 | FileCheck %s --check-prefix=ZERO
+ZERO:merkrun: error: --gpus-per-node must be at least 1
 
 The cookie is new for each job, in the environment, and the same on every
 node.

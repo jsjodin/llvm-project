@@ -11970,7 +11970,9 @@ exchange addresses once, before `main`.
   started as a job is a job of one node.
 - `utils/merkrun`: `-n`, `--hosts` (ssh in batch mode, the cookie on its
   standard input), `--port`, `--cu-mask` split in whole WGPs per host,
-  `--gpus-per-node`, `--output lines|ranks`, `--timeout`. A failed node ends
+  `--gpus-per-node` (checked against each host's GPUs before any node
+  starts, which merkrun counts in the kernel driver's topology, 2026-12-18),
+  `--output lines|ranks`, `--timeout`. A failed node ends
   the job after five seconds; merkrun exits with node 0's own failure, else
   the first one's, and not with those it killed. Every node runs `main`
   until step 2.
