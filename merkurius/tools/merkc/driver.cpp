@@ -24,6 +24,7 @@
 #include "llvm/Support/InitLLVM.h"
 #include "llvm/Support/Path.h"
 #include "llvm/Support/Program.h"
+#include "llvm/Support/WithColor.h"
 #include "llvm/Support/raw_ostream.h"
 #include "llvm/ADT/StringMap.h"
 #include "llvm/ADT/StringSet.h"
@@ -208,7 +209,12 @@ static bool getOffloadArchs(
   std::vector<std::string> values{args.getAllArgValues(OPT_offload_arch_EQ)};
   if (!values.empty() && !args.hasArg(OPT_fopenmp) &&
       !processDeclarations(args)) {
-    reportError("--offload-arch needs -fopenmp or -fprocess-declarations");
+    const llvm::opt::Arg *last{args.getLastArg(OPT_fprocess_declarations,
+        OPT_fno_process_declarations, OPT_fmmc_compatible)};
+    reportError(last && last->getOption().matches(OPT_fmmc_compatible)
+            ? "--offload-arch needs -fopenmp or process declarations, which "
+              "-fmmc-compatible turns off"
+            : "--offload-arch needs -fopenmp or -fprocess-declarations");
     return false;
   }
   for (const std::string &value : values) {
@@ -475,8 +481,8 @@ static std::vector<std::string> addProcessImageJobs(const InputArgList &args,
 // Whether a source declares a process kind that runs on a GPU, an item
 // ":- process ... on gpu": only such a source needs process images, so that a
 // program without GPU processes does not pay for their compiles and device
-// links. A source that cannot be read, or standard input, is taken to, and
-// its compile reports what is wrong.
+// links. A source that cannot be read or lexed, or standard input, is taken
+// to, so that its compile reports what is wrong rather than its link.
 static bool declaresGpuProcesses(const std::string &input) {
   namespace parser = merkurius::parser;
   if (input == "-") {
@@ -492,6 +498,9 @@ static bool declaresGpuProcesses(const std::string &input) {
   parser::Messages messages;
   parser::TokenSequence sequence{
       parser::Lex(*file, parser::LexerOptions{}, messages)};
+  if (messages.AnyFatalError()) {
+    return true;
+  }
   const std::vector<parser::Token> &tokens{sequence.tokens};
   auto isName{[&](std::size_t i, llvm::StringRef name) {
     return i < tokens.size() && tokens[i].kind == parser::TokenKind::Name &&
@@ -655,6 +664,13 @@ static bool buildJobs(const InputArgList &args, llvm::StringRef executable,
     }
   }
   bool processImages{!gpuKindSources.empty()};
+  // Without -fopenmp, --offload-arch= is only for GPU process kinds.
+  if (!archs.empty() && !preprocess && !processImages &&
+      !args.hasArg(OPT_fopenmp)) {
+    llvm::WithColor::warning(llvm::errs(), "merkc")
+        << "--offload-arch has no effect: no source declares a process kind "
+           "that runs on a GPU, and -fopenmp is not given\n";
+  }
   // With several sources, each one's device code may call the others'
   // procedures, which its device compile copies from their merk bytecode,
   // as it copies the library's: for each GPU, every source's merk module

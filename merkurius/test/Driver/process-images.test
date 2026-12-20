@@ -71,6 +71,13 @@ OMP-NEXT: "-fc1" "-emit-llvm-bc" "-fopenmp" "-fprocess-declarations" "-fembed-pr
 OMP-NEXT: "-fc1" "-emit-llvm-bc" "-fopenmp" "-fprocess-declarations" "-triple" "amdgpu10.30-amd-amdhsa" "-fopenmp-is-target-device"
 OMP:      "{{[^"]*}}clang{{(\.exe)?}}" "-fopenmp" "--offload-arch=gfx1030"
 
+A source that the lexer reports an error in gets its images, as the driver
+cannot tell whether it has a kind that runs on a GPU, so that its compile
+reports the error rather than its link.
+RUN: merkc -### --offload-arch=gfx1030 %S/Inputs/lex_error.m -c 2>&1 \
+RUN:   | FileCheck %s --check-prefix=LEX-ERROR
+LEX-ERROR: "-fprocess-kernels"
+
 -E has no image jobs, nor does a source without a process kind that runs on
 a GPU, which the driver finds by lexing it, nor a compile with
 -fno-process-declarations.

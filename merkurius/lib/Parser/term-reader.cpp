@@ -179,14 +179,14 @@ const OperatorDefinition *TermReader::GetOperator(const Token &token) const {
     return nullptr;
   }
   std::string name{UnquoteSpelling(token.spelling)};
-  if (options_.doLoops && name == "do" && InClauseBody(token)) {
+  if (options_.doLoops && name == "do" && InClause(token)) {
     static const OperatorDefinition loop{
         "do", std::nullopt, OperatorForm{Specifier::XFX, 400}};
     return &loop;
   }
   // receive is an operator only before '[', as in receive [io(!IO)] (...),
   // which is no term of Mercury's, so that receive stays a name elsewhere.
-  if (options_.receiveGoal && name == "receive" && InClauseBody(token) &&
+  if (options_.receiveGoal && name == "receive" && InClause(token) &&
       &token + 1 < tokens_.tokens.data() + tokens_.tokens.size() &&
       (&token + 1)->kind == TokenKind::OpenList) {
     static const OperatorDefinition receive{
@@ -217,60 +217,31 @@ const OperatorDefinition *TermReader::GetOperator(const Token &token) const {
   return FindOperator(name);
 }
 
-// Whether a token is in the current item's clause body. The extensions'
-// operators `do` and `receive` are only there, as `process` is only in a
-// process declaration, so that a valid Mercury program that has them as
-// names, as in ":- type cmd ---> do ; undo", reads as Mercury reads it.
-bool TermReader::InClauseBody(const Token &token) const {
+// Whether a token is in a clause, rather than a declaration. The
+// extensions' operators `do` and `receive` are not in declarations, as
+// `process` is only in a process declaration. In a clause, a lambda's body
+// included, the operand rule (`do` is a name where an operand is expected)
+// and `receive`'s '[' keep them names wherever a valid Mercury program has
+// them, as in ":- type cmd ---> do ; undo" and f(do).
+bool TermReader::InClause(const Token &token) const {
   const Token *begin{tokens_.tokens.data()};
-  return &token >= begin + bodyStart_ &&
+  return &token >= begin + clauseStart_ &&
       &token < begin + tokens_.tokens.size();
 }
 
-// The first token of the item's clause body, from at_ at the item's start:
-// the token after its outermost ':-' or '-->', or its end if it has none or
-// is a declaration.
-std::uint32_t TermReader::FindClauseBody() const {
+// The first token where the item may have the extensions' operators: its
+// own first token for a clause, or its end for a declaration, which begins
+// with ':-'.
+std::uint32_t TermReader::FindClauseStart() const {
   std::uint32_t i{at_};
   std::uint32_t size{static_cast<std::uint32_t>(tokens_.tokens.size())};
-  auto isName{[&](std::uint32_t j, llvm::StringRef name) {
-    return tokens_.tokens[j].kind == TokenKind::Name &&
-        UnquoteSpelling(tokens_.tokens[j].spelling) == name;
-  }};
-  if (i < size && isName(i, ":-")) {
-    while (i < size && tokens_.tokens[i].kind != TokenKind::End &&
-        tokens_.tokens[i].kind != TokenKind::Eof) {
-      ++i;
-    }
+  if (i >= size || tokens_.tokens[i].kind != TokenKind::Name ||
+      UnquoteSpelling(tokens_.tokens[i].spelling) != ":-") {
     return i;
   }
-  unsigned depth{0};
-  for (; i < size; ++i) {
-    switch (tokens_.tokens[i].kind) {
-    case TokenKind::Open:
-    case TokenKind::OpenCt:
-    case TokenKind::OpenList:
-    case TokenKind::OpenCurly:
-      ++depth;
-      break;
-    case TokenKind::Close:
-    case TokenKind::CloseList:
-    case TokenKind::CloseCurly:
-      if (depth > 0) {
-        --depth;
-      }
-      break;
-    case TokenKind::End:
-    case TokenKind::Eof:
-      return i;
-    case TokenKind::Name:
-      if (depth == 0 && (isName(i, ":-") || isName(i, "-->"))) {
-        return i + 1;
-      }
-      break;
-    default:
-      break;
-    }
+  while (i < size && tokens_.tokens[i].kind != TokenKind::End &&
+      tokens_.tokens[i].kind != TokenKind::Eof) {
+    ++i;
   }
   return i;
 }
@@ -342,7 +313,7 @@ std::optional<ItemTerm> TermReader::ReadItem() {
   variableNumbers_.clear();
   variables_ = 0;
   processToken_ = nullptr;
-  bodyStart_ = FindClauseBody();
+  clauseStart_ = FindClauseStart();
   if (options_.processDeclarations && PeekKind() == TokenKind::Name &&
       UnquoteSpelling(Peek().spelling) == ":-" &&
       PeekKind(1) == TokenKind::Name &&

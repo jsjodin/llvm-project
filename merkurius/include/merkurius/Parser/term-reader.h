@@ -89,8 +89,8 @@ private:
   bool IsInfixOperatorAt(std::size_t ahead) const;
   bool AtBackquoteOperator(std::size_t ahead) const;
   const OperatorDefinition *GetOperator(const Token &) const;
-  bool InClauseBody(const Token &) const;
-  std::uint32_t FindClauseBody() const;
+  bool InClause(const Token &) const;
+  std::uint32_t FindClauseStart() const;
   void SayUnexpected(llvm::StringRef expected);
   template <typename... A> void Say(std::uint32_t first, A &&...);
   void SkipItem();
@@ -129,10 +129,10 @@ private:
   // The `process` of an item that begins with `:- process`, with
   // -fprocess-declarations, or null.
   const Token *processToken_{nullptr};
-  // The first token of the current item's clause body, after its outermost
-  // ':-' or '-->', or the item's end for a declaration or a fact. Only there
-  // are `do` and `receive` operators (InClauseBody).
-  std::uint32_t bodyStart_{0};
+  // The current item's first token for a clause, or its end for a
+  // declaration: only in clauses are `do` and `receive` operators
+  // (InClause).
+  std::uint32_t clauseStart_{0};
   std::uint32_t argumentStart_{0};
   llvm::StringMap<unsigned> variableNumbers_;
   unsigned variables_{0};
