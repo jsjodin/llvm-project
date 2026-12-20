@@ -38,12 +38,32 @@ def O : Joined<["-"], "O">, MetaVarName<"<level>">,
 
 def fopenmp : Flag<["-"], "fopenmp">,
   HelpText<"Read %$omp directives">;
+// The language extensions are on by default; -fmmc-compatible turns them
+// off and turns on the flags that behave as mmc does. Of a feature's flags
+// and -fmmc-compatible, the last one given decides (languageFlag).
+def fmmc_compatible : Flag<["-"], "fmmc-compatible">,
+  HelpText<"Accept the language as mmc does: turn off the extensions "
+           "(-fno-do-loops, -fno-receive-goal, -fno-process-declarations) "
+           "and turn on -fmmc-uniqueness, -fno-infer-types and "
+           "-fmercury-messages; a later flag overrides any of these">;
 def fdo_loops : Flag<["-"], "fdo-loops">,
-  HelpText<"Read ( Iterators do Body ) loops, an extension of the language">;
+  HelpText<"Read ( Iterators do Body ) loops, an extension of the language "
+           "(default)">;
+def fno_do_loops : Flag<["-"], "fno-do-loops">,
+  HelpText<"Do not read ( Iterators do Body ) loops">;
 def freceive_goal : Flag<["-"], "freceive-goal">,
-  HelpText<"Read receive [Params] ( Arms ) goals, an extension of the language">;
+  HelpText<"Read receive [Params] ( Arms ) goals, an extension of the "
+           "language (default)">;
+def fno_receive_goal : Flag<["-"], "fno-receive-goal">,
+  HelpText<"Do not read receive [Params] ( Arms ) goals">;
 def fprocess_declarations : Flag<["-"], "fprocess-declarations">,
-  HelpText<"Read :- process declarations, an extension of the language">;
+  HelpText<"Read :- process declarations, an extension of the language "
+           "(default)">;
+def fno_process_declarations : Flag<["-"], "fno-process-declarations">,
+  HelpText<"Do not read :- process declarations">;
+def finfer_types : Flag<["-"], "finfer-types">,
+  HelpText<"Infer the type of each predicate or function without a type "
+           "declaration without reporting it (default)">;
 def fno_infer_types : Flag<["-"], "fno-infer-types">,
   HelpText<"Report each predicate or function without a type declaration, "
            "as mmc does without --infer-types; its type is still inferred">;
@@ -51,6 +71,15 @@ def fmercury_messages : Flag<["-"], "fmercury-messages">,
   HelpText<"Print the runtime's messages that have a counterpart in mmc's "
            "programs as those do, such as \"Uncaught Mercury exception:\", "
            "rather than naming Merkurius">;
+def fno_mercury_messages : Flag<["-"], "fno-mercury-messages">,
+  HelpText<"Print the runtime's messages naming Merkurius (default)">;
+def fmmc_uniqueness : Flag<["-"], "fmmc-uniqueness">,
+  HelpText<"Find the unique values needed on backtracking as mmc does, "
+           "which misses some that an if-then-else needs, keep a unique "
+           "value put in a term unique while both are used, and compare the "
+           "uniqueness of copied values, such as numbers, as mmc does">;
+def fno_mmc_uniqueness : Flag<["-"], "fno-mmc-uniqueness">,
+  HelpText<"Check uniqueness by Merkurius' own rules (default)">;
 def fopen_types : Flag<["-"], "fopen-types">,
   HelpText<"Allow open(T) types, whose values may hold unbound variables, "
            "an extension of the language">;
@@ -125,11 +154,6 @@ def fdebug_dump_types : Flag<["-"], "fdebug-dump-types">,
 def finfer_modes : Flag<["-"], "finfer-modes">,
   HelpText<"Infer the modes of predicates without mode declarations, as "
            "mmc's --infer-modes does, rather than report each">;
-def fmmc_uniqueness : Flag<["-"], "fmmc-uniqueness">,
-  HelpText<"Find the unique values needed on backtracking as mmc does, "
-           "which misses some that an if-then-else needs, keep a unique "
-           "value put in a term unique while both are used, and compare the "
-           "uniqueness of copied values, such as numbers, as mmc does">;
 def fmode_inference_iteration_limit_EQ :
   Joined<["-"], "fmode-inference-iteration-limit=">, MetaVarName<"<n>">,
   HelpText<"Perform at most <n> passes of mode inference (default: 30)">;

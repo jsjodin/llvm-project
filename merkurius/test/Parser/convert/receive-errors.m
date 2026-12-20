@@ -53,13 +53,12 @@ bad_parameters(B, !IO) :-
 
 not_a_list(B, !IO) :-
     receive io(!IO) ( select(B, _) -> true ).
-% CHECK: receive-errors.m:[[@LINE-1]]:13: error: expected a list of receive parameters, but found 'io(!IO)'
+% CHECK: receive-errors.m:[[@LINE-1]]:13: error: expected an operator or '.', but found 'io'
 
-    % Under -freceive-goal, receive is an operator, as trace is, so as a
-    % name it needs parentheses.
+    % receive is an operator only before '[', so elsewhere it is a name,
+    % as in Mercury, without parentheses.
 operand(X) :-
     X = receive.
-% CHECK: receive-errors.m:[[@LINE-1]]:9: error: the operator 'receive' must be in parentheses to be used as an operand
 
 in_parentheses(X) :-
     X = (receive).

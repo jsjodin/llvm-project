@@ -7,7 +7,9 @@
 % -fgpu-process-callee-saved keeps them, the last of the two given. The
 % driver gives each GPU's defaults, as Clang's does to -cc1: on gfx90a 2 waves
 % and no callee-saved registers, elsewhere neither.
-% An image of a module with no kinds that run on a GPU has it too. The
+% An image of a module with no kinds that run on a GPU has it too, though
+% the driver makes one only for a module with such a kind, which its own
+% runs use (Driver/Inputs/gpu_kind.m). The
 % loops' procedures take their team-uniform parameters in SGPRs (inreg): all
 % but the thread's start and its partial results.
 %
@@ -26,13 +28,13 @@
 % RUN:   | FileCheck %s --check-prefixes=CHECK,NONE
 % RUN: not merkc -fc1 -fprocess-declarations -fprocess-kernels -triple amdgpu9.0a-amd-amdhsa -fgpu-process-waves=33 -emit-llvm %s -o /dev/null 2>&1 \
 % RUN:   | FileCheck %s --check-prefix=ERROR
-% RUN: merkc -### -fprocess-declarations --offload-arch=gfx1030 -fgpu-process-waves=6 -fgpu-process-no-callee-saved %s -o prog 2>&1 \
+% RUN: merkc -### -fprocess-declarations --offload-arch=gfx1030 -fgpu-process-waves=6 -fgpu-process-no-callee-saved %S/../Driver/Inputs/gpu_kind.m -o prog 2>&1 \
 % RUN:   | FileCheck %s --check-prefix=DRIVER
-% RUN: merkc -### -fprocess-declarations --offload-arch=gfx90a %s -o prog 2>&1 \
+% RUN: merkc -### -fprocess-declarations --offload-arch=gfx90a %S/../Driver/Inputs/gpu_kind.m -o prog 2>&1 \
 % RUN:   | FileCheck %s --check-prefix=DRIVER-GFX90A
-% RUN: merkc -### -fprocess-declarations --offload-arch=gfx1030 %s -o prog 2>&1 \
+% RUN: merkc -### -fprocess-declarations --offload-arch=gfx1030 %S/../Driver/Inputs/gpu_kind.m -o prog 2>&1 \
 % RUN:   | FileCheck %s --check-prefix=DRIVER-GFX1030
-% RUN: merkc -### -fprocess-declarations --offload-arch=gfx90a -fgpu-process-waves=0 -fgpu-process-no-callee-saved -fgpu-process-callee-saved %s -o prog 2>&1 \
+% RUN: merkc -### -fprocess-declarations --offload-arch=gfx90a -fgpu-process-waves=0 -fgpu-process-no-callee-saved -fgpu-process-callee-saved %S/../Driver/Inputs/gpu_kind.m -o prog 2>&1 \
 % RUN:   | FileCheck %s --check-prefix=DRIVER-OVERRIDE
 
 % CHECK: define protected amdgpu_kernel void @merk_place(ptr %0) #[[ATTRS:[0-9]+]] {

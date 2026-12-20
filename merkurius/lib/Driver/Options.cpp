@@ -37,6 +37,18 @@ void reportError(const llvm::Twine &message) {
   llvm::WithColor::error(llvm::errs(), "merkc") << message << '\n';
 }
 
+bool languageFlag(const InputArgList &args, ID on, ID off, bool defaultValue,
+    bool mmcValue) {
+  const llvm::opt::Arg *arg{args.getLastArg(on, off, OPT_fmmc_compatible)};
+  if (!arg) {
+    return defaultValue;
+  }
+  if (arg->getOption().matches(OPT_fmmc_compatible)) {
+    return mmcValue;
+  }
+  return arg->getOption().matches(on);
+}
+
 std::optional<InputArgList> parseArgs(
     llvm::ArrayRef<const char *> args, MerkuriusVisibility visibility) {
   const OptTable &table{getDriverOptTable()};

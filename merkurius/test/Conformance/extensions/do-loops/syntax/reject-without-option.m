@@ -1,9 +1,11 @@
 % DESIGN: Loops / The option
-% Without -fdo-loops there is no do operator, so a file reads exactly as
-% mmc reads it, and a loop is a syntax error where mmc reports one.
+% With -fno-do-loops, or -fmmc-compatible, there is no do operator, so a
+% file reads exactly as mmc reads it, and a loop is a syntax error where mmc
+% reports one.
 %
-% RUN: not merkc %s -o %t 2>&1 | FileCheck %s --check-prefix=ERRORS --implicit-check-not=error:
-% ERRORS-DAG: {{.*}}:14:{{[0-9]+}}: error:
+% RUN: not merkc -fno-do-loops %s -o %t 2>&1 | FileCheck %s --check-prefix=ERRORS --implicit-check-not=error:
+% RUN: not merkc -fmmc-compatible %s -o %t 2>&1 | FileCheck %s --check-prefix=ERRORS --implicit-check-not=error:
+% ERRORS-DAG: {{.*}}:16:{{[0-9]+}}: error:
 :- module reject_without_option.
 :- interface.
 :- import_module list.

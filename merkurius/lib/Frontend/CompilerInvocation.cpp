@@ -139,7 +139,8 @@ static bool parseFrontendArgs(FrontendOptions &opts, const InputArgList &args) {
   opts.libraryDirectory = args.getLastArgValue(OPT_library_dir).str();
   opts.deviceModuleDirectories = args.getAllArgValues(OPT_device_module_dir);
   opts.copyDeviceProcedures = !args.hasArg(OPT_fno_copy_device_procedures);
-  opts.inferTypes = !args.hasArg(OPT_fno_infer_types);
+  opts.inferTypes =
+      languageFlag(args, OPT_finfer_types, OPT_fno_infer_types, true, false);
   if (const llvm::opt::Arg *arg =
           args.getLastArg(OPT_ftype_inference_iteration_limit_EQ)) {
     llvm::StringRef value{arg->getValue()};
@@ -151,8 +152,10 @@ static bool parseFrontendArgs(FrontendOptions &opts, const InputArgList &args) {
     }
   }
   opts.inferModes = args.hasArg(OPT_finfer_modes);
-  opts.mmcUniqueness = args.hasArg(OPT_fmmc_uniqueness);
-  opts.mercuryMessages = args.hasArg(OPT_fmercury_messages);
+  opts.mmcUniqueness = languageFlag(
+      args, OPT_fmmc_uniqueness, OPT_fno_mmc_uniqueness, false, true);
+  opts.mercuryMessages = languageFlag(
+      args, OPT_fmercury_messages, OPT_fno_mercury_messages, false, true);
   opts.stubUnimplemented = args.hasArg(OPT_fstub_unimplemented);
   opts.warnUnselectedMessage = args.hasFlag(
       OPT_Wunselected_message, OPT_Wno_unselected_message, true);
@@ -182,9 +185,9 @@ static bool parseLangArgs(LangOptions &opts, const InputArgList &args) {
   // GPU processes' kernels read the directives of the loops they run across
   // teams, which their compile makes without OpenMP (-fprocess-loops).
   opts.openMP = args.hasArg(OPT_fopenmp) || args.hasArg(OPT_fprocess_loops);
-  opts.doLoops = args.hasArg(OPT_fdo_loops);
-  opts.receiveGoal = args.hasArg(OPT_freceive_goal);
-  opts.processDeclarations = args.hasArg(OPT_fprocess_declarations);
+  opts.doLoops = doLoops(args);
+  opts.receiveGoal = receiveGoal(args);
+  opts.processDeclarations = processDeclarations(args);
   opts.openTypes = args.hasArg(OPT_fopen_types);
   if (const llvm::opt::Arg *arg = args.getLastArg(OPT_fopenmp_version_EQ)) {
     llvm::StringRef value{arg->getValue()};

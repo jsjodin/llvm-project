@@ -179,12 +179,16 @@ const OperatorDefinition *TermReader::GetOperator(const Token &token) const {
     return nullptr;
   }
   std::string name{UnquoteSpelling(token.spelling)};
-  if (options_.doLoops && name == "do") {
+  if (options_.doLoops && name == "do" && InClauseBody(token)) {
     static const OperatorDefinition loop{
         "do", std::nullopt, OperatorForm{Specifier::XFX, 400}};
     return &loop;
   }
-  if (options_.receiveGoal && name == "receive") {
+  // receive is an operator only before '[', as in receive [io(!IO)] (...),
+  // which is no term of Mercury's, so that receive stays a name elsewhere.
+  if (options_.receiveGoal && name == "receive" && InClauseBody(token) &&
+      &token + 1 < tokens_.tokens.data() + tokens_.tokens.size() &&
+      (&token + 1)->kind == TokenKind::OpenList) {
     static const OperatorDefinition receive{
         "receive", OperatorForm{Specifier::FXY, 550}, std::nullopt};
     return &receive;
@@ -211,6 +215,64 @@ const OperatorDefinition *TermReader::GetOperator(const Token &token) const {
     }
   }
   return FindOperator(name);
+}
+
+// Whether a token is in the current item's clause body. The extensions'
+// operators `do` and `receive` are only there, as `process` is only in a
+// process declaration, so that a valid Mercury program that has them as
+// names, as in ":- type cmd ---> do ; undo", reads as Mercury reads it.
+bool TermReader::InClauseBody(const Token &token) const {
+  const Token *begin{tokens_.tokens.data()};
+  return &token >= begin + bodyStart_ &&
+      &token < begin + tokens_.tokens.size();
+}
+
+// The first token of the item's clause body, from at_ at the item's start:
+// the token after its outermost ':-' or '-->', or its end if it has none or
+// is a declaration.
+std::uint32_t TermReader::FindClauseBody() const {
+  std::uint32_t i{at_};
+  std::uint32_t size{static_cast<std::uint32_t>(tokens_.tokens.size())};
+  auto isName{[&](std::uint32_t j, llvm::StringRef name) {
+    return tokens_.tokens[j].kind == TokenKind::Name &&
+        UnquoteSpelling(tokens_.tokens[j].spelling) == name;
+  }};
+  if (i < size && isName(i, ":-")) {
+    while (i < size && tokens_.tokens[i].kind != TokenKind::End &&
+        tokens_.tokens[i].kind != TokenKind::Eof) {
+      ++i;
+    }
+    return i;
+  }
+  unsigned depth{0};
+  for (; i < size; ++i) {
+    switch (tokens_.tokens[i].kind) {
+    case TokenKind::Open:
+    case TokenKind::OpenCt:
+    case TokenKind::OpenList:
+    case TokenKind::OpenCurly:
+      ++depth;
+      break;
+    case TokenKind::Close:
+    case TokenKind::CloseList:
+    case TokenKind::CloseCurly:
+      if (depth > 0) {
+        --depth;
+      }
+      break;
+    case TokenKind::End:
+    case TokenKind::Eof:
+      return i;
+    case TokenKind::Name:
+      if (depth == 0 && (isName(i, ":-") || isName(i, "-->"))) {
+        return i + 1;
+      }
+      break;
+    default:
+      break;
+    }
+  }
+  return i;
 }
 
 // Whether the token after a prefix operator can begin its operand. A name
@@ -280,6 +342,7 @@ std::optional<ItemTerm> TermReader::ReadItem() {
   variableNumbers_.clear();
   variables_ = 0;
   processToken_ = nullptr;
+  bodyStart_ = FindClauseBody();
   if (options_.processDeclarations && PeekKind() == TokenKind::Name &&
       UnquoteSpelling(Peek().spelling) == ":-" &&
       PeekKind(1) == TokenKind::Name &&
@@ -549,6 +612,12 @@ TermReader::Parsed TermReader::ParseName(int minPriority) {
     return {MakeLiteral(first, Next(), true), primaryPriority};
   }
   const OperatorDefinition *op{GetOperator(token)};
+  // Where an operand is expected, `do` is a name: it is only an infix
+  // operator, and Mercury has none of that name.
+  if (op && options_.doLoops && !op->prefix &&
+      UnquoteSpelling(token.spelling) == "do") {
+    op = nullptr;
+  }
   if (op && op->prefix && CanStartPrefixOperand()) {
     OperatorForm form{*op->prefix};
     if (form.priority < minPriority) {

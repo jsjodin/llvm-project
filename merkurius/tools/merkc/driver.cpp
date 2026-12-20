@@ -13,6 +13,10 @@
 //===----------------------------------------------------------------------===//
 
 #include "merkurius/Driver/Options.h"
+#include "merkurius/Parser/lexer.h"
+#include "merkurius/Parser/message.h"
+#include "merkurius/Parser/provenance.h"
+#include "merkurius/Parser/term-reader.h"
 #include "merkurius/Version.inc"
 #include "llvm/ADT/SmallVector.h"
 #include "llvm/ADT/StringRef.h"
@@ -22,6 +26,7 @@
 #include "llvm/Support/Program.h"
 #include "llvm/Support/raw_ostream.h"
 #include "llvm/ADT/StringMap.h"
+#include "llvm/ADT/StringSet.h"
 #include "llvm/TargetParser/AMDGPUTargetParser.h"
 #include "llvm/TargetParser/Host.h"
 #include "llvm/TargetParser/Triple.h"
@@ -137,23 +142,18 @@ static void addFrontendOptions(const InputArgList &args, Job &job,
       arg && openMP) {
     job.push_back(arg->getAsString(args));
   }
-  if (args.hasArg(OPT_fdo_loops)) {
-    job.push_back("-fdo-loops");
-  }
-  if (args.hasArg(OPT_freceive_goal)) {
-    job.push_back("-freceive-goal");
-  }
-  if (args.hasArg(OPT_fprocess_declarations)) {
-    job.push_back("-fprocess-declarations");
+  // The language's flags in their order, so that -fc1 finds the same last
+  // one of each feature (languageFlag).
+  for (const llvm::opt::Arg *arg : args.filtered(OPT_fmmc_compatible,
+           OPT_fdo_loops, OPT_fno_do_loops, OPT_freceive_goal,
+           OPT_fno_receive_goal, OPT_fprocess_declarations,
+           OPT_fno_process_declarations, OPT_finfer_types, OPT_fno_infer_types,
+           OPT_fmercury_messages, OPT_fno_mercury_messages,
+           OPT_fmmc_uniqueness, OPT_fno_mmc_uniqueness)) {
+    job.push_back(arg->getAsString(args));
   }
   if (args.hasArg(OPT_fopen_types)) {
     job.push_back("-fopen-types");
-  }
-  if (args.hasArg(OPT_fno_infer_types)) {
-    job.push_back("-fno-infer-types");
-  }
-  if (args.hasArg(OPT_fmercury_messages)) {
-    job.push_back("-fmercury-messages");
   }
   if (args.hasArg(OPT_fstub_unimplemented)) {
     job.push_back("-fstub-unimplemented");
@@ -207,7 +207,7 @@ static bool getOffloadArchs(
     const InputArgList &args, std::vector<OffloadArch> &archs) {
   std::vector<std::string> values{args.getAllArgValues(OPT_offload_arch_EQ)};
   if (!values.empty() && !args.hasArg(OPT_fopenmp) &&
-      !args.hasArg(OPT_fprocess_declarations)) {
+      !processDeclarations(args)) {
     reportError("--offload-arch needs -fopenmp or -fprocess-declarations");
     return false;
   }
@@ -472,6 +472,46 @@ static std::vector<std::string> addProcessImageJobs(const InputArgList &args,
 // modules may be written in any order. A module is found by its name, so a
 // source must be named after its module, as the module loader finds them.
 // False after reporting an error.
+// Whether a source declares a process kind that runs on a GPU, an item
+// ":- process ... on gpu": only such a source needs process images, so that a
+// program without GPU processes does not pay for their compiles and device
+// links. A source that cannot be read, or standard input, is taken to, and
+// its compile reports what is wrong.
+static bool declaresGpuProcesses(const std::string &input) {
+  namespace parser = merkurius::parser;
+  if (input == "-") {
+    return true;
+  }
+  parser::AllSources sources;
+  std::string error;
+  llvm::raw_string_ostream errors{error};
+  parser::SourceFile *file{sources.OpenPath(input, errors)};
+  if (!file) {
+    return true;
+  }
+  parser::Messages messages;
+  parser::TokenSequence sequence{
+      parser::Lex(*file, parser::LexerOptions{}, messages)};
+  const std::vector<parser::Token> &tokens{sequence.tokens};
+  auto isName{[&](std::size_t i, llvm::StringRef name) {
+    return i < tokens.size() && tokens[i].kind == parser::TokenKind::Name &&
+        parser::UnquoteSpelling(tokens[i].spelling) == name;
+  }};
+  bool itemStart{true};
+  for (std::size_t i{0}; i < tokens.size(); ++i) {
+    if (itemStart && isName(i, ":-") && isName(i + 1, "process")) {
+      for (; i < tokens.size() && tokens[i].kind != parser::TokenKind::End;
+          ++i) {
+        if (isName(i, "on") && isName(i + 1, "gpu")) {
+          return true;
+        }
+      }
+    }
+    itemStart = i < tokens.size() && tokens[i].kind == parser::TokenKind::End;
+  }
+  return false;
+}
+
 static bool addDeviceModuleJobs(const InputArgList &args,
     llvm::StringRef executable, const std::vector<std::string> &inputs,
     const std::vector<OffloadArch> &archs, bool processImages, bool offload,
@@ -604,8 +644,17 @@ static bool buildJobs(const InputArgList &args, llvm::StringRef executable,
     reportError("-S with --offload-arch is not supported yet");
     return false;
   }
-  bool processImages{
-      !archs.empty() && !preprocess && args.hasArg(OPT_fprocess_declarations)};
+  // The sources whose GPU process kinds need images; other sources' device
+  // modules are still made for them, as the kinds' code may call theirs.
+  llvm::StringSet<> gpuKindSources;
+  if (!archs.empty() && !preprocess && processDeclarations(args)) {
+    for (const std::string &input : inputs) {
+      if (isMerkuriusSource(input) && declaresGpuProcesses(input)) {
+        gpuKindSources.insert(input);
+      }
+    }
+  }
+  bool processImages{!gpuKindSources.empty()};
   // With several sources, each one's device code may call the others'
   // procedures, which its device compile copies from their merk bytecode,
   // as it copies the library's: for each GPU, every source's merk module
@@ -629,7 +678,7 @@ static bool buildJobs(const InputArgList &args, llvm::StringRef executable,
       continue;
     }
     std::vector<std::string> hostOptions{hostCPUOptions};
-    if (processImages) {
+    if (gpuKindSources.contains(input)) {
       std::vector<std::string> images{addProcessImageJobs(args, executable,
           input, archs, processModuleDirs, jobs, temporaries)};
       hostOptions.insert(hostOptions.end(), images.begin(), images.end());

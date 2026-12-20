@@ -5,7 +5,7 @@
 %
 % RUN: merkc -fc1 -fdo-loops -fopenmp -fdebug-dump-parse-tree-no-sema %s \
 % RUN:   | FileCheck %s
-% RUN: not merkc -fc1 -fdebug-dump-parse-tree-no-sema %s 2>&1 \
+% RUN: not merkc -fc1 -fno-do-loops -fdebug-dump-parse-tree-no-sema %s 2>&1 \
 % RUN:   | FileCheck %s --check-prefix=PLAIN
 % PLAIN: loops.m:{{[0-9]+}}:{{[0-9]+}}: error: expected an operator or ')', but found 'do'
 % Semantics/desugar/loops.m desugars them.

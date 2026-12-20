@@ -43,6 +43,26 @@ std::optional<llvm::opt::InputArgList> parseArgs(
 // Reports an error to standard error, prefixed with "merkc: error: ".
 void reportError(const llvm::Twine &message);
 
+// Whether a language feature is on: of its flag `on`, its flag `off` and
+// -fmmc-compatible, the last given decides, -fmmc-compatible giving
+// `mmcValue`; with none of them, `defaultValue`.
+bool languageFlag(const llvm::opt::InputArgList &args, ID on, ID off,
+    bool defaultValue, bool mmcValue);
+
+// The language extensions' flags, on by default and off with
+// -fmmc-compatible.
+inline bool doLoops(const llvm::opt::InputArgList &args) {
+  return languageFlag(args, OPT_fdo_loops, OPT_fno_do_loops, true, false);
+}
+inline bool receiveGoal(const llvm::opt::InputArgList &args) {
+  return languageFlag(
+      args, OPT_freceive_goal, OPT_fno_receive_goal, true, false);
+}
+inline bool processDeclarations(const llvm::opt::InputArgList &args) {
+  return languageFlag(args, OPT_fprocess_declarations,
+      OPT_fno_process_declarations, true, false);
+}
+
 // Clang, which links programs and compiles foreign code: the one beside
 // merkc's executable, else the one on the PATH; empty if there is none.
 std::string findClang(llvm::StringRef executable);

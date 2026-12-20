@@ -160,6 +160,8 @@ private:
   // `name` see of them.
   void LoadAncestors(
       llvm::StringRef name, parser::CharBlock where, llvm::StringRef directory);
+  void NoteExtensionsOff(const parser::TokenSequence &, llvm::StringRef name,
+      parser::CharBlock where, parser::Messages &read) const;
   void Collect(const parser::ParseTree &, const parser::TokenSequence &,
       llvm::StringRef directory, bool interfaceOnly, Imports &);
 

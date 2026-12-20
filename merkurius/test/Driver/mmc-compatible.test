@@ -1,0 +1,29 @@
+The language extensions are on by default. -fmmc-compatible turns them off
+and turns on -fmmc-uniqueness, -fno-infer-types and -fmercury-messages. Of a
+feature's flags and -fmmc-compatible, the last given decides, so a flag after
+-fmmc-compatible overrides it. The driver passes them to -fc1 in their order,
+which decides the same way.
+
+RUN: merkc -### -fmmc-compatible -fdo-loops -fno-mmc-uniqueness %S/Inputs/sumsq.m -c 2>&1 \
+RUN:   | FileCheck %s --check-prefix=PASS
+PASS: "-fc1" "-emit-obj" "-fmmc-compatible" "-fdo-loops" "-fno-mmc-uniqueness" "{{[^"]*}}sumsq.m"{{$}}
+
+A loop reads by default and with -fdo-loops after -fmmc-compatible, but not
+with -fmmc-compatible alone or after -fdo-loops.
+RUN: merkc -fc1 -fdebug-dump-parse-tree-no-sema %S/../Semantics/modules/Inputs/uses_loops.m 2>&1 \
+RUN:   | FileCheck %s --check-prefix=READS --implicit-check-not=error:
+RUN: merkc -fc1 -fmmc-compatible -fdo-loops -fdebug-dump-parse-tree-no-sema %S/../Semantics/modules/Inputs/uses_loops.m 2>&1 \
+RUN:   | FileCheck %s --check-prefix=READS --implicit-check-not=error:
+READS: ParseTree
+RUN: not merkc -fc1 -fmmc-compatible -fdebug-dump-parse-tree-no-sema %S/../Semantics/modules/Inputs/uses_loops.m 2>&1 \
+RUN:   | FileCheck %s --check-prefix=OFF
+RUN: not merkc -fc1 -fdo-loops -fmmc-compatible -fdebug-dump-parse-tree-no-sema %S/../Semantics/modules/Inputs/uses_loops.m 2>&1 \
+RUN:   | FileCheck %s --check-prefix=OFF
+OFF: error: expected an operator or ')', but found 'do'
+
+-fmmc-compatible reports a predicate without a type declaration, as mmc
+does, unless -finfer-types follows it.
+RUN: not merkc -fc1 -fmmc-compatible -emit-merk %S/Inputs/untyped.m -o /dev/null 2>&1 \
+RUN:   | FileCheck %s --check-prefix=UNTYPED
+UNTYPED: untyped.m:7:1: error: clause for predicate q/1 without corresponding `:- pred' declaration
+RUN: merkc -fc1 -fmmc-compatible -finfer-types -emit-merk %S/Inputs/untyped.m -o /dev/null

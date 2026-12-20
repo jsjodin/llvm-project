@@ -6,7 +6,7 @@
 %
 % RUN: merkc -fc1 -freceive-goal -fdebug-dump-parse-tree-no-sema %s \
 % RUN:   | FileCheck %s
-% RUN: not merkc -fc1 -fdebug-dump-parse-tree-no-sema %s 2>&1 \
+% RUN: not merkc -fc1 -fno-receive-goal -fdebug-dump-parse-tree-no-sema %s 2>&1 \
 % RUN:   | FileCheck %s --check-prefix=PLAIN
 % PLAIN: receive.m:{{[0-9]+}}:{{[0-9]+}}: error: expected an operator or '.', but found '['
 % Semantics/desugar/receive.m desugars them.

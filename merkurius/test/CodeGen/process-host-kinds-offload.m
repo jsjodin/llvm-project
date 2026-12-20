@@ -3,6 +3,9 @@
 % of GPU processes has no kinds, which the host's compile leaves out, but
 % the image's kernel still calls merk_process_dispatch, which the device's
 % compile makes for it. The image's link failed with that symbol undefined.
+% The driver now makes no image for a module without kinds that run on a
+% GPU, from 2026-12-20, so the program runs without one, and the image's
+% kernels' compile is checked to define merk_process_dispatch still.
 %
 % mmc has no process module to run it with, so the output is written by
 % hand.
@@ -11,7 +14,9 @@
 % RUN: rm -rf %t.dir && mkdir %t.dir
 % RUN: merkc -fprocess-declarations --offload-arch=%offload-archs -save-temps=obj %libomp-flags %s -o %t.dir/p
 % RUN: %libomp-env %t.dir/p | FileCheck %s --match-full-lines --strict-whitespace
-% RUN: llvm-readelf --dyn-syms %t.dir/process-host-kinds-offload-gfx1030-processes.elf | not grep -E ' UND +[^ ]'
+% RUN: not ls %t.dir/process-host-kinds-offload-gfx1030-processes.elf
+% RUN: merkc -fc1 -emit-llvm -fprocess-declarations -triple amdgpu10.30-amd-amdhsa -O2 -fprocess-kernels %s -o - | FileCheck %s --check-prefix=KERNELS
+% KERNELS: define {{.*}}@merk_process_dispatch(
 % RUN: merkc -O2 -fprocess-declarations --offload-arch=%offload-archs %libomp-flags %s -o %t2
 % RUN: %libomp-env %t2 | FileCheck %s --match-full-lines --strict-whitespace
 

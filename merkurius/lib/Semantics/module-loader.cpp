@@ -140,6 +140,46 @@ ModuleLoader::ModuleLoader(parser::AllSources &sources,
 
 ModuleLoader::~ModuleLoader() = default;
 
+// An imported module is read with the importing compile's language flags.
+// If it has errors with an extension off, as with -fmmc-compatible, and none
+// with them all on, it uses an extension: its first error says so, rather
+// than leave a syntax error in another module unexplained.
+void ModuleLoader::NoteExtensionsOff(const parser::TokenSequence &tokens,
+    llvm::StringRef name, parser::CharBlock where,
+    parser::Messages &read) const {
+  if (!read.AnyFatalError() ||
+      (readerOptions_.doLoops && readerOptions_.receiveGoal &&
+          readerOptions_.processDeclarations)) {
+    return;
+  }
+  parser::ReaderOptions all;
+  all.doLoops = all.receiveGoal = all.processDeclarations = true;
+  parser::ParseTreeArena arena;
+  parser::Messages again;
+  parser::ConvertFile(
+      tokens, arena, again, parser::TermReader::defaultMaxDepth, all);
+  if (again.AnyFatalError()) {
+    return;
+  }
+  std::string off;
+  for (auto [on, flag] : {std::pair{readerOptions_.doLoops, "-fno-do-loops"},
+           {readerOptions_.receiveGoal, "-fno-receive-goal"},
+           {readerOptions_.processDeclarations,
+               "-fno-process-declarations"}}) {
+    if (!on) {
+      off += (off.empty() ? "" : ", ") + std::string{flag};
+    }
+  }
+  for (parser::Message &message : read.messages()) {
+    if (message.IsFatal()) {
+      message.Attach(where,
+          "module %s is imported here, so it is read with %s, but it uses a language extension: compile the modules with the same language flags"_en_US,
+          name.str(), off);
+      return;
+    }
+  }
+}
+
 // The arity of a clause's head: a state variable !X is two arguments.
 static unsigned HeadArity(llvm::ArrayRef<const parser::ModedTerm *> arguments) {
   unsigned arity{0};
@@ -283,10 +323,13 @@ const ModuleInterface *ModuleLoader::Load(
   file.tokens = parser::Lex(*source, parser::LexerOptions{}, messages_);
   // Process declarations' predicates are declared in the interface; their
   // clauses are the module's own.
+  parser::Messages read;
+  const parser::ParseTree &converted{parser::ConvertFile(file.tokens,
+      file.arena, read, parser::TermReader::defaultMaxDepth, readerOptions_)};
+  NoteExtensionsOff(file.tokens, name, where, read);
+  messages_.Annex(std::move(read));
   const parser::ParseTree &tree{
-      ExpandProcesses(parser::ConvertFile(file.tokens, file.arena, messages_,
-                          parser::TermReader::defaultMaxDepth, readerOptions_),
-          file.tokens, file.arena, messages_, false)};
+      ExpandProcesses(converted, file.tokens, file.arena, messages_, false)};
   interface.tree = &tree;
   // The file must be the module's, and its interface section is the items
   // from :- interface to :- implementation.

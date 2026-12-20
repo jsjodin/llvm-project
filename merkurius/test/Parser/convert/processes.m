@@ -11,7 +11,7 @@
 %
 % RUN: merkc -fc1 -fprocess-declarations -fdebug-dump-parse-tree-no-sema %s \
 % RUN:   | FileCheck %s --implicit-check-not=error:
-% RUN: not merkc -fc1 -fdebug-dump-parse-tree-no-sema %s 2>&1 \
+% RUN: not merkc -fc1 -fno-process-declarations -fdebug-dump-parse-tree-no-sema %s 2>&1 \
 % RUN:   | FileCheck %s --check-prefix=PLAIN
 % PLAIN: processes.m:{{[0-9]+}}:{{[0-9]+}}: error: expected an operator or '.', but found 'counter'
 
