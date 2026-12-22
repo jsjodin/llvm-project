@@ -10842,7 +10842,10 @@ runtime has no such check now.
      (nounwind, musttail and statepoints on invoke).
      cc_multi and cc_nondet goals, `try_all` and explicit `exception.try`
      calls stay on the library path (`Dialect/Merk/try.mlir`,
-     `CodeGen/try-goals.m`, `CodeGen/open-try-trail.m`). Left: folding
+     `CodeGen/try-goals.m`, `CodeGen/open-try-trail.m`). Measured
+     2026-12-22 (`benchmarks/try-goals`, on top of 59d1d2f0acfb): a try
+     goal around a call that is not inlined went from 12.2-13.8 to
+     8.7-9.1 ns on the host, det, semidet, io and throwing alike. Left: folding
      the catches' construct and deconstruct of `exception(Univ)`;
      cc goals as `merk.try` with the goal in `merk.commit`.
 
