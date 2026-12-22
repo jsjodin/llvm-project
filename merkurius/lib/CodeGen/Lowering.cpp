@@ -7072,8 +7072,42 @@ void ExpandReceives(mlir::ModuleOp module, bool device, bool processes) {
 }
 } // namespace
 
+// merk.throw as the call of the library's throw/1, declared if the module
+// does not define it, which makes the univ and jumps to the innermost try.
+static void ExpandThrows(mlir::ModuleOp module) {
+  llvm::SmallVector<merk::ThrowOp> throws;
+  module.walk([&](merk::ThrowOp op) { throws.push_back(op); });
+  if (throws.empty()) {
+    return;
+  }
+  mlir::MLIRContext *context{module.getContext()};
+  llvm::StringRef name{merk::ThrowOp::getLibraryProcedure()};
+  auto word{merk::WordType::get(context)};
+  auto info{merk::TypeInfoType::get(context)};
+  if (!mlir::SymbolTable::lookupSymbolIn(module, name)) {
+    mlir::OpBuilder builder{context};
+    builder.setInsertionPointToEnd(module.getBody());
+    auto proc{merk::ProcOp::create(builder, module.getLoc(), name,
+        builder.getFunctionType({info, word}, {}),
+        merk::Determinism::Erroneous)};
+    proc.setPrivate();
+  }
+  for (merk::ThrowOp op : throws) {
+    mlir::OpBuilder builder{op};
+    mlir::Location loc{op.getLoc()};
+    mlir::Value value{op.getException()};
+    if (value.getType() != word) {
+      value = merk::ToWordOp::create(builder, loc, word, value);
+    }
+    merk::CallOp::create(builder, loc, mlir::TypeRange{}, name,
+        mlir::ValueRange{op.getTypeInfo(), value});
+    op->erase();
+  }
+}
+
 llvm::LogicalResult Lowerer::Lower() {
   module_.getContext()->loadDialect<mlir::LLVM::LLVMDialect, mrt::MrtDialect>();
+  ExpandThrows(module_);
   module_.walk([&](merk::ArrayElementRefOp ref) {
     elementRefWidths_[ref] =
         ArrayWidth(ref.getArray().getType().getElement()).value_or(0);

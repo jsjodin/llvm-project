@@ -1044,6 +1044,36 @@ bool MerkGenerator::Builtin(const Body &goal, const Procedure &callee,
       return true;
     }
   }
+  // throw/1, the predicate, is merk.throw, so that what throws shows in the
+  // IR. The function throw/1 calls it.
+  if (module == "exception" && symbol.name == "throw" && symbol.arity == 1 &&
+      symbol.kind == semantics::SymbolKind::Predicate &&
+      arguments.size() == 1) {
+    mlir::Location loc{Location(goal.tokens)};
+    mlir::Value value{ValueOf(arguments[0])};
+    // The type_info that the call would pass, as polymorphism analysis
+    // found it: an existential type's comes from where its value was made.
+    const semantics::TypeInfo *passed{nullptr};
+    if (const semantics::ProcedurePolymorphism *polymorphism{
+            polymorphism_.lookup(&body)}) {
+      if (auto it{polymorphism->goals.find(&goal)};
+          it != polymorphism->goals.end() &&
+          it->second.typeInfos.size() == 1) {
+        passed = it->second.typeInfos.front();
+      }
+    }
+    mlir::Value info{passed
+            ? TypeInfoValue(*passed, loc, Where(goal.tokens))
+            : TypeInfoOfType(
+                  body.vars[arguments[0]].type, loc, Where(goal.tokens))};
+    if (!value || !info) {
+      failed_ = true;
+      return true;
+    }
+    merk::ThrowOp::create(builder_, loc, value, info);
+    merk::FailOp::create(builder_, loc);
+    return true;
+  }
   // impure_true and semipure_true succeed and do nothing; only their purity
   // matters, to the purity check.
   if (module == "builtin" && symbol.arity == 0 &&

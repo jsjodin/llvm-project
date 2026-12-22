@@ -10814,6 +10814,19 @@ runtime has no such check now.
    step 3, in one place. For (b), a path that ends in a throw drops the
    reply handle: whether that is a forgotten reply is to decide with
    (g). Designed with exceptions step 4, which is still open.
+   - *`merk.throw` built 2026-12-22.* A call of the predicate
+     `exception.throw/1` is `merk.throw %value : T type %info`, with the
+     type_info the call would pass (polymorphism analysis's, so an
+     existential value's comes from where it was made), then `merk.fail`.
+     Lowering's first step makes it the call of `exception.throw_1_0` it
+     was, declared if the module lacks it, so the code is the same; a
+     device compile's copier follows it to that procedure, which a GPU
+     process still cannot call, reported at the throw as before
+     (`Dialect/Merk/throw.mlir`, `CodeGen/throw-op.m` with mmc's output,
+     `CodeGen/throw-op-device.m`). `rethrow` and the library's own
+     `throw_univ` stay calls. Next: `merk.try` for det, semidet and io
+     goals, an op with the goal as its region, so the outlined closure,
+     the `exception_result` term and its word round trips leave the IR.
 
    **Not made operations:** io (`io.state` is already a type of no size,
    and which procedures do I/O shows in their types); strings, whose

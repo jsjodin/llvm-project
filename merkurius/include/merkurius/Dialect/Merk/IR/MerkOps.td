@@ -1212,6 +1212,33 @@ def Merk_GuardOp : Merk_Op<"guard"> {
   let assemblyFormat = "$condition attr-dict";
 }
 
+def Merk_ThrowOp : Merk_Op<"throw"> {
+  let summary = "throw an exception";
+  let description = [{
+    Throws the value as an exception, as `exception.throw/1` does: the
+    innermost try catches it, as a univ of the value and its type. It is
+    erroneous, so `merk.fail` follows it. Being an operation rather than a
+    call, which procedures can throw shows in the IR, for an analysis that
+    lets a try around a goal that cannot throw be left out. Lowering makes
+    it the call of the library's procedure, `getLibraryProcedure()`, which
+    makes the univ and jumps to the try (runtime/exception.cpp,
+    merk_throw); a device compile copies that procedure for it.
+
+    ```mlir
+    merk.throw %x : i64 type %int
+    ```
+  }];
+  let arguments = (ins AnyType:$exception, Merk_TypeInfoType:$type_info);
+  let assemblyFormat =
+      "$exception `:` type($exception) `type` $type_info attr-dict";
+  let extraClassDeclaration = [{
+    // The procedure the operation lowers to a call of: throw/1's only mode.
+    static llvm::StringRef getLibraryProcedure() {
+      return "exception.throw_1_0";
+    }
+  }];
+}
+
 def Merk_ThrowIfOp : Merk_Op<"throw_if"> {
   let summary = "throw an exception if a check failed";
   let description = [{

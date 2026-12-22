@@ -278,6 +278,13 @@ void Copier::Follow(const Pending &pending) {
   // looked for in a library module.
   mlir::ModuleOp source{pending.source};
   pending.op->walk([&](mlir::Operation *inner) {
+    // merk.throw becomes a call of the library's throw, which the device's
+    // image needs.
+    if (mlir::isa<merk::ThrowOp>(inner)) {
+      FollowSymbol(mlir::FlatSymbolRefAttr::get(inner->getContext(),
+                       merk::ThrowOp::getLibraryProcedure()),
+          inner, source);
+    }
     for (mlir::NamedAttribute attribute : inner->getAttrs()) {
       if (auto ref{mlir::dyn_cast<mlir::FlatSymbolRefAttr>(
               attribute.getValue())}) {
