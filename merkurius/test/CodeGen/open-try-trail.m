@@ -17,7 +17,7 @@
 
 % CHECK-LABEL: merk.proc {{.*}}@open_try_trail.run_bind_3_0(
 % CHECK: merk_open_trail_mark
-% CHECK: merk.call @exception.try
+% CHECK: merk.try
 % CHECK-LABEL: merk.proc {{.*}}@open_try_trail.run_ints_3_0(
 % CHECK-NOT: merk_open_trail_mark
 % CHECK: merk.succeed

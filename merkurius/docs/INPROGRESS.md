@@ -10824,9 +10824,27 @@ runtime has no such check now.
      process still cannot call, reported at the throw as before
      (`Dialect/Merk/throw.mlir`, `CodeGen/throw-op.m` with mmc's output,
      `CodeGen/throw-op-device.m`). `rethrow` and the library's own
-     `throw_univ` stay calls. Next: `merk.try` for det, semidet and io
-     goals, an op with the goal as its region, so the outlined closure,
-     the `exception_result` term and its word round trips leave the IR.
+     `throw_univ` stay calls.
+   - *`merk.try` built 2026-12-22.* A det or semidet try goal, with or
+     without io (whose states have no bits), is `merk.try`: a goal region
+     that yields its outputs, then succeeded, exception (the univ) and,
+     with `can_fail`, failed parts, joined like `merk.ite`'s
+     (MLIRGenCalls.cpp, `TryRegion`). Outlining (`RewriteTry`) makes the
+     goal a procedure of an environment in the caller's frame, which is
+     the closure the runtime's entry calls: slot 0 the goal's code, then
+     the captures, then the outputs, which the goal writes before it
+     succeeds. The op becomes a direct call of `merk_try_det` or
+     `merk_try_semidet` and if-then-elses on the words it gives back. So
+     a try no longer allocates a closure, an outputs tuple or an
+     `exception_result` cell, and calls no library `try`; the exception
+     part still builds `exception(Univ)` for the catches to take apart,
+     on the throw path only. Rejected: LLVM's zero-cost exceptions
+     (nounwind, musttail and statepoints on invoke).
+     cc_multi and cc_nondet goals, `try_all` and explicit `exception.try`
+     calls stay on the library path (`Dialect/Merk/try.mlir`,
+     `CodeGen/try-goals.m`, `CodeGen/open-try-trail.m`). Left: folding
+     the catches' construct and deconstruct of `exception(Univ)`;
+     cc goals as `merk.try` with the goal in `merk.commit`.
 
    **Not made operations:** io (`io.state` is already a type of no size,
    and which procedures do I/O shows in their types); strings, whose

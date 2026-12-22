@@ -1951,6 +1951,16 @@ void MerkGenerator::Try(const Body &goal, const ProcedureBody &body) {
     NotYet(at, "this try goal");
     return;
   }
+  // A det or semidet goal is merk.try's, which outlining gives the runtime's
+  // entry with its values in the caller's frame: no closure, tuple or
+  // exception_result cell. A cc_multi or cc_nondet one is still a closure
+  // that exception.try or try_io calls.
+  if (goalDeterminism != parser::Determinism::CcMulti &&
+      goalDeterminism != parser::Determinism::CcNondet) {
+    TryRegion(goal, body, *tryGoal, determinismIt->second, outputs, *exceptionCase,
+        thenGoals, elseGoal, types_.types().Named(*resultType, {tuple}));
+    return;
+  }
   // The closure: it gives the tuple, and the io state after the goal.
   llvm::SmallVector<ClosureArgument> arguments{{true, false}};
   if (io) {
@@ -2118,6 +2128,150 @@ void MerkGenerator::Try(const Body &goal, const ProcedureBody &body) {
     if (canFail) {
       values_ = before;
       builder_.setInsertionPointToStart(&regions[2].emplaceBlock());
+      if (mark) {
+        TrailUndo(mark, loc);
+        TrailRelease(mark, loc);
+      }
+      Goal(*elseGoal, body);
+      branches.push_back({builder_.getInsertionBlock(), values_, Terminated()});
+    }
+  }
+  if (failed_) {
+    values_ = before;
+    return;
+  }
+  Join(op, branches, before, loc, each);
+}
+
+// The goal is merk.try's goal region, which yields its outputs to the
+// succeeded part; the exception part takes the univ, of which it makes
+// Result, exception(Univ), for the catches to take apart.
+void MerkGenerator::TryRegion(const Body &goal, const ProcedureBody &body,
+    const Body &tryGoal, parser::Determinism determinism,
+    llvm::ArrayRef<BodyVar> outputs, const semantics::SwitchCase &exceptionCase,
+    llvm::ArrayRef<const Body *> thenGoals, const Body *elseGoal,
+    const semantics::Type *realType) {
+  parser::CharBlock at{Where(goal.tokens)};
+  mlir::Location loc{Location(goal.tokens)};
+  BodyVar resultVar{goal.tryVars.front()};
+  bool canFail{determinism == parser::Determinism::Semidet ||
+      determinism == parser::Determinism::Failure};
+  if (canFail && !elseGoal) {
+    NotYet(at, "this try goal's form");
+    return;
+  }
+  std::optional<Represented> realRepresented{Represent(realType)};
+  std::optional<Represented> magicRepresented{
+      Represent(body.vars[resultVar].type)};
+  if (!realRepresented || !magicRepresented) {
+    NotYet(at, "this try goal's result");
+    return;
+  }
+  // The results' type_infos, whose type constructors' descriptors the
+  // collector needs to describe the exception part's Result as a root.
+  if (!TypeInfoOfType(realType, loc, at) ||
+      !TypeInfoOfType(body.vars[resultVar].type, loc, at)) {
+    failed_ = true;
+    return;
+  }
+  // The exception, a univ, whose type says what it is to the collector.
+  std::optional<Represented> univ;
+  if (const semantics::ModuleSymbols *module{resolution_.Module("univ")}) {
+    for (const semantics::Symbol *symbol : module->Lookup("univ")) {
+      if (symbol->kind == semantics::SymbolKind::Type) {
+        univ = Represent(types_.types().Named(*symbol, {}));
+      }
+    }
+  }
+  if (!univ) {
+    NotYet(at, "try goals without the univ module");
+    return;
+  }
+  bool nondeterministic{Nondeterministic(*exceptionCase.goal, body) ||
+      (elseGoal && Nondeterministic(*elseGoal, body))};
+  for (const Body *g : thenGoals) {
+    nondeterministic = nondeterministic || Nondeterministic(*g, body);
+  }
+  Values before{values_};
+  merk::EachOp each;
+  if (nondeterministic) {
+    each = BeginEach(loc);
+  }
+  // A goal that may bind a variable older than it is in a mark, as an
+  // if-then-else's condition is: a throw or a failure undoes what it bound,
+  // as ISO Prolog's catch/3 does, and every way out releases the mark. The
+  // marks that the goal's own constructs leave live when it throws, the
+  // throw releases (runtime/exception.cpp, TryFrame).
+  mlir::Value mark{BindsOlder(tryGoal, body) ? TrailMark(loc) : mlir::Value{}};
+  auto op{merk::TryOp::create(builder_, loc, mlir::TypeRange{}, canFail)};
+  llvm::SmallVector<Branch> branches;
+  {
+    mlir::OpBuilder::InsertionGuard guard{builder_};
+    builder_.setInsertionPointToStart(&op.getGoal().emplaceBlock());
+    // The goal's calls are not tail calls: the entry's frame is under them.
+    std::optional<llvm::SmallVector<BodyVar>> words{std::move(wordOutputs_)};
+    wordOutputs_.reset();
+    Goal(tryGoal, body);
+    wordOutputs_ = std::move(words);
+    llvm::SmallVector<mlir::Value> yielded;
+    bool succeeds{!Terminated() && !failed_};
+    if (succeeds) {
+      for (BodyVar var : outputs) {
+        yielded.push_back(ValueOf(var));
+      }
+      if (llvm::is_contained(yielded, mlir::Value{})) {
+        failed_ = true;
+      } else {
+        merk::YieldOp::create(builder_, loc, yielded);
+      }
+    }
+    if (failed_) {
+      values_ = before;
+      return;
+    }
+    // succeeded: the goal's outputs, then the then part.
+    mlir::Block &succeeded{op.getSucceeded().emplaceBlock()};
+    values_ = before;
+    for (auto [var, value] : llvm::zip(outputs, yielded)) {
+      values_[var] = succeeded.addArgument(value.getType(), loc);
+    }
+    builder_.setInsertionPointToStart(&succeeded);
+    if (mark) {
+      TrailRelease(mark, loc);
+    }
+    if (!succeeds) {
+      // A goal that never succeeds: the part is never reached, and need not
+      // bind what the catches bind.
+      merk::FailOp::create(builder_, loc);
+    } else {
+      for (const Body *g : thenGoals) {
+        if (failed_ || Terminated()) {
+          break;
+        }
+        Goal(*g, body);
+      }
+    }
+    branches.push_back({builder_.getInsertionBlock(), values_, Terminated()});
+    // exception: Result is exception(Univ), which the catches take apart
+    // and may rethrow.
+    mlir::Block &caught{op.getException().emplaceBlock()};
+    mlir::Value exception{caught.addArgument(univ->type, loc)};
+    values_ = before;
+    builder_.setInsertionPointToStart(&caught);
+    if (mark) {
+      TrailUndo(mark, loc);
+      TrailRelease(mark, loc);
+    }
+    mlir::Value result{merk::ConstructOp::create(builder_, loc,
+        realRepresented->type, merk::FunctorAttr::get(&context_, "exception", 1),
+        mlir::ValueRange{exception})};
+    values_[resultVar] = Coerce(result, magicRepresented->type, loc);
+    Goal(*exceptionCase.goal, body);
+    branches.push_back({builder_.getInsertionBlock(), values_, Terminated()});
+    // failed: the else part.
+    if (canFail) {
+      values_ = before;
+      builder_.setInsertionPointToStart(&op.getFailed().emplaceBlock());
       if (mark) {
         TrailUndo(mark, loc);
         TrailRelease(mark, loc);

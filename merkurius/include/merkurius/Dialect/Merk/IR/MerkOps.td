@@ -1171,7 +1171,7 @@ def Merk_FreeOp : Merk_Op<"free"> {
 }
 
 def Merk_YieldOp : Merk_Op<"yield", [
-    Pure, ParentOneOf<["IteOp", "SwitchOp", "NotOp", "AggregateOp"]>,
+    Pure, ParentOneOf<["IteOp", "SwitchOp", "NotOp", "AggregateOp", "TryOp"]>,
     ReturnLike, Terminator
   ]> {
   let summary = "end a branch with the values it binds";
@@ -1297,6 +1297,54 @@ def Merk_IteOp : Merk_Op<"ite", [RecursiveMemoryEffects]> {
   let builders = [OpBuilder<(ins "mlir::TypeRange":$results), [{
     $_state.addTypes(results);
     for (int i = 0; i < 3; ++i) {
+      $_state.addRegion();
+    }
+  }]>];
+}
+
+def Merk_TryOp : Merk_Op<"try", [RecursiveMemoryEffects]> {
+  let summary = "a try goal: a goal and what follows its outcome";
+  let description = [{
+    Runs the goal, a det goal, or a semidet one with `can_fail`, catching
+    an exception that it throws (reference manual, "Exception handling").
+    If the goal succeeds, the succeeded part runs, with the values the goal
+    yields as its arguments; if it throws, the exception part, with the
+    exception, a univ, as a word; if it fails, the failed part, which only
+    an op with `can_fail` has. Its results are those the parts that succeed
+    yield. Outlining makes the goal a procedure that the runtime's entry
+    calls (runtime/exception.cpp), with an environment in the caller's
+    frame, which holds the goal's code, the values it uses and its outputs.
+
+    ```mlir
+    %y = merk.try -> i64 {
+      %v = merk.call @m.p_1_0(%x) : (i64) -> i64
+      merk.yield %v : i64
+    } succeeded {
+    ^bb0(%v: i64):
+      merk.yield %v : i64
+    } exception {
+    ^bb0(%u: !merk.term<"univ.univ">):
+      merk.yield %zero : i64
+    } failed {
+    }
+    ```
+  }];
+  let arguments = (ins UnitAttr:$can_fail);
+  let results = (outs Variadic<AnyType>:$results);
+  let regions = (region SizedRegion<1>:$goal, SizedRegion<1>:$succeeded,
+      SizedRegion<1>:$exception, MaxSizedRegion<1>:$failed);
+  let assemblyFormat = [{
+    (`can_fail` $can_fail^)? (`->` type($results)^)? $goal `succeeded`
+    $succeeded `exception` $exception `failed` $failed attr-dict
+  }];
+  let skipDefaultBuilders = 1;
+  let builders = [OpBuilder<(ins "mlir::TypeRange":$results,
+      "bool":$canFail), [{
+    $_state.addTypes(results);
+    if (canFail) {
+      $_state.addAttribute("can_fail", $_builder.getUnitAttr());
+    }
+    for (int i = 0; i < 4; ++i) {
       $_state.addRegion();
     }
   }]>];

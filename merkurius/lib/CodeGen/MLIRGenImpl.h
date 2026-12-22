@@ -616,6 +616,12 @@ private:
   // that the goals after it use, as a tuple. A switch on the result runs the
   // then part with those, the else part, or the catches.
   void Try(const Body &, const ProcedureBody &);
+  // A det or semidet try goal as merk.try.
+  void TryRegion(const Body &goal, const ProcedureBody &, const Body &tryGoal,
+      parser::Determinism, llvm::ArrayRef<BodyVar> outputs,
+      const semantics::SwitchCase &exceptionCase,
+      llvm::ArrayRef<const Body *> thenGoals, const Body *elseGoal,
+      const semantics::Type *resultType);
   mlir::Value OutlineClosure(const Body &key, const Body &inner,
       llvm::ArrayRef<BodyVar> head, llvm::ArrayRef<ClosureArgument> arguments,
       llvm::ArrayRef<BodyVar> inputVars, llvm::ArrayRef<mlir::Type> inputTypes,

@@ -159,7 +159,7 @@ module attributes {llvm.target_triple = "x86_64-unknown-linux-gnu"} {
 }
 
 //--- yield.mlir
-// YIELD: yield.mlir:[[@LINE+3]]:5: error: 'merk.yield' op expects parent op to be one of 'merk.ite, merk.switch, merk.not, merk.aggregate'
+// YIELD: yield.mlir:[[@LINE+3]]:5: error: 'merk.yield' op expects parent op to be one of 'merk.ite, merk.switch, merk.not, merk.aggregate, merk.try'
 module attributes {llvm.target_triple = "x86_64-unknown-linux-gnu"} {
   merk.proc @p() attributes {determinism = #merk.determinism<det>} {
     merk.yield

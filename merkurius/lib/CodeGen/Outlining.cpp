@@ -64,6 +64,7 @@ private:
   void RewriteEach(merk::EachOp, const Sink *succeed, const Sink *solution);
   void RewriteSoftIte(merk::SoftIteOp, const Sink *succeed, const Sink *solution);
   void RewriteCommit(merk::CommitOp);
+  void RewriteTry(merk::TryOp, const Sink *succeed, const Sink *solution);
   void RewriteAggregate(merk::AggregateOp);
   void Deliver(mlir::Operation *end, mlir::ValueRange values, const Sink &);
   merk::ProcOp Outline(mlir::Region &, llvm::ArrayRef<mlir::Type> slots,
@@ -354,6 +355,8 @@ void Outliner::Rewrite(
         RewriteSoftIte(ite, succeed, solution);
       } else if (auto commit{mlir::dyn_cast<merk::CommitOp>(op)}) {
         RewriteCommit(commit);
+      } else if (auto attempt{mlir::dyn_cast<merk::TryOp>(op)}) {
+        RewriteTry(attempt, succeed, solution);
       } else if (auto aggregate{mlir::dyn_cast<merk::AggregateOp>(op)}) {
         RewriteAggregate(aggregate);
       } else {
@@ -562,6 +565,145 @@ void Outliner::RewriteCommit(merk::CommitOp commit) {
 // The index of an environment's slot.
 static mlir::IntegerAttr Slot(mlir::OpBuilder &builder, std::size_t index) {
   return builder.getI32IntegerAttr(static_cast<int32_t>(index));
+}
+
+// The runtime's entry of a try (runtime/exception.cpp), declared as a det
+// procedure: it takes a word it does not use and the goal's environment,
+// whose first slot is the goal's code, and gives the words it gives back.
+static llvm::StringRef TryEntry(mlir::ModuleOp module, bool canFail) {
+  llvm::StringRef name{canFail ? "merk_try_semidet" : "merk_try_det"};
+  if (!mlir::SymbolTable::lookupSymbolIn(module, name)) {
+    mlir::MLIRContext *context{module.getContext()};
+    mlir::OpBuilder builder{context};
+    builder.setInsertionPointToEnd(module.getBody());
+    mlir::Type word{merk::WordType::get(context)};
+    llvm::SmallVector<mlir::Type> results(canFail ? 3 : 2, word);
+    auto proc{merk::ProcOp::create(builder, module.getLoc(), name,
+        builder.getFunctionType({word, merk::EnvType::get(context)}, results),
+        merk::Determinism::Det)};
+    proc.setPrivate();
+  }
+  return name;
+}
+
+static void MoveBlock(mlir::Block &block, mlir::Region &to) {
+  to.push_back(block.getParent()->getBlocks().remove(&block));
+}
+
+// An if-then-else of `results` whose condition tests that the word holds
+// `expected`, with the block `then` as its then part and no else part yet.
+static merk::IteOp TestWord(mlir::OpBuilder &builder, mlir::Location loc,
+    mlir::TypeRange results, mlir::Value word, std::int64_t expected,
+    mlir::Block &then) {
+  mlir::Type i64{builder.getI64Type()};
+  auto ite{merk::IteOp::create(builder, loc, results)};
+  mlir::OpBuilder::InsertionGuard guard{builder};
+  builder.setInsertionPointToStart(&ite.getCondition().emplaceBlock());
+  mlir::Value value{merk::FromWordOp::create(builder, loc, i64, word)};
+  merk::GuardOp::create(builder, loc,
+      mlir::arith::CmpIOp::create(builder, loc, mlir::arith::CmpIPredicate::eq,
+          value, mlir::arith::ConstantIntOp::create(builder, loc, i64, expected)));
+  merk::YieldOp::create(builder, loc, mlir::ValueRange{});
+  MoveBlock(then, ite.getThenRegion());
+  return ite;
+}
+
+// The goal becomes a procedure of an environment in the caller's frame,
+// which serves as the closure that the runtime's entry calls: its first
+// slot is the procedure's code, then come the values the goal uses, then
+// a slot for each of its outputs, which it writes before it succeeds. What
+// the entry gives back chooses the part: the succeeded part reads the
+// outputs from their slots, and the exception part takes the univ.
+void Outliner::RewriteTry(
+    merk::TryOp attempt, const Sink *succeed, const Sink *solution) {
+  mlir::MLIRContext *context{module_.getContext()};
+  mlir::Location loc{attempt.getLoc()};
+  bool canFail{attempt.getCanFail()};
+  mlir::Block &succeeded{attempt.getSucceeded().front()};
+  llvm::SetVector<mlir::Value> used;
+  mlir::getUsedValuesDefinedAbove(attempt.getGoal(), used);
+  llvm::SmallVector<mlir::Value> captures{used.begin(), used.end()};
+  CaptureTypeInfos(captures, attempt,
+      mlir::ValueRange{succeeded.getArguments()});
+  // The code's slot, whose procedure is named once it is outlined.
+  builder_.setInsertionPoint(attempt);
+  auto code{merk::ContRefOp::create(builder_, loc,
+      merk::ContType::get(context), proc_.getSymName())};
+  captures.insert(captures.begin(), code);
+  llvm::SmallVector<mlir::Attribute> types;
+  for (mlir::Value capture : captures) {
+    types.push_back(mlir::TypeAttr::get(capture.getType()));
+  }
+  for (mlir::Type type : succeeded.getArgumentTypes()) {
+    types.push_back(mlir::TypeAttr::get(type));
+  }
+  mlir::ArrayAttr layout{mlir::ArrayAttr::get(context, types)};
+  std::size_t base{captures.size()};
+  merk::ProcOp goal{OutlineWith(attempt.getGoal(), captures, layout)};
+  code.setCallee(goal.getSymName());
+  mlir::Block &entry{goal.getBody().front()};
+  mlir::Value env{entry.getArgument(0)};
+  if (auto yield{mlir::dyn_cast<merk::YieldOp>(entry.getTerminator())}) {
+    builder_.setInsertionPoint(yield);
+    for (auto [i, value] : llvm::enumerate(yield.getValues())) {
+      merk::EnvSetOp::create(
+          builder_, loc, env, Slot(builder_, base + i), value, layout);
+    }
+    merk::SucceedOp::create(builder_, loc, mlir::ValueRange{});
+    yield.erase();
+  }
+  merk::ProcOp outer{proc_};
+  proc_ = goal;
+  Rewrite(goal.getBody(), nullptr, nullptr);
+  proc_ = outer;
+  // The call of the entry, and the parts.
+  builder_.setInsertionPoint(attempt);
+  mlir::Value shared{MakeEnv(loc, captures, layout)};
+  DescribeSlots(shared, captures, mlir::ValueRange{succeeded.getArguments()});
+  mlir::Type word{merk::WordType::get(context)};
+  mlir::Type i64{builder_.getI64Type()};
+  llvm::SmallVector<mlir::Type> words(canFail ? 3 : 2, word);
+  mlir::Value unused{merk::ToWordOp::create(builder_, loc, word,
+      mlir::arith::ConstantIntOp::create(builder_, loc, i64, 0))};
+  auto call{merk::CallOp::create(builder_, loc, words,
+      TryEntry(module_, canFail), mlir::ValueRange{unused, shared})};
+  mlir::Value exception{call.getResult(canFail ? 2 : 1)};
+  mlir::TypeRange results{attempt.getResultTypes()};
+  // The succeeded part reads the outputs from their slots.
+  builder_.setInsertionPointToStart(&succeeded);
+  for (auto [i, argument] : llvm::enumerate(succeeded.getArguments())) {
+    argument.replaceAllUsesWith(merk::EnvGetOp::create(builder_, loc,
+        argument.getType(), shared, Slot(builder_, base + i), layout));
+  }
+  succeeded.eraseArguments(0, succeeded.getNumArguments());
+  mlir::Block &caught{attempt.getException().front()};
+  // The exception's word, as the univ, before anything after the call can
+  // collect.
+  builder_.setInsertionPointAfter(call);
+  caught.getArgument(0).replaceAllUsesWith(merk::FromWordOp::create(
+      builder_, loc, caught.getArgument(0).getType(), exception));
+  caught.eraseArgument(0);
+  builder_.setInsertionPoint(attempt);
+  // det: the exception's word is 0 if the goal succeeded. semidet: the
+  // kind is 0 if it succeeded, 1 if it failed, 2 if it threw.
+  mlir::Value kind{canFail ? call.getResult(0) : exception};
+  merk::IteOp outerIte{TestWord(builder_, loc, results, kind, 0, succeeded)};
+  if (!canFail) {
+    MoveBlock(caught, outerIte.getElseRegion());
+  } else {
+    builder_.setInsertionPointToStart(&outerIte.getElseRegion().emplaceBlock());
+    merk::IteOp inner{TestWord(
+        builder_, loc, results, kind, 1, attempt.getFailed().front())};
+    MoveBlock(caught, inner.getElseRegion());
+    builder_.setInsertionPointAfter(inner);
+    merk::YieldOp::create(builder_, loc, inner.getResults());
+  }
+  attempt.replaceAllUsesWith(outerIte.getResults());
+  attempt.erase();
+  // The parts may give solutions, or have constructs to outline.
+  for (mlir::Region &region : outerIte->getRegions()) {
+    Rewrite(region, succeed, solution);
+  }
 }
 
 // The generator and the step share an environment: the values either uses

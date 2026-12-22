@@ -1,9 +1,10 @@
 % Try goals (reference manual, "Exception handling"), as desugaring expands
-% them (desugar.cpp, DesugarTry): code generation outlines the goal as a
-% closure that gives the variables it binds that the goals after it use, as
-% a tuple, calls exception.try or try_io with it in place of
-% magic_exception_result, and switches on the result: the catches, the then
-% part with the tuple's values, and the else part for a goal that can fail.
+% them (desugar.cpp, DesugarTry): code generation makes a det or semidet goal
+% merk.try's goal, which yields the variables it binds that the goals after
+% it use to the succeeded part, the then part; the exception part has the
+% catches, and the failed part the else part of a goal that can fail. The
+% goals stay in the procedure: no closure, tuple or exception_result cell
+% (Outlining.cpp, RewriteTry, makes the goal the runtime's entry's callee).
 % OUTPUT is mmc's, but for the lambda expression's try goal, on which mmc
 % aborts (test/Conformance/exception-handling/differs-lambda.m).
 %
@@ -21,17 +22,20 @@
 :- implementation.
 :- import_module exception, int, list, string.
 
-% A semidet goal that binds two variables: try's semidet mode, a tuple of
-% two, and the failed case.
+% A semidet goal that binds two variables: a merk.try that can fail, whose
+% goal yields both, and the failed part.
 % MERK-LABEL: merk.proc private @try_goals.halves_4_0(
-% MERK:         merk.closure @try_goals.halves_4_0$lambda{{[0-9]+}}$closure
-% MERK:         merk.call @exception.try_2_1(
-% MERK:         merk.switch {{.*}} cases {{\[\[}}#merk.functor<"exception", 1>], [#merk.functor<"succeeded", 1>], [#merk.functor<"failed", 0>]]
-% MERK:         merk.deconstruct #merk.functor<"succeeded", 1>
-% MERK-NEXT:    merk.deconstruct #merk.functor<"{}", 2>
-% MERK-LABEL: merk.proc private @try_goals.halves_4_0$lambda{{[0-9]+}}(
-% MERK-SAME:    determinism = #merk.determinism<semidet>
-% MERK:         merk.construct #merk.functor<"{}", 2>
+% MERK-NOT:     merk.closure
+% MERK:         merk.try can_fail -> i64, i64, !merk.string {
+% MERK-NOT:     merk.construct
+% MERK:           merk.yield %{{.*}}, %{{.*}} : i64, i64
+% MERK-NEXT:    } succeeded {
+% MERK-NEXT:    ^bb0(%{{.*}}: i64, %{{.*}}: i64):
+% MERK:         } exception {
+% MERK-NEXT:    ^bb0(%{{.*}}: !merk.term<"univ.univ">):
+% MERK:         } failed {
+% MERK-NOT:     merk.call @exception.try
+% MERK-LABEL:   merk.proc
 :- pred halves(int::in, int::out, int::out, string::out) is cc_multi.
 halves(N, H, R, What) :-
     ( try [] (
@@ -46,10 +50,13 @@ halves(N, H, R, What) :-
         H = -1, R = -1, What = S
     ).
 
-% With an io parameter: try_io, whose io states have no bits, and a catch
-% that continues from the io state before the goal.
+% With an io parameter: the io states have no bits, so the goal is det
+% merk.try's like any other, and a catch continues from the io state before
+% the goal.
 % MERK-IO-LABEL: merk.proc private @try_goals.logged_3_0(
-% MERK-IO:         merk.call @exception.try_io_4_0(
+% MERK-IO:         merk.try {
+% MERK-IO-NOT:     merk.call @exception.try_io
+% MERK-IO-LABEL:   merk.proc
 :- pred logged(int::in, io::di, io::uo) is cc_multi.
 logged(N, !IO) :-
     ( try [io(!IO)] (
