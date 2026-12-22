@@ -723,6 +723,9 @@ std::vector<std::string> ForeignCompiler::DeviceOptions() const {
       "-DMERK_DEVICE"};
   if (TargetInfo::ProcessKernels(module_)) {
     options.push_back("-fopenmp-cuda-mode");
+  } else {
+    options.push_back(
+        "-fopenmp-version=" + std::to_string(target_.options().openMPVersion));
   }
   return options;
 }
@@ -739,6 +742,30 @@ void ForeignCompiler::CompileUnit(
   }
   if (wanted.empty()) {
     return;
+  }
+  // A GPU process's image has no OpenMP device runtime, so a directive in C
+  // that one reaches would not run as written.
+  if (TargetInfo::ProcessKernels(module_)) {
+    for (auto [name, call] : wanted) {
+      std::string guard{ForeignFunctionGuard(name)};
+      std::size_t start{code.find(guard)};
+      if (start == llvm::StringRef::npos) {
+        continue;
+      }
+      llvm::StringRef body{code.substr(start + guard.size())};
+      body = body.take_front(body.find("#if !defined(MERK_DEVICE)"));
+      if (body.contains("#pragma omp")) {
+        mlir::InFlightDiagnostic diagnostic{
+            mlir::emitError(call.getLoc())
+            << name << "'s C has an OpenMP directive, but a GPU process's "
+               "image has no OpenMP device runtime to run it"};
+        NoteReachedFrom(diagnostic, call->getParentOfType<merk::ProcOp>());
+        failed_ = true;
+      }
+    }
+    if (failed_) {
+      return;
+    }
   }
   std::vector<std::string> options{DeviceOptions()};
   for (auto [name, call] : wanted) {

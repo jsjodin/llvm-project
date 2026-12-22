@@ -1,0 +1,8 @@
+foreign-c-target.m on the machine's GPU, built for every GPU the test
+machines have, so that the C's target regions are compiled for several
+GPUs at once: the C's region runs on the GPU, and the one in the data
+region finds the mapped array there.
+REQUIRES: amdgpu-gpu
+
+RUN: merkc -O2 -fopenmp --offload-arch=%offload-archs %libomp-flags %S/foreign-c-target.m -o %t
+RUN: %gpu-env OMP_TARGET_OFFLOAD=MANDATORY %t | FileCheck %S/foreign-c-target.m --check-prefixes=CHECK,GPU --match-full-lines --strict-whitespace

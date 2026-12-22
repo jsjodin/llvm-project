@@ -40,6 +40,10 @@ struct TargetOptions {
   // the host compile makes offload entries for.
   bool openMP{false};
   unsigned openMPVersion{52};
+  // -foreign-offload-arch=: in the host's compile with OpenMP, the GPUs that
+  // the module's foreign C's target regions are compiled for too, as
+  // --offload-arch= names them (ForeignCodeOptions).
+  std::vector<std::string> foreignOffloadArchs;
   bool openMPIsTargetDevice{false};
   std::string openMPHostIRFile;
   std::vector<std::string> openMPTargets;

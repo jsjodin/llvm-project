@@ -9,7 +9,7 @@ REQUIRES: amdgpu-registered-target
 
 RUN: merkc -### -fopenmp --offload-arch=gfx1030 -O2 -L/omp/lib %S/Inputs/sumsq.m -o prog 2>&1 \
 RUN:   | FileCheck %s
-CHECK:      "-fc1" "-emit-llvm-bc" "-fopenmp" "-O2"{{( "-throw-summary-dir" "[^"]*")*}} "--offload-targets=amdgpu-amd-amdhsa" "-o" "[[HOST:[^"]*sumsq-[^"]*\.bc]]" "{{[^"]*}}sumsq.m"{{$}}
+CHECK:      "-fc1" "-emit-llvm-bc" "-fopenmp" "-O2"{{( "-throw-summary-dir" "[^"]*")*}} "--offload-targets=amdgpu-amd-amdhsa" "-foreign-offload-arch=gfx1030" "-o" "[[HOST:[^"]*sumsq-[^"]*\.bc]]" "{{[^"]*}}sumsq.m"{{$}}
 CHECK-NEXT: "-fc1" "-emit-llvm-bc" "-fopenmp" "-triple" "amdgpu10.30-amd-amdhsa" "-O2" "-fopenmp-is-target-device" "-fopenmp-host-ir-file-path" "[[HOST]]" "-o" "[[DEVICE:[^"]*sumsq-gfx1030-[^"]*\.bc]]" "{{[^"]*}}sumsq.m"{{$}}
 CHECK-NEXT: "{{[^"]*}}llvm-offload-binary{{(\.exe)?}}" "-o" "[[BINARY:[^"]*\.out]]" "--image=file=[[DEVICE]],triple=amdgpu10.30-amd-amdhsa,arch=gfx1030,kind=openmp"{{$}}
 CHECK-NEXT: "-fc1" "-emit-obj" "-fopenmp" "-O2"{{( "-throw-summary-dir" "[^"]*")*}} "-fembed-offload-object=[[BINARY]]" "--offload-targets=amdgpu-amd-amdhsa" "-o" "[[OBJECT:[^"]*sumsq-[^"]*\.o]]" "-x" "ir" "[[HOST]]"{{$}}

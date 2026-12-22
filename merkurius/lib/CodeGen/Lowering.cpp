@@ -7772,9 +7772,25 @@ std::unique_ptr<llvm::Module> TranslateToLLVMIR(mlir::ModuleOp module,
   return llvmModule;
 }
 
+// clang's options for the module's C on the host: the program's
+// optimization level, CPU, and OpenMP, its version, and the GPUs its target
+// regions run on. clang compiles those regions for the GPUs itself, and its
+// bitcode carries their code (.llvm.offloading) and offload entries, which
+// the host's object then has for the linker wrapper, as a C object compiled
+// with offloading does: the program has one libomptarget, so a C region sees
+// what a Merkurius data region mapped.
 std::vector<std::string> ForeignCodeOptions(const TargetInfo &target) {
+  const TargetOptions &given{target.options()};
   std::vector<std::string> options{"--target=" + target.triple().str(),
-      "-O" + std::to_string(target.options().optimizationLevel)};
+      "-O" + std::to_string(given.optimizationLevel)};
+  if (given.openMP) {
+    options.insert(options.end(),
+        {"-fopenmp", "-fopenmp-version=" + std::to_string(given.openMPVersion)});
+    if (!given.foreignOffloadArchs.empty()) {
+      options.push_back(
+          "--offload-arch=" + llvm::join(given.foreignOffloadArchs, ","));
+    }
+  }
   // Clang takes x86's CPU with -march= and rejects -mcpu= there. The
   // features, as -march=native gives them, go to Clang's -cc1.
   if (!target.options().cpu.empty()) {

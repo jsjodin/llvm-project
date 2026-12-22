@@ -610,7 +610,14 @@ static void addOffloadJobs(const InputArgList &args, llvm::StringRef executable,
   Job host{executable.str(), "-fc1", "-emit-llvm-bc"};
   addFrontendOptions(args, host);
   host.insert(host.end(), hostOptions.begin(), hostOptions.end());
-  host.insert(host.end(), {offloadTargets, "-o", hostBitcode, input});
+  // The module's foreign C's target regions are clang's to compile, for
+  // the same GPUs.
+  std::string foreignArchs{"-foreign-offload-arch="};
+  for (const OffloadArch &arch : archs) {
+    foreignArchs += (&arch == archs.data() ? "" : ",") + arch.arch;
+  }
+  host.insert(
+      host.end(), {offloadTargets, foreignArchs, "-o", hostBitcode, input});
   jobs.push_back(std::move(host));
   Job binary{findTool(executable, "llvm-offload-binary")};
   if (binary[0].empty()) {

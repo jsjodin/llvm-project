@@ -210,6 +210,7 @@ static bool parseCodeGenArgs(CodeGenOptions &opts, const InputArgList &args) {
     llvm::StringRef{arg->getValue()}.getAsInteger(10, opts.openMPVersion);
   }
   opts.openMPIsTargetDevice = args.hasArg(OPT_fopenmp_is_target_device);
+  opts.foreignOffloadArchs = args.getAllArgValues(OPT_foreign_offload_arch_EQ);
   opts.openMPHostIRFile =
       args.getLastArgValue(OPT_fopenmp_host_ir_file_path).str();
   opts.openMPTargets = args.getAllArgValues(OPT_offload_targets_EQ);

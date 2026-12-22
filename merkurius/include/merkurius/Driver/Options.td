@@ -238,6 +238,11 @@ def offload_targets_EQ : CommaJoined<["--"], "offload-targets=">,
 def fopenmp_targets_EQ : CommaJoined<["-"], "fopenmp-targets=">,
   Alias<offload_targets_EQ>, MetaVarName<"<triples>">,
   HelpText<"The same as --offload-targets=">;
+def foreign_offload_arch_EQ : CommaJoined<["-"], "foreign-offload-arch=">,
+  MetaVarName<"<gpus>">,
+  HelpText<"In the host's compile, the GPUs to compile the target regions of "
+           "the module's foreign C for, which its object then carries for "
+           "the linker wrapper">;
 def fembed_offload_object_EQ : Joined<["-"], "fembed-offload-object=">,
   MetaVarName<"<file>">,
   HelpText<"Embed the offload binary <file> in the host's object file">;

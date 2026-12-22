@@ -67,7 +67,7 @@ RUN: merkc -### -fopenmp -fprocess-declarations --offload-arch=gfx1030 %S/Inputs
 RUN:   | FileCheck %s --check-prefix=OMP
 OMP:      "-fc1" "-emit-llvm-bc" "-fprocess-declarations" "-triple" "amdgpu10.30-amd-amdhsa" "-fprocess-kernels" "-fprocess-loops" "-o" "[[KERNELS:[^"]*\.o]]" "{{[^"]*}}gpu_kind.m"{{$}}
 OMP-NEXT: "-mcpu=gfx1030" "-flto" "-O2" "[[KERNELS]]" {{.*}} "-o" "[[IMAGE:[^"]*\.elf]]"{{$}}
-OMP-NEXT: "-fc1" "-emit-llvm-bc" "-fopenmp" "-fprocess-declarations"{{( "-throw-summary-dir" "[^"]*")*}} "-fembed-process-image=gfx1030:[[IMAGE]]" "--offload-targets=amdgpu-amd-amdhsa" "-o" "{{[^"]*}}.bc" "{{[^"]*}}gpu_kind.m"{{$}}
+OMP-NEXT: "-fc1" "-emit-llvm-bc" "-fopenmp" "-fprocess-declarations"{{( "-throw-summary-dir" "[^"]*")*}} "-fembed-process-image=gfx1030:[[IMAGE]]" "--offload-targets=amdgpu-amd-amdhsa" "-foreign-offload-arch=gfx1030" "-o" "{{[^"]*}}.bc" "{{[^"]*}}gpu_kind.m"{{$}}
 OMP-NEXT: "-fc1" "-emit-llvm-bc" "-fopenmp" "-fprocess-declarations" "-triple" "amdgpu10.30-amd-amdhsa" "-fopenmp-is-target-device"
 OMP:      "{{[^"]*}}clang{{(\.exe)?}}" "-fopenmp" "--offload-arch=gfx1030"
 
