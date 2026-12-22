@@ -62,13 +62,20 @@ foreach(module ${compiled_modules})
     set(flags -fopen-types)
   endif()
   add_custom_command(OUTPUT ${object}
-    COMMAND merkc -c -O2 -fstub-unimplemented ${flags} ${source} -o ${object}
+    COMMAND merkc -c -O2 -fstub-unimplemented -fno-throw-summaries
+      -throw-summary ${library_dir}/${module}.merkthrow ${flags} ${source}
+      -o ${object}
+    BYPRODUCTS ${library_dir}/${module}.merkthrow
     DEPENDS ${depends}
     COMMENT "Compiling the library module ${module}.m")
   list(APPEND compiled_objects ${object})
+  list(APPEND throw_summaries ${library_dir}/${module}.merkthrow)
 endforeach()
 set_source_files_properties(${compiled_objects} PROPERTIES
   EXTERNAL_OBJECT TRUE GENERATED TRUE)
+# Which library procedures may throw, which programs' compiles read
+# (-throw-summary-dir), beside the modules.
+install(FILES ${throw_summaries} DESTINATION lib/merkurius COMPONENT merkc)
 
 # The same modules in the merk dialect, compiled as for an OpenMP device, as
 # MLIR bytecode in lib/merkurius/device: a device's compile copies the

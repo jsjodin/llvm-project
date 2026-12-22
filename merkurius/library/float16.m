@@ -157,7 +157,7 @@ void merk_library_error(const char *exception) __attribute__((noreturn));
 % does in double.
 :- pragma foreign_proc("C",
     pow(X::in, N::in) = (P::out),
-    [will_not_call_merkurius, promise_pure, thread_safe],
+    [will_not_call_merkurius, may_throw_exception, promise_pure, thread_safe],
 "
     if (X == 0.0f && N < 0) {
         merk_library_error(\"domain_error(\\\"float16.pow: zero base\\\")\");

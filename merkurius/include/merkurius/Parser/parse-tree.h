@@ -2024,12 +2024,15 @@ struct ForeignProcArg {
 // elements of the arrays it is given, and that device work it starts on
 // them has finished when it returns, so that a target data region may pass
 // it an array it maps (design document, Target regions, "Data regions").
+// may_throw_exception is Merkurius's too: will_not_call_merkurius code is
+// taken not to throw, as the manual says, unless it says that its C throws
+// itself, as the library's reports errors (merk_library_error).
 ENUM_CLASS(ForeignProcAttribute, MayCallMerkurius, WillNotCallMerkurius,
     PromisePure, PromiseSemipure, ThreadSafe, NotThreadSafe, MaybeThreadSafe,
     TabledForIo, Terminates, DoesNotTerminate, WillNotThrowException,
     MayModifyTrail, WillNotModifyTrail, MayCallMmTabled, WillNotCallMmTabled,
     AffectsLiveness, DoesNotAffectLiveness, MayDuplicate, MayNotDuplicate,
-    MayExportBody, MayNotExportBody, NoHostAccess)
+    MayExportBody, MayNotExportBody, NoHostAccess, MayThrowException)
 
 // :- pragma foreign_proc("Lang", p(X::in, Y::out), [Attributes], "Code"),
 // or with f(X::in) = (Y::out).

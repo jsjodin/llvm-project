@@ -33,6 +33,9 @@
 #include "mlir/Transforms/RegionUtils.h"
 #include "llvm/ADT/SetVector.h"
 #include "llvm/ADT/StringMap.h"
+#include "llvm/ADT/StringSet.h"
+#include "llvm/Support/Path.h"
+#include "llvm/Support/MemoryBuffer.h"
 
 namespace merkurius::codegen {
 namespace {
@@ -48,8 +51,9 @@ struct Sink {
 
 class Outliner {
 public:
-  explicit Outliner(mlir::ModuleOp module)
-      : module_{module}, builder_{module.getContext()} {}
+  Outliner(mlir::ModuleOp module, llvm::ArrayRef<std::string> summaryDirs)
+      : module_{module}, builder_{module.getContext()},
+        summaryDirs_{summaryDirs} {}
   void Run();
 
 private:
@@ -79,6 +83,7 @@ private:
 
   mlir::ModuleOp module_;
   mlir::OpBuilder builder_;
+  llvm::ArrayRef<std::string> summaryDirs_;
   // The procedure being rewritten, which the procedures outlined from it
   // follow and are named after.
   merk::ProcOp proc_;
@@ -302,8 +307,226 @@ bool IsNondet(merk::ProcOp proc) {
 
 } // namespace
 
+// Whether the operation may throw, by itself or by what it calls that is
+// not a procedure of the module, whose calls MayThrow follows. A foreign
+// call may if it says so (merk.foreign_call's may_throw). A generic unification or comparison may call a type's
+// user-defined equality or comparison, which may throw (reference manual,
+// "Foreign code attributes", will_not_throw_exception).
+static bool ThrowsItself(mlir::Operation *op) {
+  if (auto call{mlir::dyn_cast<merk::ForeignCallOp>(op)}) {
+    return call.getMayThrow();
+  }
+  return mlir::isa<merk::ThrowOp, merk::ThrowIfOp, merk::CheckIndexOp,
+      merk::CallClosureOp, merk::NondetCallClosureOp,
+      merk::CallMethodOp, merk::NondetCallMethodOp, merk::CallContOp,
+      merk::UnifyWordOp, merk::CompareWordOp, merk::ReceiveOp,
+      merk::SelectOp>(op);
+}
+
+// The callee of a call of a procedure by name.
+static llvm::StringRef CalleeOf(mlir::Operation *op) {
+  if (auto call{mlir::dyn_cast<merk::CallOp>(op)}) {
+    return call.getCallee();
+  }
+  if (auto call{mlir::dyn_cast<merk::NondetCallOp>(op)}) {
+    return call.getCallee();
+  }
+  return {};
+}
+
+// What a procedure does that may throw: whether an operation of its own may,
+// and the procedures it calls by name. What a try's goal does is caught, so
+// only the try's parts count.
+struct ThrowFacts {
+  bool throws{false};
+  llvm::SmallVector<llvm::StringRef> callees;
+};
+
+static void Scan(mlir::Region &region, ThrowFacts &facts);
+
+static void Scan(mlir::Operation *op, ThrowFacts &facts) {
+  if (ThrowsItself(op)) {
+    facts.throws = true;
+    return;
+  }
+  if (llvm::StringRef callee{CalleeOf(op)}; !callee.empty()) {
+    facts.callees.push_back(callee);
+  }
+  if (auto attempt{mlir::dyn_cast<merk::TryOp>(op)}) {
+    Scan(attempt.getSucceeded(), facts);
+    Scan(attempt.getException(), facts);
+    Scan(attempt.getFailed(), facts);
+    return;
+  }
+  for (mlir::Region &region : op->getRegions()) {
+    Scan(region, facts);
+  }
+}
+
+static void Scan(mlir::Region &region, ThrowFacts &facts) {
+  for (mlir::Block &block : region) {
+    for (mlir::Operation &op : block) {
+      Scan(&op, facts);
+    }
+  }
+}
+
+// The throw summaries of other modules (-throw-summary-dir), each a file
+// <module>.merkthrow of lines "<procedure> throws" or "<procedure> calls"
+// with the procedures of other modules that it may reach, which may throw
+// in turn. A procedure is found by the longest of its name's prefixes up to
+// a '.' that names a module with a file.
+class Summaries {
+public:
+  explicit Summaries(llvm::ArrayRef<std::string> dirs) : dirs_{dirs} {}
+  // The record of a procedure, or null if none is known.
+  const ThrowFacts *Find(llvm::StringRef proc);
+
+private:
+  void Load(llvm::StringRef module);
+
+  llvm::ArrayRef<std::string> dirs_;
+  llvm::StringSet<> loaded_;
+  llvm::StringMap<ThrowFacts> records_;
+  // The names the records' callees refer to.
+  llvm::StringSet<> names_;
+};
+
+void Summaries::Load(llvm::StringRef module) {
+  if (!loaded_.insert(module).second) {
+    return;
+  }
+  for (const std::string &dir : dirs_) {
+    llvm::SmallString<256> path{dir};
+    llvm::sys::path::append(path, module + ".merkthrow");
+    llvm::ErrorOr<std::unique_ptr<llvm::MemoryBuffer>> file{
+        llvm::MemoryBuffer::getFile(path)};
+    if (!file) {
+      continue;
+    }
+    llvm::SmallVector<llvm::StringRef> lines;
+    (*file)->getBuffer().split(lines, '\n', -1, false);
+    for (llvm::StringRef line : lines) {
+      llvm::SmallVector<llvm::StringRef> words;
+      line.split(words, ' ', -1, false);
+      if (words.size() < 2 || records_.count(words[0])) {
+        continue;
+      }
+      ThrowFacts &facts{records_[words[0]]};
+      facts.throws = words[1] == "throws";
+      for (llvm::StringRef callee : llvm::ArrayRef(words).drop_front(2)) {
+        facts.callees.push_back(names_.insert(callee).first->getKey());
+      }
+    }
+    return;
+  }
+}
+
+const ThrowFacts *Summaries::Find(llvm::StringRef proc) {
+  for (std::size_t dot{proc.find('.')}; dot != llvm::StringRef::npos;
+      dot = proc.find('.', dot + 1)) {
+    Load(proc.take_front(dot));
+  }
+  auto it{records_.find(proc)};
+  return it == records_.end() ? nullptr : &it->second;
+}
+
+// The procedures that may throw, of the module's and those of other modules
+// its procedures reach: those with an operation that may throw, those of
+// which nothing is known, and those that call one, to a fixpoint. A
+// procedure declared but not defined is known by its module's summary.
+static llvm::StringSet<> MayThrow(
+    mlir::ModuleOp module, llvm::ArrayRef<std::string> summaryDirs) {
+  Summaries summaries{summaryDirs};
+  llvm::StringSet<> throws;
+  llvm::StringMap<llvm::SmallVector<llvm::StringRef>> callers;
+  llvm::SmallVector<llvm::StringRef> work;
+  llvm::StringSet<> seen;
+  llvm::StringMap<ThrowFacts> local;
+  for (auto proc : module.getOps<merk::ProcOp>()) {
+    if (!proc.getBody().empty()) {
+      Scan(proc.getBody(), local[proc.getSymName()]);
+    }
+  }
+  // Every procedure called, also those that only tries' goals call, which
+  // the callers' facts leave out, so that RemoveTries can ask of each.
+  llvm::SmallVector<llvm::StringRef> pending;
+  for (auto &[name, facts] : local) {
+    pending.push_back(name);
+  }
+  module.walk([&](mlir::Operation *op) {
+    if (llvm::StringRef callee{CalleeOf(op)}; !callee.empty()) {
+      pending.push_back(callee);
+    }
+  });
+  while (!pending.empty()) {
+    llvm::StringRef name{pending.pop_back_val()};
+    if (!seen.insert(name).second) {
+      continue;
+    }
+    auto it{local.find(name)};
+    const ThrowFacts *facts{it != local.end() ? &it->second
+                                               : summaries.Find(name)};
+    if (!facts || facts->throws) {
+      throws.insert(name);
+      work.push_back(name);
+      continue;
+    }
+    for (llvm::StringRef callee : facts->callees) {
+      callers[callee].push_back(name);
+      pending.push_back(callee);
+    }
+  }
+  while (!work.empty()) {
+    llvm::StringRef callee{work.pop_back_val()};
+    for (llvm::StringRef caller : callers.lookup(callee)) {
+      if (throws.insert(caller).second) {
+        work.push_back(caller);
+      }
+    }
+  }
+  return throws;
+}
+
+// A try whose goal cannot throw is an if-then-else of the goal, which
+// yields its outputs to the succeeded part, and the failed part: the
+// runtime's entry, the environment and the exception part go.
+static void RemoveTries(
+    mlir::ModuleOp module, llvm::ArrayRef<std::string> summaryDirs) {
+  llvm::SmallVector<merk::TryOp> tries;
+  module.walk([&](merk::TryOp op) { tries.push_back(op); });
+  if (tries.empty()) {
+    return;
+  }
+  llvm::StringSet<> throws{MayThrow(module, summaryDirs)};
+  // Innermost first, so that an outer goal no longer has the inner's.
+  for (merk::TryOp attempt : llvm::reverse(tries)) {
+    ThrowFacts goal;
+    Scan(attempt.getGoal(), goal);
+    if (goal.throws || llvm::any_of(goal.callees, [&](llvm::StringRef callee) {
+          return throws.contains(callee);
+        })) {
+      continue;
+    }
+    mlir::OpBuilder builder{attempt};
+    mlir::Location loc{attempt.getLoc()};
+    auto ite{merk::IteOp::create(builder, loc, attempt.getResultTypes())};
+    ite.getCondition().takeBody(attempt.getGoal());
+    ite.getThenRegion().takeBody(attempt.getSucceeded());
+    if (attempt.getCanFail()) {
+      ite.getElseRegion().takeBody(attempt.getFailed());
+    } else {
+      builder.setInsertionPointToStart(&ite.getElseRegion().emplaceBlock());
+      merk::FailOp::create(builder, loc);
+    }
+    attempt.replaceAllUsesWith(ite.getResults());
+    attempt.erase();
+  }
+}
+
 void Outliner::Run() {
   PruneUnused(module_);
+  RemoveTries(module_, summaryDirs_);
   mlir::MLIRContext *context{module_.getContext()};
   mlir::Type cont{merk::ContType::get(context)};
   mlir::Type env{merk::EnvType::get(context)};
@@ -905,6 +1128,61 @@ mlir::Value Outliner::MakeEnv(
 
 void PruneSolutions(mlir::ModuleOp module) { PruneUnused(module); }
 
-void OutlineNondeterminism(mlir::ModuleOp module) { Outliner{module}.Run(); }
+void OutlineNondeterminism(
+    mlir::ModuleOp module, llvm::ArrayRef<std::string> summaryDirs) {
+  Outliner{module, summaryDirs}.Run();
+}
+
+// For each procedure that other modules may call: "throws" if it may throw
+// by itself or by a procedure of the module it reaches, and otherwise the
+// procedures of other modules it reaches, which the reader follows
+// (Summaries).
+std::string ThrowSummary(mlir::ModuleOp module) {
+  llvm::StringMap<ThrowFacts> local;
+  for (auto proc : module.getOps<merk::ProcOp>()) {
+    if (!proc.getBody().empty()) {
+      Scan(proc.getBody(), local[proc.getSymName()]);
+    }
+  }
+  std::vector<std::string> lines;
+  for (auto proc : module.getOps<merk::ProcOp>()) {
+    if (proc.isPrivate() || proc.getBody().empty()) {
+      continue;
+    }
+    bool throws{false};
+    llvm::SetVector<llvm::StringRef> external;
+    llvm::StringSet<> seen;
+    llvm::SmallVector<llvm::StringRef> work{proc.getSymName()};
+    while (!work.empty() && !throws) {
+      llvm::StringRef name{work.pop_back_val()};
+      if (!seen.insert(name).second) {
+        continue;
+      }
+      auto it{local.find(name)};
+      if (it == local.end()) {
+        external.insert(name);
+        continue;
+      }
+      throws = it->second.throws;
+      work.append(it->second.callees.begin(), it->second.callees.end());
+    }
+    std::string line{proc.getSymName().str()};
+    if (throws) {
+      line += " throws";
+    } else {
+      line += " calls";
+      for (llvm::StringRef callee : external) {
+        line += " " + callee.str();
+      }
+    }
+    lines.push_back(std::move(line));
+  }
+  llvm::sort(lines);
+  std::string text{"merkurius-throws 1\n"};
+  for (const std::string &line : lines) {
+    text += line + "\n";
+  }
+  return text;
+}
 
 } // namespace merkurius::codegen

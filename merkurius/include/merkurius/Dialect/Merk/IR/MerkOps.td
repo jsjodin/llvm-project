@@ -760,6 +760,10 @@ def Merk_ForeignCallOp : Merk_Op<"foreign_call"> {
     its first result is the foreign_proc's SUCCESS_INDICATOR, which the C
     function returns, and it stores the outputs through pointers.
 
+    With `may_throw`, the function may throw: that of a foreign_proc that
+    may call Merkurius, that is `may_throw_exception`, or that is erroneous.
+    Without it the call cannot throw, as a call of the runtime's.
+
     With `moves`, a GPU process's send of an array or a term
     (`merk_device_send_array`, `merk_device_send_term`) moves the message's
     arrays to the receiver rather than copying them: it is their last use,
@@ -776,11 +780,11 @@ def Merk_ForeignCallOp : Merk_Op<"foreign_call"> {
     ```
   }];
   let arguments = (ins FlatSymbolRefAttr:$callee, Variadic<AnyType>:$inputs,
-      UnitAttr:$can_fail, UnitAttr:$moves);
+      UnitAttr:$can_fail, UnitAttr:$moves, UnitAttr:$may_throw);
   let results = (outs Variadic<AnyType>:$outputs);
   let assemblyFormat = [{
     $callee `(` $inputs `)` (`can_fail` $can_fail^)? (`moves` $moves^)?
-    attr-dict `:` functional-type($inputs, $outputs)
+    (`may_throw` $may_throw^)? attr-dict `:` functional-type($inputs, $outputs)
   }];
   let hasVerifier = 1;
 }

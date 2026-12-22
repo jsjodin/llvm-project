@@ -61,6 +61,9 @@ struct TargetOptions {
   // it reaches, keeps no callee-saved registers. The driver gives the GPU's
   // default.
   bool processNoCalleeSaved{false};
+  // -throw-summary-dir: the directories of other modules' throw summaries
+  // (Outlining.cpp, RemoveTries).
+  std::vector<std::string> throwSummaryDirectories;
 
   // Whether the compile is for a device: OpenMP's device compile or GPU
   // processes'.

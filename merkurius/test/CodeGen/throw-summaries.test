@@ -1,0 +1,39 @@
+A module's throw summary says which of its procedures may throw, and of
+the others, which other modules' procedures each reaches; the library's
+are beside its modules. A compile that reads them removes a try around a
+call that cannot throw: double, and count, which only calls list.length.
+checked's stays. With several sources, the driver writes each one's
+summary before the compiles (Outlining.cpp, RemoveTries).
+
+RUN: rm -rf %t && mkdir %t && cd %t
+RUN: cp %S/Inputs/throw_summary_lib.m %S/Inputs/throw_summary_main.m .
+RUN: merkc -fc1 -emit-merk throw_summary_lib.m -throw-summary throw_summary_lib.merkthrow -o /dev/null
+RUN: FileCheck %s --check-prefix=SUMMARY < throw_summary_lib.merkthrow
+RUN: merkc -fc1 -emit-llvm throw_summary_main.m -throw-summary-dir . -throw-summary-dir %merk-library-dir -o - | FileCheck %s --check-prefix=LLVM
+RUN: merkc -fc1 -emit-llvm throw_summary_main.m -o - | FileCheck %s --check-prefix=NONE
+RUN: merkc -### throw_summary_main.m throw_summary_lib.m -o main 2>&1 | FileCheck %s --check-prefix=JOBS
+RUN: merkc throw_summary_main.m throw_summary_lib.m -o main && ./main | FileCheck %s --check-prefix=OUTPUT
+
+SUMMARY:      merkurius-throws 1
+SUMMARY-NEXT: throw_summary_lib.checked_2_0 throws
+SUMMARY-NEXT: throw_summary_lib.count_2_0 calls list.length_f1_0
+SUMMARY-NEXT: throw_summary_lib.double_2_0 calls{{$}}
+
+LLVM-LABEL: define {{.*}} @throw_summary_main.safe_2_0(
+LLVM-NOT:   merk_try
+LLVM-LABEL: define {{.*}} @throw_summary_main.counted_2_0(
+LLVM-NOT:   merk_try
+LLVM-LABEL: define {{.*}} @throw_summary_main.guarded_2_0(
+LLVM:       merk_try_det
+
+Without summaries, every try stays.
+NONE-LABEL: define {{.*}} @throw_summary_main.safe_2_0(
+NONE:       merk_try_det
+NONE-LABEL: define {{.*}} @throw_summary_main.counted_2_0(
+NONE:       merk_try_det
+
+JOBS: "-fc1" "-emit-merk" {{.*}}"-throw-summary" "{{.*}}merk-throws{{.*}}throw_summary_main.merkthrow"
+JOBS: "-fc1" "-emit-merk" {{.*}}"-throw-summary" "{{.*}}merk-throws{{.*}}throw_summary_lib.merkthrow"
+JOBS: "-fc1" {{.*}}"-throw-summary-dir" "{{.*}}lib{{/|\\}}merkurius" "-throw-summary-dir" "{{.*}}merk-throws{{[^"]*}}" {{.*}}throw_summary_main.m
+
+OUTPUT: 4 3 5 negative

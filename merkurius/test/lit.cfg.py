@@ -48,6 +48,10 @@ llvm_config.use_default_substitutions()
 tool_dirs = [config.merkurius_tools_dir, config.llvm_tools_dir]
 llvm_config.add_tool_substitutions(["merkc", "merkurius-term-fuzzer"], tool_dirs)
 llvm_config.with_environment("PATH", config.llvm_tools_dir, append_path=True)
+# The standard library's directory beside merkc, where its throw summaries
+# are, for a -fc1 compile to read (-throw-summary-dir).
+config.substitutions.append(("%merk-library-dir",
+    os.path.join(os.path.dirname(config.merkurius_tools_dir), "lib", "merkurius")))
 
 # Tests that run target regions on a GPU need one, found as Clang's tests
 # find one with amdgpu-arch, and the OpenMP runtime libraries: libomp and

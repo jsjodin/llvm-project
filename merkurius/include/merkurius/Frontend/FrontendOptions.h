@@ -120,6 +120,8 @@ struct FrontendOptions {
   // -device-module-dir: in a device's compile, where the program's other
   // modules are as merk bytecode.
   std::vector<std::string> deviceModuleDirectories;
+  // -throw-summary: where to write the module's throw summary.
+  std::string throwSummaryFile;
   // -fno-copy-device-procedures turns off copying other modules'
   // procedures into a device's compile.
   bool copyDeviceProcedures{true};

@@ -1268,6 +1268,25 @@ std::string MerkGenerator::IncludeDirective(
   return "#include \"" + EscapeForC(path) + "\"\n";
 }
 
+// Whether a foreign_proc's C may throw (reference manual, "Foreign code
+// attributes"): code that may call Merkurius may, unless it is
+// will_not_throw_exception; will_not_call_merkurius code may not, unless it
+// is may_throw_exception, Merkurius's promise that its C throws itself; and
+// an erroneous procedure can only throw.
+static bool ForeignMayThrow(
+    const parser::ForeignProcPragma &pragma, merk::Determinism determinism) {
+  using parser::ForeignProcAttribute;
+  llvm::ArrayRef<ForeignProcAttribute> attributes{pragma.attributes};
+  if (determinism == merk::Determinism::Erroneous ||
+      llvm::is_contained(attributes, ForeignProcAttribute::MayThrowException)) {
+    return true;
+  }
+  return !llvm::is_contained(
+             attributes, ForeignProcAttribute::WillNotCallMerkurius) &&
+      !llvm::is_contained(
+          attributes, ForeignProcAttribute::WillNotThrowException);
+}
+
 void MerkGenerator::GenerateForeign(
     const Procedure &procedure, const parser::ForeignProcPragma &pragma) {
   parser::CharBlock at{procedure.symbol->source};
@@ -1384,6 +1403,9 @@ void MerkGenerator::GenerateForeign(
   }
   auto call{merk::ForeignCallOp::create(
       builder_, loc, results, name, inputs, canFail)};
+  if (ForeignMayThrow(pragma, proc.getDeterminism())) {
+    call.setMayThrow(true);
+  }
   mlir::ValueRange solution{call.getResults()};
   if (canFail) {
     merk::GuardOp::create(builder_, loc, solution.front());

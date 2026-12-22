@@ -167,7 +167,7 @@ cast_from_uint32(N) = float(uint32.cast_to_int(N)).
 % programs round; a negative exponent is that of the reciprocal.
 :- pragma foreign_proc("C",
     pow(X::in, N::in) = (P::out),
-    [will_not_call_merkurius, promise_pure, thread_safe],
+    [will_not_call_merkurius, may_throw_exception, promise_pure, thread_safe],
 "
     if (X == 0.0 && N < 0) {
         merk_library_error(\"domain_error(\\\"float.pow: zero base\\\")\");

@@ -28,3 +28,8 @@ the caller's frame.
 | semidet | 12.21 | 9.06 |
 | io      | 12.44 | 8.66 |
 | throw   | 12.90 | 9.12 |
+
+Later the same day, with tries whose goal cannot throw removed
+(`RemoveTries`): the io loop's goal, `bump`, cannot throw, and its try
+went from 8.66 to 1.33 ns; the others, whose goals check for division by
+zero or throw, are unchanged.

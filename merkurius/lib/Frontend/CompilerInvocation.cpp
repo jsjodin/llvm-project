@@ -138,6 +138,7 @@ static bool parseFrontendArgs(FrontendOptions &opts, const InputArgList &args) {
   opts.searchDirectories = args.getAllArgValues(OPT_I);
   opts.libraryDirectory = args.getLastArgValue(OPT_library_dir).str();
   opts.deviceModuleDirectories = args.getAllArgValues(OPT_device_module_dir);
+  opts.throwSummaryFile = args.getLastArgValue(OPT_throw_summary).str();
   opts.copyDeviceProcedures = !args.hasArg(OPT_fno_copy_device_procedures);
   opts.inferTypes =
       languageFlag(args, OPT_finfer_types, OPT_fno_infer_types, true, false);
@@ -214,6 +215,7 @@ static bool parseCodeGenArgs(CodeGenOptions &opts, const InputArgList &args) {
   opts.openMPTargets = args.getAllArgValues(OPT_offload_targets_EQ);
   opts.offloadObjects = args.getAllArgValues(OPT_fembed_offload_object_EQ);
   opts.processKernels = args.hasArg(OPT_fprocess_kernels);
+  opts.throwSummaryDirectories = args.getAllArgValues(OPT_throw_summary_dir);
   opts.processImages = args.getAllArgValues(OPT_fembed_process_image_EQ);
   if (opts.processKernels && opts.openMP) {
     reportError("-fprocess-kernels compiles without OpenMP: it cannot be "

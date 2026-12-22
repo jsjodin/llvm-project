@@ -9,10 +9,10 @@ REQUIRES: amdgpu-registered-target
 
 RUN: merkc -### -fopenmp --offload-arch=gfx1030 -O2 -L/omp/lib %S/Inputs/sumsq.m -o prog 2>&1 \
 RUN:   | FileCheck %s
-CHECK:      "-fc1" "-emit-llvm-bc" "-fopenmp" "-O2" "--offload-targets=amdgpu-amd-amdhsa" "-o" "[[HOST:[^"]*sumsq-[^"]*\.bc]]" "{{[^"]*}}sumsq.m"{{$}}
+CHECK:      "-fc1" "-emit-llvm-bc" "-fopenmp" "-O2"{{( "-throw-summary-dir" "[^"]*")*}} "--offload-targets=amdgpu-amd-amdhsa" "-o" "[[HOST:[^"]*sumsq-[^"]*\.bc]]" "{{[^"]*}}sumsq.m"{{$}}
 CHECK-NEXT: "-fc1" "-emit-llvm-bc" "-fopenmp" "-triple" "amdgpu10.30-amd-amdhsa" "-O2" "-fopenmp-is-target-device" "-fopenmp-host-ir-file-path" "[[HOST]]" "-o" "[[DEVICE:[^"]*sumsq-gfx1030-[^"]*\.bc]]" "{{[^"]*}}sumsq.m"{{$}}
 CHECK-NEXT: "{{[^"]*}}llvm-offload-binary{{(\.exe)?}}" "-o" "[[BINARY:[^"]*\.out]]" "--image=file=[[DEVICE]],triple=amdgpu10.30-amd-amdhsa,arch=gfx1030,kind=openmp"{{$}}
-CHECK-NEXT: "-fc1" "-emit-obj" "-fopenmp" "-O2" "-fembed-offload-object=[[BINARY]]" "--offload-targets=amdgpu-amd-amdhsa" "-o" "[[OBJECT:[^"]*sumsq-[^"]*\.o]]" "-x" "ir" "[[HOST]]"{{$}}
+CHECK-NEXT: "-fc1" "-emit-obj" "-fopenmp" "-O2"{{( "-throw-summary-dir" "[^"]*")*}} "-fembed-offload-object=[[BINARY]]" "--offload-targets=amdgpu-amd-amdhsa" "-o" "[[OBJECT:[^"]*sumsq-[^"]*\.o]]" "-x" "ir" "[[HOST]]"{{$}}
 CHECK-NEXT: "{{[^"]*}}clang{{(\.exe)?}}" "-fopenmp" "--offload-arch=gfx1030" "-O2" "-Xoffload-linker-amdgcn-amd-amdhsa" "{{[^"]*}}libmerkdevice-amdgcn.a" "-Xoffload-linker-amdgcn-amd-amdhsa" "-mllvm=-openmp-opt-disable-spmdization" "-o" "prog" "[[OBJECT]]" "-L/omp/lib" "-L{{[^"]*}}lib" "-no-pie" "-Wl,--build-id=sha1" "-lmerkstd" "-lmerkrt" "-lm"{{( "-fprofile-instr-generate")?}}{{$}}
 
 With -v, Clang shows the link's own jobs too, such as the linker wrapper's.
@@ -26,7 +26,7 @@ RUN:   | FileCheck %s --check-prefix=TWO
 TWO:      "-triple" "amdgpu10.30-amd-amdhsa"
 TWO:      "-triple" "amdgpu9.0a-amd-amdhsa"
 TWO:      "--image=file={{[^"]*}}-gfx1030-{{[^"]*}},triple=amdgpu10.30-amd-amdhsa,arch=gfx1030,kind=openmp" "--image=file={{[^"]*}}-gfx90a-{{[^"]*}},triple=amdgpu9.0a-amd-amdhsa,arch=gfx90a,kind=openmp"{{$}}
-TWO:      "-fc1" "-emit-obj" {{.*}} "-o" "sumsq.o" "-x" "ir"
+TWO:      "-fc1" "-emit-obj" {{.*}}{{( "-throw-summary-dir" "[^"]*")*}} "-o" "sumsq.o" "-x" "ir"
 TWO-NOT:  clang
 
 -E has no offload jobs.

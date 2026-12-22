@@ -40,6 +40,7 @@ private:
         tokens_.tokens[range.last].spelling.end()};
   }
   void CheckForeignProcs();
+  void CheckThrows(const parser::ForeignProcPragma &, parser::Determinism);
   void CheckExport(const parser::ForeignExportPragma &);
   void CheckForeignType(const parser::ForeignTypePragma &, bool interface);
   void CheckSupertypes();
@@ -289,6 +290,38 @@ void ForeignChecker::CheckForeignProcs() {
           .Attach(
               Source(pragma->tokens), "the foreign_proc is here"_because_en_US);
     }
+    CheckThrows(*pragma, *d);
+  }
+}
+
+// may_throw_exception, Merkurius's, says that will_not_call_merkurius C
+// throws itself, which the manual takes it not to; it contradicts
+// will_not_throw_exception. C that names the runtime's throws, so that a
+// call of it would be taken not to throw, must say so. Code that may call
+// Merkurius may throw already, as may an erroneous procedure.
+void ForeignChecker::CheckThrows(
+    const parser::ForeignProcPragma &pragma, parser::Determinism d) {
+  using parser::ForeignProcAttribute;
+  llvm::ArrayRef<ForeignProcAttribute> attributes{pragma.attributes};
+  bool mayThrow{
+      llvm::is_contained(attributes, ForeignProcAttribute::MayThrowException)};
+  if (mayThrow &&
+      llvm::is_contained(
+          attributes, ForeignProcAttribute::WillNotThrowException)) {
+    messages_.Say(Source(pragma.tokens),
+        "a foreign_proc may not be both may_throw_exception and will_not_throw_exception"_err_en_US);
+    return;
+  }
+  if (mayThrow || d == parser::Determinism::Erroneous ||
+      !llvm::is_contained(
+          attributes, ForeignProcAttribute::WillNotCallMerkurius) ||
+      !pragma.code) {
+    return;
+  }
+  llvm::StringRef code{pragma.code->text};
+  if (code.contains("merk_library_error") || code.contains("merk_throw")) {
+    messages_.Say(Source(pragma.tokens),
+        "this foreign_proc's C throws, but it is will_not_call_merkurius, which says it does not; add may_throw_exception"_err_en_US);
   }
 }
 

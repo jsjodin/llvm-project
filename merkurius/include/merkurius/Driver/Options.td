@@ -124,6 +124,14 @@ def fgpu_process_callee_saved : Flag<["-"], "fgpu-process-callee-saved">,
   HelpText<"Compile the code of GPU processes with the calling "
            "convention's callee-saved registers, the default but on gfx90a "
            "and gfx942">;
+def throw_summary : Separate<["-"], "throw-summary">, MetaVarName<"<file>">,
+  HelpText<"Write which of the module's procedures may throw, and which other "
+           "modules' procedures each calls, to <file>, <module>.merkthrow, "
+           "for importers' compiles to read">;
+def fno_throw_summaries : Flag<["-"], "fno-throw-summaries">,
+  HelpText<"Read no other module's throw summary, as the standard library's "
+           "own compiles, which may run before the summaries they would "
+           "read are written">;
 } // let Visibility = [DefaultVis, FC1Option]
 
 //===----------------------------------------------------------------------===//
@@ -141,6 +149,10 @@ def device_module_dir : Separate<["-"], "device-module-dir">,
            "modules as merk bytecode, <module>.merkbc, to copy the "
            "procedures the device's code reaches from, as from the "
            "library's">;
+def throw_summary_dir : Separate<["-"], "throw-summary-dir">,
+  MetaVarName<"<dir>">,
+  HelpText<"A directory of other modules' <module>.merkthrow, by which a try "
+           "around a call of their procedures that cannot throw is removed">;
 def fno_copy_device_procedures : Flag<["-"], "fno-copy-device-procedures">,
   HelpText<"In a device's compile, leave the other modules' procedures that "
            "the device's code reaches as declarations; for writing a "

@@ -40,7 +40,10 @@ void PruneSolutions(mlir::ModuleOp);
 // Rewrites a merk module's nondeterministic code, in regions, as procedures
 // that take continuations (design document, Lowering, "Nondeterministic
 // code"). LowerToLLVMDialect does this first.
-void OutlineNondeterminism(mlir::ModuleOp);
+void OutlineNondeterminism(
+    mlir::ModuleOp, llvm::ArrayRef<std::string> summaryDirs = {});
+// The module's throw summary, which -throw-summary writes (Outlining.cpp).
+std::string ThrowSummary(mlir::ModuleOp);
 
 // Puts a merk.free after the last use of each cell, array and string that
 // a GPU process's code makes or receives, where it can tell (Frees.cpp).

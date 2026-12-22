@@ -11,6 +11,9 @@ RUN: merkc -### -fprocess-declarations --offload-arch=gfx1030 -O2 %S/Inputs/gpu_
 RUN:   | FileCheck %s
 CHECK:      "-fc1" "-emit-merk-bc" "-fno-copy-device-procedures" "-fprocess-declarations" "-triple" "amdgpu10.30-amd-amdhsa" "-O2" "-fprocess-kernels" "-o" "[[DIR:[^"]*merk-modules-gfx1030-processes[^"]*]]/gpu_kind.merkbc" "{{[^"]*}}gpu_kind.m"{{$}}
 CHECK-NEXT: "-fc1" "-emit-merk-bc" "-fno-copy-device-procedures" "-fprocess-declarations" "-triple" "amdgpu10.30-amd-amdhsa" "-O2" "-fprocess-kernels" "-o" "[[DIR]]/empty-main.merkbc" "{{[^"]*}}empty-main.m"{{$}}
+Then each source's throw summary, which the host compiles read.
+CHECK-NEXT: "-fc1" "-emit-merk" "-fprocess-declarations" "-O2" "-throw-summary" "[[THROWS:[^"]*merk-throws[^"]*]]/gpu_kind.merkthrow" "-o" "{{[^"]*}}" "{{[^"]*}}gpu_kind.m"{{$}}
+CHECK-NEXT: "-fc1" "-emit-merk" "-fprocess-declarations" "-O2" "-throw-summary" "[[THROWS]]/empty-main.merkthrow" "-o" "{{[^"]*}}" "{{[^"]*}}empty-main.m"{{$}}
 CHECK-NEXT: "-fc1" "-emit-llvm-bc" "-fprocess-declarations" "-triple" "amdgpu10.30-amd-amdhsa" "-O2" "-fprocess-kernels" "-device-module-dir" "[[DIR]]" "-o" "{{[^"]*}}gpu_kind-gfx1030-processes-{{[^"]*}}.o" "{{[^"]*}}gpu_kind.m"{{$}}
 CHECK-NOT:  empty-main-gfx1030-processes
 

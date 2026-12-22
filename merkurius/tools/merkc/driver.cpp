@@ -561,6 +561,36 @@ static bool addDeviceModuleJobs(const InputArgList &args,
   return true;
 }
 
+// The jobs that write each Merkurius source's throw summary,
+// <module>.merkthrow, into a directory of their own, which `options` then
+// names for the host compiles, from the merk module that the front end
+// makes. A module is found by its name, so a source must be named after its
+// module. False after reporting an error.
+static bool addThrowSummaryJobs(const InputArgList &args,
+    llvm::StringRef executable, const std::vector<std::string> &inputs,
+    std::vector<std::string> &options, std::vector<Job> &jobs,
+    TemporaryFiles &temporaries) {
+  std::string dir{temporaries.Directory("merk-throws")};
+  if (dir.empty()) {
+    return false;
+  }
+  for (const std::string &input : inputs) {
+    if (!isMerkuriusSource(input) || input == "-") {
+      continue;
+    }
+    llvm::StringRef stem{llvm::sys::path::stem(input)};
+    llvm::SmallString<256> summary{dir};
+    llvm::sys::path::append(summary, stem + ".merkthrow");
+    Job job{executable.str(), "-fc1", "-emit-merk"};
+    addFrontendOptions(args, job);
+    job.insert(job.end(), {"-throw-summary", summary.str().str(), "-o",
+                              temporaries.Name(stem, "mlir"), input});
+    jobs.push_back(std::move(job));
+  }
+  options.insert(options.end(), {"-throw-summary-dir", dir});
+  return true;
+}
+
 // The jobs that compile `input` to the object file `object` with its target
 // regions offloaded to `archs`, as Flang's are: the host's bitcode, with its
 // offload entries and the options in `hostOptions`; each GPU's, which
@@ -681,6 +711,23 @@ static bool buildJobs(const InputArgList &args, llvm::StringRef executable,
           offload, processModuleDirs, offloadModuleDirs, jobs, temporaries)) {
     return false;
   }
+  // Other modules' throw summaries, by which a host compile removes a try
+  // around a call that cannot throw: the library's, and, with several
+  // sources, each source's, which jobs before the compiles write.
+  std::vector<std::string> throwOptions;
+  if (!preprocess && !args.hasArg(OPT_fno_throw_summaries)) {
+    // Beside the library's modules, lib/merkurius, or in -library-dir.
+    std::string modules{args.getLastArgValue(OPT_library_dir).str()};
+    if (modules.empty()) {
+      modules = libraryDirectory(executable) + "/merkurius";
+    }
+    throwOptions = {"-throw-summary-dir", modules};
+    if (sources > 1 &&
+        !addThrowSummaryJobs(args, executable, inputs, throwOptions, jobs,
+            temporaries)) {
+      return false;
+    }
+  }
   bool ok{true};
   std::vector<std::string> objects;
   for (const std::string &input : inputs) {
@@ -694,6 +741,11 @@ static bool buildJobs(const InputArgList &args, llvm::StringRef executable,
       continue;
     }
     std::vector<std::string> hostOptions{hostCPUOptions};
+    hostOptions.insert(
+        hostOptions.end(), throwOptions.begin(), throwOptions.end());
+    if (const llvm::opt::Arg *arg = args.getLastArg(OPT_throw_summary)) {
+      hostOptions.insert(hostOptions.end(), {"-throw-summary", arg->getValue()});
+    }
     if (gpuKindSources.contains(input)) {
       std::vector<std::string> images{addProcessImageJobs(args, executable,
           input, archs, processModuleDirs, jobs, temporaries)};

@@ -1088,6 +1088,24 @@ bool CodeGenAction::Lower(
   if (!os) {
     return false;
   }
+  // The summary is of the host's code, which other modules' host compiles
+  // call; it is written only when it changes, so that what depends on it is
+  // not rebuilt for nothing.
+  if (const std::string &file{getInstance().getFrontendOpts().throwSummaryFile};
+      !file.empty() && !target.options().IsDevice()) {
+    std::string text{codegen::ThrowSummary(module)};
+    llvm::ErrorOr<std::unique_ptr<llvm::MemoryBuffer>> old{
+        llvm::MemoryBuffer::getFile(file)};
+    if (!old || (*old)->getBuffer() != text) {
+      std::error_code ec;
+      llvm::raw_fd_ostream out{file, ec};
+      if (ec) {
+        options::reportError("cannot write '" + file + "': " + ec.message());
+        return false;
+      }
+      out << text;
+    }
+  }
   if (kind_ == ActionKind::DebugDumpFrees && !codegen::FreeAtLastUse(module)) {
     return false;
   }

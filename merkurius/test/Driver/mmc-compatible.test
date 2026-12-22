@@ -6,7 +6,7 @@ which decides the same way.
 
 RUN: merkc -### -fmmc-compatible -fdo-loops -fno-mmc-uniqueness %S/Inputs/sumsq.m -c 2>&1 \
 RUN:   | FileCheck %s --check-prefix=PASS
-PASS: "-fc1" "-emit-obj" "-fmmc-compatible" "-fdo-loops" "-fno-mmc-uniqueness" "{{[^"]*}}sumsq.m"{{$}}
+PASS: "-fc1" "-emit-obj" "-fmmc-compatible" "-fdo-loops" "-fno-mmc-uniqueness"{{( "-throw-summary-dir" "[^"]*")*}} "{{[^"]*}}sumsq.m"{{$}}
 
 A loop reads by default and with -fdo-loops after -fmmc-compatible, but not
 with -fmmc-compatible alone or after -fdo-loops.

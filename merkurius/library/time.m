@@ -169,7 +169,7 @@ times(tms(User, System, ChildUser, ChildSystem), Elapsed, !IO) :-
 % handler.
 :- pragma foreign_proc("C",
     monotonic_nanoseconds(Nanoseconds::out, _IO0::di, _IO::uo),
-    [will_not_call_merkurius, promise_pure, thread_safe],
+    [will_not_call_merkurius, may_throw_exception, promise_pure, thread_safe],
 "
     struct timespec t;
     if (clock_gettime(CLOCK_MONOTONIC, &t) != 0) {

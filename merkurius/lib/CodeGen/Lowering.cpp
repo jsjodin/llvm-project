@@ -7661,7 +7661,7 @@ llvm::LogicalResult Lowerer::CheckDeviceCalls() {
 
 llvm::LogicalResult LowerToLLVMDialect(
     mlir::ModuleOp module, const TargetInfo &target, llvm::StringRef clang) {
-  OutlineNondeterminism(module);
+  OutlineNondeterminism(module, target.options().throwSummaryDirectories);
   return Lowerer{module, target, clang}.Lower();
 }
 

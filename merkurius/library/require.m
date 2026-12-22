@@ -55,7 +55,7 @@ void merk_not_implemented(const char *what) __attribute__((noreturn));
 
 :- pragma foreign_proc("C",
     software_error(A::in, B::in, C::in, D::in, E::in),
-    [will_not_call_merkurius, promise_pure, thread_safe],
+    [will_not_call_merkurius, may_throw_exception, promise_pure, thread_safe],
 "
     static const char prefix[] = \"Software Error: \";
     const char *parts[] = {A, B, C, D, E};

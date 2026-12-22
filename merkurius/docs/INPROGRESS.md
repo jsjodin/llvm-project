@@ -10848,6 +10848,45 @@ runtime has no such check now.
      8.7-9.1 ns on the host, det, semidet, io and throwing alike. Left: folding
      the catches' construct and deconstruct of `exception(Univ)`;
      cc goals as `merk.try` with the goal in `merk.commit`.
+   - *Tries that cannot catch removed, 2026-12-22.* Outlining's first
+     step (`RemoveTries`) makes a `merk.try` whose goal cannot throw a
+     `merk.ite` of the goal, the succeeded part and the failed part. What
+     may throw: `merk.throw`, `merk.throw_if`, index checks, calls of
+     closures, methods and continuations, generic unifications and
+     comparisons (a user-defined equality may throw), receives and
+     selects, a `merk.foreign_call` with `may_throw`, and a call of a
+     procedure that may, to a fixpoint. A try's goal is caught, so only
+     its parts count for the procedure around it. The io loop of
+     `benchmarks/try-goals` went from 8.7 to 1.3 ns a try.
+     - *Foreign code.* As the reference manual says ("Foreign code
+       attributes"), `will_not_call_merkurius` C does not throw, and code
+       that may call Merkurius may, unless it is
+       `will_not_throw_exception`; an erroneous foreign_proc only throws.
+       The library's C throws itself (`merk_library_error`), so
+       Merkurius's attribute `may_throw_exception` says so, on `pow` of
+       the four float modules, `require.software_error` and
+       `time.monotonic_nanoseconds`. A `will_not_call_merkurius`
+       foreign_proc whose C names `merk_library_error` or `merk_throw`
+       without it is an error, as is `may_throw_exception` with
+       `will_not_throw_exception`
+       (`Conformance/extensions/foreign-throws`). Rejected: every foreign
+       call may throw (string and most library calls would keep their
+       tries), and `will_not_throw_exception` as the promise (it is about
+       calls back into Mercury, and hundreds of procedures would need it).
+     - *Across modules.* `-throw-summary <file>` writes
+       `<module>.merkthrow`: for each procedure other modules may call,
+       "throws", or the other modules' procedures it reaches. The reader
+       (`-throw-summary-dir`) follows those chains to a fixpoint, and a
+       procedure with no record may throw, so a writer needs no other
+       module's summary and modules are written in any order. The library
+       build writes its summaries beside its modules, without reading any
+       (`-fno-throw-summaries`: they are being written), and the driver
+       gives every host compile the library's; with several sources it
+       first writes each one's from `-fc1 -emit-merk`
+       (`CodeGen/throw-summaries.test`). Left: separate `-c` compiles of a
+       program's own modules read only the library's, until interface
+       files carry summaries; the library's own compiles read none; a
+       summary job costs a front end run per source in a run with several.
 
    **Not made operations:** io (`io.state` is already a type of no size,
    and which procedures do I/O shows in their types); strings, whose
