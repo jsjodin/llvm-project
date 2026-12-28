@@ -3998,7 +3998,8 @@ above. This brings them back.
   array of scalars, a multi-dimensional array or a view of one (waiting
   for tensors: GPU arrays are one-dimensional for now, 2026-12-18;
   docs/INPROGRESS.md, Tensors and tiles), or a string; or a fixed part followed by one such block, as
-  `edges(int, array(uint8))`; or a shared array's handle (below). No
+  `edges(int, array(uint8))`; or a shared array's handle (below; not
+  built). No
   message holds a pointer,
   so any sender writes it where the receiver reads it, as bytes, and the
   receiver reads it in place. A message type of another kind in a GPU
@@ -4222,15 +4223,20 @@ above. This brings them back.
   `memref`'s semantics, so that MLIR's tiling, vectorization and mapping to
   GPUs apply. A layout stored tile by tile, which makes each tile one
   block, may come later, if measurements ask for it.
-- **Shared arrays,** `shared_array(T)`, made from a unique array, are
-  read-only and counted: the sender increments the count before the
-  message leaves, each holder decrements it when done, and the array is
-  freed at zero. An array of scalars holds no reference, so no cycle can
-  keep one alive. It lives in a heap of its own on the device, not in a
-  process's memory, from LLVM's GPU libc's `malloc`. Within a GPU,
-  processes read it in place, as workers of a reduction that each send
-  back a scalar do; another place copies it unless peer access lets it
-  read it. A view of a shared array holds a reference to the whole array.
+- **Shared arrays** (designed, not built; postponed 2026-11-13 and
+  2026-12-07, docs/INPROGRESS.md, Moving and sharing arrays between
+  processes). Their value on GPUs is in doubt, since a GPU likely runs one
+  process that parallelizes with OpenMP's loops, which share an array
+  between teams already; the host is the likelier use. `shared_array(T)`,
+  made from a unique array, is read-only and counted: the sender
+  increments the count before the message leaves, each holder decrements
+  it when done, and the array is freed at zero. An array of scalars holds
+  no reference, so no cycle can keep one alive. It lives in a heap of its
+  own on the device, not in a process's memory, from LLVM's GPU libc's
+  `malloc`. Within a GPU, processes read it in place, as workers of a
+  reduction that each send back a scalar do; another place copies it
+  unless peer access lets it read it. A view of a shared array holds a
+  reference to the whole array.
 
 Rejected:
 - **Terms in messages to GPU code,** step 4e's, which needs a walk of
