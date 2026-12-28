@@ -11386,6 +11386,40 @@ time copying them, brings this back. Move comes first, since it needs no
 new type, then shared arrays with read-only views. Unique views that split
 and join again stay deferred.
 
+**Shared arrays wait for a clear use** (2026-12-28, with the user). Not
+added before a program needs them:
+- *On GPUs they would likely never pay.* A GPU runs one process that
+  parallelizes with OpenMP's loops, whose teams share its arrays already,
+  with the checks of maps, uniqueness and determinism. Between GPUs the
+  receiver copies a region into its own memory anyway, as a peer's HBM is
+  reached over xGMI at a fraction of local bandwidth (Tensors and tiles,
+  narrowed 2026-12-07), so a handle saves nothing. Only GPUs that share
+  one memory would change this (an MI300X in CPX partitions with NPS1
+  memory), and none is planned.
+- *The host has a narrow case:* many processes reading one large
+  immutable array, such as a table, a mesh or weights, each of which now
+  pays a copy in time and memory. Erlang needs refc binaries because it
+  has no other sharing. Here one process with OpenMP's regions shares
+  within itself, so the case is only work that must be many processes,
+  as a server's workers, not a computation that one process's loops could
+  do.
+- *The cost is more than a type:* a heap of its own, atomic counts on
+  each send and drop, the holders' collectors charging the bytes (Erlang's
+  virtual binary heap, above), the array library's predicates for the
+  type or a type class over both, and failure. A process or a node that
+  fails must give up its counts, which supervisors and the remote
+  decrement of counted shared arrays across GPUs (One message transport,
+  with backends, "Large messages: push, and who frees") must get right; fault tolerance is a promise of the
+  language, so this is the part with the most risk.
+- *Move first:* a sent unique array, with no copy, needs no new type,
+  since `di` already says that the sender gives it up. It covers
+  pipelines, a frame handed from one stage to the next, and within a GPU
+  it is moving blocks from one list to another. Only many readers at once
+  need sharing.
+- *What would bring them in:* a measured program whose time or memory is
+  dominated by copying one large read-only array to many processes on
+  the host, and which move does not fix.
+
 ## A distribution library
 
 Opened 2026-11-29, after the decode experiments (paused). Distribution as
