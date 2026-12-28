@@ -313,6 +313,21 @@ bool DirectiveConverter::ReadApplied(
   return true;
 }
 
+// Whether a directive is one of OpenMP's tasking constructs, or has one as
+// a leaf, as parallel masked taskloop has taskloop.
+static bool IsTaskingDirective(llvm::omp::Directive id) {
+  using llvm::omp::Directive;
+  return llvm::any_of(
+      llvm::omp::getLeafConstructsOrSelf(id), [](Directive leaf) {
+        return llvm::is_contained(
+            {Directive::OMPD_task, Directive::OMPD_task_iteration,
+                Directive::OMPD_taskgraph, Directive::OMPD_taskgroup,
+                Directive::OMPD_taskloop, Directive::OMPD_taskwait,
+                Directive::OMPD_taskyield},
+            leaf);
+      });
+}
+
 const OmpDirective *DirectiveConverter::Convert() {
   if (KindAt(0) != TokenKind::Name) {
     if (KindAt(0) == TokenKind::Eof) {
@@ -368,6 +383,15 @@ const OmpDirective *DirectiveConverter::Convert() {
           "'%s' is an OpenMP directive of C only; Merkurius uses Fortran's directives"_err_en_US,
           spelling);
     }
+    return nullptr;
+  }
+  // OpenMP's tasks are not part of Merkurius, for good (design document,
+  // OpenMP directives, "No tasking"): a loop's iterations run in parallel
+  // under parallel do, and work at the same time in processes.
+  if (IsTaskingDirective(id)) {
+    outer_.messages.Say(name,
+        "the %s directive is not supported: Merkurius has no OpenMP tasks; run a loop's iterations in parallel with parallel do, and work at the same time in processes"_err_en_US,
+        spelling);
     return nullptr;
   }
   // The directive's arguments, as in critical(Name).

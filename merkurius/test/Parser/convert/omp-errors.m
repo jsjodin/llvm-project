@@ -14,6 +14,10 @@
 :- import_module list.
 
 :- pred c_spelling is det.
+:- pred task is det.
+:- pred taskwait is det.
+:- pred taskloop is det.
+:- pred combined_taskloop is det.
 :- pred end_directive is det.
 :- pred unknown_directive is det.
 :- pred unknown_clause is det.
@@ -37,6 +41,28 @@ c_spelling :-
     %$omp parallel for
     true.
 % CHECK: omp-errors.m:[[@LINE-2]]:11: error: 'parallel for' is C's form of the OpenMP directive; Merkurius uses Fortran's, 'parallel do'
+
+% OpenMP's tasks are not part of Merkurius, in any directive that has one
+% as a leaf.
+task :-
+    %$omp task
+    true.
+% CHECK: omp-errors.m:[[@LINE-2]]:11: error: the task directive is not supported: Merkurius has no OpenMP tasks; run a loop's iterations in parallel with parallel do, and work at the same time in processes
+
+taskwait :-
+    %$omp taskwait
+    true.
+% CHECK: omp-errors.m:[[@LINE-2]]:11: error: the taskwait directive is not supported: Merkurius has no OpenMP tasks; run a loop's iterations in parallel with parallel do, and work at the same time in processes
+
+taskloop :-
+    %$omp taskloop simd
+    true.
+% CHECK: omp-errors.m:[[@LINE-2]]:11: error: the taskloop simd directive is not supported: Merkurius has no OpenMP tasks; run a loop's iterations in parallel with parallel do, and work at the same time in processes
+
+combined_taskloop :-
+    %$omp parallel masked taskloop
+    true.
+% CHECK: omp-errors.m:[[@LINE-2]]:11: error: the parallel masked taskloop directive is not supported: Merkurius has no OpenMP tasks; run a loop's iterations in parallel with parallel do, and work at the same time in processes
 
 end_directive :-
     %$omp end parallel
