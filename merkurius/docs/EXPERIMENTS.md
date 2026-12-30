@@ -1016,12 +1016,17 @@ main(!IO) :-
 Built on r11:
 
 ```
-merkc -O2 -fprocess-declarations -fdo-loops -fopenmp --offload-arch=gfx90a \
+merkc -O2 -fopenmp --offload-arch=gfx90a \
   -L$B/runtimes/runtimes-bins/openmp/runtime/src -L$B/lib \
   -L$B/lib/x86_64-unknown-linux-gnu pingpong.m -o pingpong
 ```
 
-with `B=/work2/jsjodin/git/merkurius/build-merk`.
+with `B=/work2/jsjodin/git/merkurius/build-merk`. Process declarations and
+do loops are on by default; only `-fopen-types` must still be asked for.
+The binary that ran was built with `-fprocess-declarations -fdo-loops` as
+well, and is byte for byte the same. The program has no `%$omp`
+directives: without `-fopenmp` it builds too, as a different binary, which
+has not been run.
 
 The same files are at the same path on both machines,
 `/work/jsjodin/local/merkurius-pingpong/` (`/work` is a link to `/work2`
@@ -1166,3 +1171,75 @@ GPU memory let go by 0 of 0 nodes
 - `MERK_GPU_PEER` was not set. Between machines there is no direct route
   to choose.
 - Both machines' GPUs were healthy afterwards.
+
+### N3. The work-stealing Mandelbrot zoom on 6 GPUs of two machines
+
+The same setup as N1. The program is mandel-gpus's `mandel_gpus.m`
+(`/work2/jsjodin/git/merkurius/mandel-gpus`, not in git), copied to
+`/work/jsjodin/local/merkurius-mandel/` and changed to span the job's
+nodes:
+- `main` takes `nodes(Nodes)`, and MANDEL_GPUS must be a multiple of
+  their count. Global GPU g is `at(Node_(g / PerNode), gpu(g mod
+  PerNode))`; with one node it stays `gpu(g)`.
+- `set_worker_teams` refuses another node's GPU ("the place is another
+  node's"). So node 0 sets its own GPUs' shares, and a `configure`
+  process spawned at each other node's host sets that node's, and says
+  when it has, before any place is spawned.
+- Today's merkc rejects its two `%$omp distribute parallel do` loops
+  across a GPU process's teams; they are now `teams distribute parallel
+  do`, as the error asks. The original fails the same way and needs the
+  same change.
+
+Built as N1's programs are (`-O2 -fopenmp --offload-arch=gfx90a`, which
+mandel-gpus/run.sh's extra `-fdo-loops -fprocess-declarations` no longer
+change: they are the defaults), with `lib` a link to N1's. Its `run.sh`
+gives each node three GPUs, ROCR 4,5,6 on r11 and 0,1,2 on r6 (all of
+r6's), with `MERK_GPU_PEER=1` as mandel-gpus/run.sh sets it. merkrun
+passes only MERK_* over ssh, so the settings go on the command line:
+
+```
+M=/work/jsjodin/local/merkurius-mandel
+python3 -I merkurius/utils/merkrun -n 2 --hosts r11,r6 --output ranks \
+  --timeout 300 $M/run.sh env MANDEL_GPUS=6 $M/mg
+```
+
+That is 6 GPUs with 4 places each, 24 places, the `local` policy, a
+barrier after every frame, and 40 frames of 8192² in tiles of 256²:
+places 0–11 on r11, 12–23 on r6. Exit status 0. Output without the
+clock and per-place lines:
+
+```
+Mandelbrot zoom, Merkurius, 6 GPUs, 4 places a GPU, local, barrier on
+Frames: 40 of 8192 x 8192 pixels, tiles of 256 x 256
+Nodes: 2, 3 GPUs each
+Iterations: 1943226820805
+Checksum: 59358356474393
+Steals: 1429, 309 from another GPU; requests: 2389
+Balance: 1.167
+Start: 0.514 s
+Time: 0.949135 s, 2047.4 Giterations/s
+routes: 35 in a kernel, 39 between GPUs, 0 between nodes, 44 through the hosts   (rank 0, r11)
+routes: 33 in a kernel, 0 between GPUs, 0 between nodes, 77 through the hosts    (rank 1, r6)
+```
+
+| Run | GPUs | Places | Time | Balance | Steals (another GPU) |
+| --- | --- | --- | ---: | ---: | --- |
+| 1 node, r11 ROCR 4–6, 2048² (check) | 3 | 12 | 0.197 s | 1.404 | 111 (13) |
+| r11 + r6, 2 GPUs each (defaults: the settings did not reach the nodes) | 4 | 16 | 1.181 s | 1.089 | 1271 (267) |
+| r11 + r6, 3 GPUs each | 6 | 24 | 0.949 s | 1.167 | 1429 (309) |
+
+- **The zoom is right across machines.** The iterations and checksum are
+  mandel-gpus/run.py's reference for 8192² and 40 frames in both runs on
+  two machines, and its 2048² reference on one node. Places steal from
+  each other with the `local` policy across both machines' GPUs, and the
+  host on r11 collects every place's tiles.
+- **On r6 nothing goes between GPUs directly.** Rank 1 has 0 routes
+  between GPUs and 77 through the hosts, though `MERK_GPU_PEER=1`. On
+  r11, 39 go between GPUs. The MI210s are separate PCIe cards; why the
+  direct route is not taken there is open.
+- "From another GPU" counts steals between machines with those between a
+  machine's GPUs; the program does not tell them apart.
+- One run each, not a measurement: the times are not comparable to
+  mandel-gpus/RESULTS.md's 4-GPU runs on r11 without repeats.
+- GPUs healthy on both machines before and after each run, with a
+  minute's pause between runs.
