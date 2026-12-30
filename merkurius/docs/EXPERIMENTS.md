@@ -1102,7 +1102,7 @@ Open:
 - Timing. The program prints no times. A round trip between the machines
   over the host route, against rounds.m on one machine, is the first
   number to get.
-- Repeat runs, and gpu-to-gpu between the machines.
+- Repeat runs. (gpu-to-gpu between the machines: N2.)
 - merkrun: `--hosts` with `localhost` sends the other host to itself, and
   the environment the nodes need has to come from a wrapper.
   `--gpus-per-node` counts from GPU 0 on every host, which on r11 is a GPU
@@ -1118,3 +1118,51 @@ Open:
   pass with `MERK_GPU_PEER=1`; with `=0`, two more failed only under the
   suite's load and pass alone). A first test: one node alone on
   `--cu-mask 0-3`.
+
+### N2. examples/gpu-to-gpu between r11 and r6
+
+The same setup as N1, with the repo's demo built from
+`examples/gpu-to-gpu/gpu_to_gpu.m` at aadd21e141b4, by the same `merkc`
+line, beside `pingpong` in `/work/jsjodin/local/merkurius-pingpong/`. It
+needs no other libraries. GPU A, on node 0 (r11, GPU 4), sends GPU B, on
+node 1 (r6, GPU 1), an array of 1000 numbers three times, and GPU B sends
+back their sum.
+
+```
+D=/work/jsjodin/local/merkurius-pingpong
+python3 -I merkurius/utils/merkrun -n 2 --hosts r11,r6 --output ranks \
+  --timeout 120 $D/run.sh $D/gpu_to_gpu
+```
+
+Output, exit status 0:
+
+```
+== rank 0
+[node A] spawning GPU A here and GPU B on node B
+[GPU A] sending numbers, each 1
+[GPU A] got the sum 1000
+[GPU A] sending numbers, each 2
+[GPU A] got the sum 2000
+[GPU A] sending numbers, each 3
+[GPU A] got the sum 3000
+[node A] every sum was right
+routes: 0 in a kernel, 0 between GPUs, 0 between nodes, 2 through the hosts
+GPU memory let go by 0 of 0 nodes
+== rank 1
+[GPU B] got this many numbers: 1000
+[GPU B] sending back their sum 1000
+[GPU B] got this many numbers: 1000
+[GPU B] sending back their sum 2000
+[GPU B] got this many numbers: 1000
+[GPU B] sending back their sum 3000
+routes: 0 in a kernel, 0 between GPUs, 0 between nodes, 1 through the hosts
+GPU memory let go by 0 of 0 nodes
+```
+
+- **Arrays cross the machines too,** 1000 numbers a message, and every sum
+  is right. Rank 0's two routes are GPU A's arrays to GPU B and its
+  reports to `main`. Rank 1's one is GPU B's sums to GPU A. All go through
+  the hosts.
+- `MERK_GPU_PEER` was not set. Between machines there is no direct route
+  to choose.
+- Both machines' GPUs were healthy afterwards.
