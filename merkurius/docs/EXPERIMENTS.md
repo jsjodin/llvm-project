@@ -1247,3 +1247,53 @@ routes: 33 in a kernel, 0 between GPUs, 0 between nodes, 77 through the hosts   
   mandel-gpus/RESULTS.md's 4-GPU runs on r11 without repeats.
 - GPUs healthy on both machines before and after each run, with a
   minute's pause between runs.
+
+### L1. Game of Life's target regions on the gfx90a: the fixed cost a step is gone
+
+Not from experiments.txt. benchmarks/life/README.md has, from 2026-11-14
+on r11, that `life.m`, a target region a step, took 464 µs a step at 1024²
+against `life.c`'s 46 (2.46 Gcells/s, a tenth of C's), and half C's speed
+at 4096²: "a fixed cost a step that is still to find". On the gfx1030 it
+was level with C.
+
+Same build as N1 (aadd21e141b4), r11 only, ROCR 4 with all 104 CUs, run
+before the GPU outage of the same day. `life.m` and `life.c` (8-byte
+cells) were built as `compare-c.sh` builds them, then each was run once
+with LIFE_STEPS=200. Times are a step's, from the host, a region's launch
+included:
+
+| | Merkurius, fastest / average | C `int64_t`, fastest / average |
+| --- | ---: | ---: |
+| 1024² | 38 / 39 µs | 39 / 40 µs |
+| 4096² | 412 / 427 µs | 420 / 431 µs |
+
+With the host bound to either socket (`numactl --cpunodebind --membind`,
+nodes 0 and 8), at 1024²: 42 / 43 µs and 42 / 44 µs on node 0, and 38 /
+39 µs and 39 / 41 µs on node 8, Merkurius first.
+
+`compare-c.sh` itself, 1024², 200 steps, 5 rounds, the median of each
+program's fastest step:
+
+```
+ROCR_VISIBLE_DEVICES=4 LIFE_SIZE=1024 LIFE_STEPS=200 \
+  merkurius/benchmarks/life/compare-c.sh build-merk gfx90a 5
+```
+
+| Program | 2026-11-14 | 2026-12-30 | Average step, 12-30 |
+| --- | ---: | ---: | ---: |
+| Merkurius, target regions | 2.46 Gcells/s | 27.3 Gcells/s | 40 µs |
+| Merkurius, GPU process | 35.6 | 33.6 | 33 µs |
+| Merkurius, GPU process, `uint8` | 53.7 | 49.6 | 22 µs |
+| C, `int64_t` | 23.8 | 26.9 | 40 µs |
+| C, `uint8_t` | 27.8 | 32.8 | 33 µs |
+
+Every program gave the same cells.
+
+- **The fixed cost of ~400 µs a step is gone.** Target regions are level
+  with C at both sizes, as on the gfx1030, and were 10x slower at 1024².
+- **What removed it is not known.** It may be a Merkurius commit after
+  2026-11-14, or upstream's AMDGPU offload plugin, which the rebase onto
+  upstream brought in (merkurius/integration). The rebase reset the
+  commit dates. Not pursued: finding it would take a build of the old
+  tree beside this one.
+- The README's line about the slowdown is out of date.
