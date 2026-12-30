@@ -942,3 +942,179 @@ The checksums are unchanged.
   writeback.
 - **The gain is there when a busy place sends many small messages:**
   about 2 µs a message in H2 with other teams writing.
+
+## r11 and r6 (gfx90a), 2026-12-30
+
+Setup:
+- llvm-project at aadd21e141b4 (`merkurius/main`), with `build-merk`
+  rebuilt from it (CMake 3.31.8, as upstream now needs 3.31).
+- r11: 8 MI250 dies, ROCm 7.2.0. r6: 3 Instinct MI210s (gfx90a, one die
+  each), ROCm 6.4.0. The two are on one network (10.55.0.131 and
+  10.55.0.126), with /home on NFS for both.
+- Programs built on r11 only. r6 runs the same binary and libraries, and
+  its own ROCm's `libhsa-runtime64`.
+
+### N1. Two GPUs on two machines play ping-pong
+
+Not from experiments.txt. It is the milestone of the goal decided on
+2026-11-07: GPU-to-GPU messaging between hosts (INPROGRESS, Direct sends
+between the nodes of one machine, which calls itself the first half). A GPU
+process on r11 and one on r6, each on a whole GPU of its node, send each
+other messages, started as one merkrun job of two nodes.
+
+The program, the user's (`/work/jsjodin/local/merkurius-pingpong/pingpong.m`;
+only `import_module list` added): `pong` and `ping` are GPU processes;
+`main` spawns `pong` at node 0's GPU 0 and `ping` at node 1's, gives
+`ping` `pong`'s mailbox and its own, and waits for `done`. `ping` sends
+`ping(Self)` three times, each time waiting for `pong`, then `finished`
+to `pong` and `done` to `main`.
+
+```
+:- type ping_msg ---> ping(mailbox(pong_msg))
+                 ; finished.
+:- type pong_msg ---> pong.
+:- type done ---> done.
+
+:- process pong receives ping_msg on gpu.
+pong(Self, !IO) :-
+  receive [io(!IO)] (
+    select(Self, finished) ->
+      true ;
+    select(Self, ping(PingMB)) ->
+      io.write_string("Received ping\n", !IO),
+      send(PingMB, pong, !IO),
+      pong(Self, !IO)).
+
+:- process ping(mailbox(done), mailbox(ping_msg))
+  receives pong_msg on gpu.
+ping(Host, Pong, Self, !IO) :-
+  ( for(_, 0, 2) do
+    send(Pong, ping(Self), !IO),
+    receive [io(!IO)] (
+      select(Self, pong) ->
+        io.write_string("Received pong\n", !IO)
+    )
+  ),
+  send(Pong, finished, !IO),
+  send(Host, done, !IO).
+
+main(!IO) :-
+  new_mailbox(Self, !IO),
+  nodes(Nodes, !IO),
+  (if (Nodes = [Node0, Node1]) then
+    spawn(at(Node0, gpu(0)), pong, Pong, !IO),
+    spawn(at(Node1, gpu(0)), ping(Self, Pong), _Ping, !IO),
+    receive [io(!IO)] (
+      select(Self, done) -> true
+    ),
+    io.write_string("Done!\n", !IO)
+  else
+    io.write_string("Run with merkrun -n 2\n", !IO)
+   ).
+```
+
+Built on r11:
+
+```
+merkc -O2 -fprocess-declarations -fdo-loops -fopenmp --offload-arch=gfx90a \
+  -L$B/runtimes/runtimes-bins/openmp/runtime/src -L$B/lib \
+  -L$B/lib/x86_64-unknown-linux-gnu pingpong.m -o pingpong
+```
+
+with `B=/work2/jsjodin/git/merkurius/build-merk`.
+
+The same files are at the same path on both machines,
+`/work/jsjodin/local/merkurius-pingpong/` (`/work` is a link to `/work2`
+on r11 and local disk on r6). merkrun runs one command line on every
+host:
+- `pingpong` and `pingpong.m`.
+- `lib/`: the 65 build libraries that `ldd` shows the binary needs (138 MB
+  with the binary): libomp, libomptarget, libLLVMOffload and the LLVM
+  libraries they link. Copied to r6 by rsync.
+- `run.sh`, which sets what merkrun does not pass over ssh. merkrun passes
+  only the MERK_* variables, ROCR_VISIBLE_DEVICES and the CU mask:
+
+```
+#!/bin/sh
+# Runs a Merkurius program as one node of a merkrun job, with the build's
+# libraries beside it and one whole GPU of its own: ROCR 4 on r11 (never
+# GPU 0 there), ROCR 1 on r6. MERKURIUS_GPU overrides it.
+here="$(cd "$(dirname "$0")" && pwd)"
+case "$(hostname -s)" in
+  r11) gpu=4 ;;
+  r6) gpu=1 ;;
+  *) gpu=0 ;;
+esac
+export ROCR_VISIBLE_DEVICES="${MERKURIUS_GPU:-$gpu}"
+export LD_LIBRARY_PATH="$here/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+export OMP_TARGET_OFFLOAD=MANDATORY MERK_ROUTE_STATS=1
+exec stdbuf -oL "$@"
+```
+
+The run, from r11. Both nodes are started over ssh. merkrun takes
+MERK_ROOT from the first host's name, and `--hosts localhost,r6`, as the
+gpu-to-gpu README has it, would point r6 at itself:
+
+```
+D=/work/jsjodin/local/merkurius-pingpong
+python3 -I merkurius/utils/merkrun -n 2 --hosts r11,r6 --output ranks \
+  --timeout 120 $D/run.sh $D/pingpong
+```
+
+Output, exit status 0:
+
+```
+== rank 0
+Received ping
+Received ping
+Received ping
+Done!
+routes: 0 in a kernel, 0 between GPUs, 0 between nodes, 1 through the hosts
+GPU memory let go by 0 of 0 nodes
+== rank 1
+Received pong
+Received pong
+Received pong
+routes: 0 in a kernel, 0 between GPUs, 0 between nodes, 2 through the hosts
+GPU memory let go by 0 of 0 nodes
+```
+
+Rank 0 is r11 (`main` and `pong` on its GPU 4), rank 1 is r6 (`ping` on
+its GPU 1).
+
+- **It works the first time, with no change to merkc or the runtime.**
+  Three pings and three pongs arrive, and `main` gets `done`. Both
+  processes' kernels started all their teams, as each had a GPU to itself.
+  Afterwards both machines' GPUs were healthy: KFD opens and the RAS
+  uncorrectable counts are 0.
+- **Between machines every send goes through the hosts:** an RPC from the
+  GPU to its host, a frame over TCP, a copy into the other GPU's ring.
+  Rank 0's one route is `pong` to `ping`'s mailbox on r6. Rank 1's two are
+  `ping` to `pong` on r11, and to `main`'s mailbox there.
+- **Two ROCm versions in one job** (7.2.0 and 6.4.0) cause no trouble
+  with a binary built against neither: the offload plugin loads each
+  machine's own `libhsa-runtime64`.
+- **On one machine, one GPU per node** (r11's ROCR 4 and 5, the wrapper
+  giving rank r GPU 4 + r) also ran this program and examples/gpu-to-gpu,
+  earlier the same day.
+
+Open:
+- Timing. The program prints no times. A round trip between the machines
+  over the host route, against rounds.m on one machine, is the first
+  number to get.
+- Repeat runs, and gpu-to-gpu between the machines.
+- merkrun: `--hosts` with `localhost` sends the other host to itself, and
+  the environment the nodes need has to come from a wrapper.
+  `--gpus-per-node` counts from GPU 0 on every host, which on r11 is a GPU
+  we must not use.
+- **Two nodes on one GPU fail on the gfx90a.** With `--cu-mask` splitting
+  a GPU, as the tests' 0–7 does, each node's processes' kernel starts 12
+  of its 20 teams, then 8 of 12, then 4 of 8, and the second node's often
+  none. Four tests fail this way in both peer modes, run alone:
+  `CodeGen/process-gpu-two-nodes-gpu`, `Examples/gpu-to-gpu-gpu`,
+  `Benchmarks/pingpong-gpu` and `CodeGen/process-gpu-remote-fence-gpu`.
+  All of them are new since the last r11 run of 2026-11-20 and were
+  written on the gfx1030. The rest of the suite passes (2016 tests: 1942
+  pass with `MERK_GPU_PEER=1`; with `=0`, two more failed only under the
+  suite's load and pass alone). A first test: one node alone on
+  `--cu-mask 0-3`.
