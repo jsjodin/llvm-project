@@ -121,13 +121,31 @@ right (design document, Measurements, "Barriers between teams"):
 - **The GPU process is level with C at 4096² and ahead at 1024²,** 1.5 to
   1.9 times, as it starts no kernel a step; with `uint8` cells it is 1.13
   times C's `uint8_t` at 4096².
-- **The target regions are not:** half C's speed at 4096² and a tenth at
-  1024², where a step takes 464 µs against C's 46, a fixed cost a step
-  that is still to find.
+- **The target regions were not:** half C's speed at 4096² and a tenth at
+  1024², where a step took 464 µs against C's 46, a fixed cost a step.
+  That cost is gone (below).
 - Before the barriers went to device scope, the GPU process took about 6.5
   ms a step at 4096² and 1.2 at 1024². The first gfx90a run reported a
   quarter of that, from the device's clock, which libc took to tick at 100
   MHz where gfx90a's ticks at 25.
+
+2026-12-30, the same die (ROCR 4), on aadd21e141b4 of `merkurius/main`,
+`compare-c.sh` at 1024², 200 steps, the median of 5 rounds
+(docs/EXPERIMENTS.md, L1):
+
+| Program | 1024², 200 steps | Average step |
+| --- | ---: | ---: |
+| Mercury, target regions | 27.3 Gcells/s | 40 µs |
+| Mercury, GPU process | 33.6 Gcells/s | 33 µs |
+| Mercury, GPU process, `uint8` cells | 49.6 Gcells/s | 22 µs |
+| C, `int64_t` cells | 26.9 Gcells/s | 40 µs |
+| C, `uint8_t` cells | 32.8 Gcells/s | 33 µs |
+
+- **The target regions are level with C now,** at 1024² and, in single
+  runs, at 4096² too: 412 µs at the fastest step against C's 420. The fixed
+  cost of about 400 µs a step is gone, whichever socket the host's threads
+  are on. What removed it, a Merkurius commit after 2026-11-14 or
+  upstream's AMDGPU offload plugin, is not known.
 
 ## Sparse tiles
 
