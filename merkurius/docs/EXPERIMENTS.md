@@ -1233,10 +1233,14 @@ routes: 33 in a kernel, 0 between GPUs, 0 between nodes, 77 through the hosts   
   two machines, and its 2048² reference on one node. Places steal from
   each other with the `local` policy across both machines' GPUs, and the
   host on r11 collects every place's tiles.
-- **On r6 nothing goes between GPUs directly.** Rank 1 has 0 routes
-  between GPUs and 77 through the hosts, though `MERK_GPU_PEER=1`. On
-  r11, 39 go between GPUs. The MI210s are separate PCIe cards; why the
-  direct route is not taken there is open.
+- **On r6 nothing goes between GPUs directly, by design.** Rank 1 has 0
+  routes between GPUs and 77 through the hosts; on r11, 39 go between
+  GPUs. r6's MI210s are separate PCIe cards with no xGMI
+  (`rocm-smi --showtopo`: every pair `PCIE`). `MERK_GPU_PEER=1` sends
+  directly only over xGMI, and PCIe-only pairs need
+  `MERK_GPU_PCIE_PEER=1`, the experimental path (INPROGRESS, Direct sends
+  over PCIe, decided 2026-12-11). That path is not pursued: over PCIe
+  messages go through the hosts.
 - "From another GPU" counts steals between machines with those between a
   machine's GPUs; the program does not tell them apart.
 - One run each, not a measurement: the times are not comparable to
