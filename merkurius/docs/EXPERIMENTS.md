@@ -1472,11 +1472,14 @@ scratch a lane, 84+4 VGPRs, 112 SGPRs and 1536 bytes of LDS.
   | `pingpong processes gpu gpu 200` | 4 of 4 fail: started none of the 40 teams | 3 of 3 pass, 200 in order, 170 to 178 µs a round, 0.8 s a run |
   | `gpu_to_gpu` | fails: "GPU A did not report" | passes: "every sum was right" |
 
-  So when a node has both libomptarget's and liboffload's AMDGPU plugins
-  on the GPU, its processes' kernel does not start while the other
-  node's persistent kernel runs. How the first plugin's queue holds
-  the dispatch (the hardware scheduler's handling of a process with
-  several queues, or something the plugin sets up) is not known.
+  Both nodes run the same binary, so with libomptarget on, both have
+  libomptarget's and liboffload's AMDGPU plugins on the GPU (rank 1's
+  trace shows libomptarget's queue at -0.055 s and liboffload's
+  `hsa_init` at -0.039 s, as rank 0's does). So when both nodes have both
+  plugins, rank 0's processes' kernel does not start while rank 1's
+  persistent kernel runs. (An earlier version of this entry said this of
+  a node with both plugins, as if only rank 0 had them.) How the plugin
+  holds the dispatch is not known.
 - **When each node sets up the GPU** (`--hsa-trace`, times from rank 1's
   kernel's start):
 
@@ -1520,8 +1523,26 @@ scratch a lane, 84+4 VGPRs, 112 SGPRs and 1536 bytes of LDS.
   (0.000 to 0.063 s): 200 of 200 rounds in order, 186 µs a round. A
   second run, untraced with the 10 s limit, passes too (176 µs a round).
   So a queue made before the other node's kernel starts does not hold a
-  dispatch. What does is libomptarget's plugin being on the GPU too.
+  dispatch. What does is libomptarget's plugin being on the GPU too, in
+  both nodes in these runs.
   One difference remains: libomptarget's queue is idle, while the
   variant's early queue had run a kernel. How the second plugin holds
   the dispatch is not known. The variant is kept in
   `/work/jsjodin/local/pingpong-early-setup.m` on r11.
+- **It takes libomptarget's plugin in both nodes:** a wrapper sets
+  `OMP_TARGET_OFFLOAD=DISABLED` in one rank only, chosen by `MERK_RANK`,
+  and leaves `MANDATORY` in the other. Same binary, GPU 4,
+  `--cu-mask 0-15`, 10 s limit, each run after a minute's pause and a
+  health check:
+
+  | libomptarget's plugin in | Runs | Result |
+  | --- | --- | --- |
+  | rank 0 only (rank 1 `DISABLED`) | 2 | both pass, 200 of 200 in order, 177 and 173 µs a round |
+  | rank 1 only (rank 0 `DISABLED`) | 2 | both pass, 200 of 200 in order, 171 and 163 µs a round |
+  | both, through the same wrapper (control) | 1 | fails: GPU 0 started none of the 40 teams |
+
+  So neither node's second plugin is enough by itself: rank 0's dispatch
+  is held only when both processes on the GPU have libomptarget's plugin
+  as well as liboffload's, four plugin setups of one GPU in two
+  processes, where three are fine. What about that combination holds
+  the dispatch is not known.
