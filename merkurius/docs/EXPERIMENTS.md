@@ -1496,3 +1496,32 @@ scratch a lane, 84+4 VGPRs, 112 SGPRs and 1536 bytes of LDS.
   its later dispatch, or (b) a second plugin does, whenever its queue is
   made. These runs cannot tell them apart, because libomptarget always
   makes its queue at the start, which is before rank 1's kernel.
+- **(a) is ruled out:** a variant of `pingpong.m` sets up rank 0's GPU
+  through liboffload first. Before spawning the echo it spawns, on its
+  own `gpu(0)`, a process that only sends a message, waits for that
+  message, and sleeps 1 s:
+
+  ```
+  :- process warm_kind(mailbox(int)) receives int on gpu.
+
+  warm_kind(Report, _Self, !IO) :-
+      send(Report, 0, !IO).
+  ...
+          new_mailbox(Warm, !IO),
+          spawn(gpu(0), warm_kind(Warm), _, !IO),
+          receive(Warm, any, after(20000), _, !IO),
+          sleep(1000, !IO),
+  ```
+
+  Run with `OMP_TARGET_OFFLOAD=DISABLED`, so that rank 0 has one plugin.
+  Traced (60 s limit), rank 0 makes its two queues at -1.290 and
+  -1.263 s and runs the warm process's kernel from -1.256 to -1.255 s.
+  Its pinger's kernel then starts at 0.001 s, while rank 1's runs
+  (0.000 to 0.063 s): 200 of 200 rounds in order, 186 µs a round. A
+  second run, untraced with the 10 s limit, passes too (176 µs a round).
+  So a queue made before the other node's kernel starts does not hold a
+  dispatch. What does is libomptarget's plugin being on the GPU too.
+  One difference remains: libomptarget's queue is idle, while the
+  variant's early queue had run a kernel. How the second plugin holds
+  the dispatch is not known. The variant is kept in
+  `/work/jsjodin/local/pingpong-early-setup.m` on r11.
