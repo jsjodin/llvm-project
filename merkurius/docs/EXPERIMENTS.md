@@ -1297,3 +1297,68 @@ Every program gave the same cells.
   commit dates. Not pursued: finding it would take a build of the old
   tree beside this one.
 - The README's line about the slowdown is out of date.
+
+## r11 (gfx90a), 2026-12-31
+
+Setup: llvm-project `merkurius/main` at aadd21e141b4 (the build of
+2026-12-30; the commits since change only docs), r11's GPU 4
+(`ROCR_VISIBLE_DEVICES=4`), one run at a time with a minute between runs
+and the GPUs' health checked before each.
+
+### M1. A CU mask must give each of the gfx90a's 8 shader engines a unit
+
+The four tests that failed alone in both peer modes on 2026-12-30
+(`CodeGen/process-gpu-two-nodes-gpu`, `Examples/gpu-to-gpu-gpu`,
+`Benchmarks/pingpong-gpu`, `CodeGen/process-gpu-remote-fence-gpu`) each
+give two nodes on one GPU 4 compute units apiece, `0-3` and `4-7`. Every
+node's processes' kernel started only some of its teams and relaunched
+with fewer: 12 of 20, then 8 of 12, then 4 of 8.
+
+One node alone shows the same, so sharing is not the cause.
+`process-gpu-select.m`, built with
+`merkc -O2 -freceive-goal -Wno-unselected-message --offload-arch=gfx90a`,
+run as
+`LIBOMPTARGET_AMDGPU_CU_MASK=<mask> ./select gpu`:
+
+| Mask | Units | Shader engines with a unit | Teams that started |
+| --- | ---: | ---: | --- |
+| `0-3` (twice) | 4 | 4 | 12 of 20, then 8 of 12, 4 of 8, then all 4 |
+| `4-7` | 4 | 4 | the same |
+| `0-5` | 6 | 6 | 23 of 30, about ¾ each time, down to 5 |
+| `0-3,8-11` | 8 | 4 | 20 of 40, then 12 of 20, 8 of 12, 4 of 8 |
+| `0-7` | 8 | 8 | all 40 |
+| `0-15`, `0-51`, none | 16, 52, 104 | 8 | all |
+
+Every run's program output was right.
+
+- **A gfx90a die has 8 shader engines** (KFD topology: `array_count 8`,
+  `simd_arrays_per_engine 1`). KFD spreads a CU mask's bits across the
+  engines in turn, so bit *i* is a unit of engine *i* mod 8. The dispatcher
+  still deals a kernel's work groups out to all 8 engines, and those dealt
+  to an engine with no unit in the mask never start. For `0-3` that gives
+  exactly 12 of 20, 8 of 12 and 4 of 8.
+- **`0-3,8-11` decides it:** as many units as `0-7`, but on 4 engines, and
+  exactly half of its 40 teams started. `0-7` started all of them.
+- **The relaunches shrink for the same reason,** not because the ended
+  kernel overlaps the next one on the queue.
+- **The tests were written on the gfx1030,** where 4 units a node leave no
+  engine empty.
+
+Two nodes sharing GPU 4 with a mask that covers every engine for each:
+`process-gpu-two-nodes.m`, built with `merkc -O2 --offload-arch=gfx90a`,
+run as the test runs it, but with `--cu-mask 0-15`, which merkrun splits
+into `0-7` and `8-15`:
+
+```
+MERK_GPU_PEER=<0 or 1> MERK_ROUTE_STATS=1 \
+  merkrun -n 2 --cu-mask 0-15 --output ranks --timeout 120 ./two gpu
+```
+
+| `MERK_GPU_PEER` | Output check | Routes check | Each rank's routes |
+| --- | --- | --- | --- |
+| 0 | pass | `HOSTS` pass | 0 between nodes, 4 through the hosts |
+| 1 | pass | `DIRECT` pass | 2 between nodes, 2 through the hosts; memory let go by 1 of 1 nodes |
+
+No relaunches. Two nodes on one gfx90a work, direct sends between them
+included, once each node's mask gives every engine a unit. The fixes are
+in INPROGRESS.md, "CU masks on the gfx90a".

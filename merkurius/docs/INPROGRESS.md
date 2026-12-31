@@ -12714,6 +12714,74 @@ units, share memory through `hipIpcGetMemHandle`, which is ROCr's
      through the hosts and step 2's 65 (design document, Measurements,
      "Message latency").
 
+## CU masks on the gfx90a: every shader engine needs a unit
+
+Found 2026-12-31 (EXPERIMENTS.md, M1); not fixed. Four tests fail on r11
+in both peer modes because of it.
+
+**The problem.** A gfx90a die has 8 shader engines. KFD spreads a CU
+mask's bits across them in turn (bit *i* is on engine *i* mod 8), and the
+dispatcher deals a kernel's work groups out to all 8 engines. A work group
+dealt to an engine with no unit in the mask never starts. A processes'
+kernel needs all its teams running at once, so on a mask that leaves an
+engine empty, `TeamsStarted` sees only some start. `TakeSlot` relaunches
+with that many, and the same share fails again each time: on `0-3`, 12 of
+20, then 8 of 12, then 4 of 8. A node ends up with a fraction of the teams
+the plugin counted, prints a relaunch message for each try, and fails if
+the stall limit runs out first.
+
+The masks were chosen on the gfx1030, which has fewer engines, so 4 units
+a node left none empty. Two nodes sharing one gfx90a work when each node's
+mask covers all 8 engines: `0-7` and `8-15` pass in both peer modes (M1).
+
+**Where masks that leave engines empty come from:**
+
+- `merkrun`'s `split_mask` (`utils/merkrun`): it splits `--cu-mask` into
+  contiguous runs of whole pairs of units, the gfx1030's work group
+  processors. On the gfx90a, `--cu-mask 0-7` for two nodes gives `0-3`
+  and `4-7`. Used by `CodeGen/process-gpu-two-nodes-gpu.test` and
+  `Benchmarks/pingpong-gpu.test` (`0-7`), `CodeGen/process-job-spawn-gpu.test`
+  and `Utils/merkrun.test` (`0-11`, `0-3`), and `make run-gpu-to-gpu`
+  (`examples/Makefile`, `CU_MASK ?= 0-7`, for `Examples/gpu-to-gpu-gpu.test`).
+- `test/CodeGen/Inputs/two-nodes.py`: `0-3` and `4-7` by hand, for
+  `CodeGen/process-gpu-remote-fence-gpu.test`.
+- Masks set in a test: `CodeGen/process-start-node-gpu.test` (`0-3`),
+  `CodeGen/process-spawn-at-gpu.test` (`0` and `4-7`), and `%one-unit-mask`
+  (`utils/lit/gpu_info.py`, `"0"` or `"0-1"`), used by
+  `CodeGen/omp-target-teams-too-many-gpu.test`. These pass today; whether
+  they rely on a shortfall, or only run target regions, is to check.
+
+**Steps:**
+
+1. **The runtime reports it.** When a GPU's mask leaves a shader engine
+   without a unit, the first launch of a processes' kernel fails with an
+   error that names the mask and the empty engines, rather than relaunching
+   down to a fraction of the teams. The engine count comes from the
+   device's topology (KFD's `array_count`, or HSA's shader-engine count
+   through the plugin). Not decided: an error or a warning plus a launch
+   with the teams the covered engines can hold. The relaunch loop stays for
+   other causes of a shortfall.
+2. **merkrun splits by engine.** `split_mask` gives each node a block of
+   whole rounds of the engines (on the gfx90a, 8 bits: `0-7`, `8-15`), so
+   that each node has a unit on every engine, and stops with an error if
+   the mask has too few units for that. `utils/lit/gpu_info.py`, which
+   already knows a GPU's pairs, gives the engine count, and
+   `%one-unit-mask` becomes one round of the engines where a test needs a
+   processes' kernel.
+3. **The tests and the example.** The four failing tests, `two-nodes.py`
+   and `examples/Makefile` take masks that cover every engine on both
+   GPUs: `0-15` for two nodes, or a size from `gpu_info.py`. The tests
+   that set masks of their own are checked. Then the full suite in both
+   peer modes on r11 and on the gfx1030.
+
+**Related, postponed 2026-12-30: at most one node per GPU.** The user's
+idea: merkrun gives each node on a host a GPU of its own by default, and
+the runtime refuses a second node on a GPU it holds. M1 shows sharing
+works with the right masks, so the reason for it is now weaker. Open
+questions from then: whether it covers only processes' kernels or target
+regions too, whether across jobs or only within one, and whether the
+shared-GPU tests are converted or removed.
+
 ## Nvidia GPUs: the NVPTX port
 
 Proposed 2026-12-05, for a second machine with an Nvidia GPU. Not decided:
