@@ -1588,3 +1588,26 @@ scratch a lane, 84+4 VGPRs, 112 SGPRs and 1536 bytes of LDS.
   another process. What fails is the two nodes' processes each having
   libomptarget's plugin: a third queue in each, or something else the
   plugin sets up there (65 signals, a code object, an event handler).
+- **A third queue in each node is enough:** `extraq.so` (kept in
+  `/work/jsjodin/local/holdq/extraq.c` on r11), preloaded through a
+  wrapper so that it is in the nodes' processes and not merkrun's, makes
+  one idle AQL queue before `main`, with the node's mask from
+  `LIBOMPTARGET_AMDGPU_CU_MASK`, or none when `EXTRAQ_NOMASK` is set.
+  Both nodes run with `OMP_TARGET_OFFLOAD=DISABLED`, so each has one
+  plugin:
+
+  | Extra idle queue in | Its mask | HSA queues a node (rank 0, rank 1) | Runs | Result |
+  | --- | --- | --- | --- | --- |
+  | both nodes | the node's | 3, 3 | 2 | both fail: started none of the 40 teams |
+  | both nodes | none | 3, 3 | 1 | fails the same way |
+  | rank 0 only | the node's | 3, 2 | 1 | passes, 179 µs a round |
+
+  So libomptarget only adds the queue that does it: rank 0's dispatch is
+  held when both processes sharing the GPU have three queues, whatever
+  their masks, while three queues in one of them, or many more in a
+  third process (`holdq`), are fine. Why the hardware scheduler holds it
+  is not known. Each node has an idle queue even without libomptarget:
+  liboffload's plugin makes one eagerly at its start
+  (`AMDGPUStreamManager.init`, `Queues.front().init`) beside the
+  processes' kernel's own queue. A program that runs target regions as
+  well as GPU processes would have more queues still.
