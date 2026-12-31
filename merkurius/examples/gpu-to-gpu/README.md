@@ -20,7 +20,7 @@ From `examples/`, with `merkc` built:
 
 That compiles the demo and starts it with `utils/merkrun` as a job of two
 nodes on this machine: two operating system processes that share the GPU,
-each with half of the compute units `CU_MASK=` names, 0-7 by default.
+each with half of the compute units `CU_MASK=` names, 0-15 by default.
 `ARCH=` sets the GPU's architecture, found by `amdgpu-arch` by default, and
 `PORT=` the port the nodes meet on. For a machine without a GPU,
 `make run-gpu-to-gpu-cpu` runs the GPU processes on the CPU.

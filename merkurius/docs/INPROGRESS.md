@@ -12716,8 +12716,10 @@ units, share memory through `hipIpcGetMemHandle`, which is ROCr's
 
 ## CU masks on the gfx90a: every shader engine needs a unit
 
-Found 2026-12-31 (EXPERIMENTS.md, M1); not fixed. Four tests fail on r11
-in both peer modes because of it.
+Found 2026-12-31 (EXPERIMENTS.md, M1 and M2). Steps 2 and 3 built
+2026-12-31; step 1 not started. Four tests failed on r11 in both peer
+modes because of it, and two of them still fail for a second reason
+(below).
 
 **The problem.** A gfx90a die has 8 shader engines. KFD spreads a CU
 mask's bits across them in turn (bit *i* is on engine *i* mod 8), and the
@@ -12731,8 +12733,9 @@ the plugin counted, prints a relaunch message for each try, and fails if
 the stall limit runs out first.
 
 The masks were chosen on the gfx1030, which has fewer engines, so 4 units
-a node left none empty. Two nodes sharing one gfx90a work when each node's
-mask covers all 8 engines: `0-7` and `8-15` pass in both peer modes (M1).
+a node left none empty. With masks that cover all 8 engines, `0-7` and
+`8-15`, `process-gpu-two-nodes` passes in both peer modes (M1), but that is
+not enough for every program (M2).
 
 **Where masks that leave engines empty come from:**
 
@@ -12774,13 +12777,25 @@ mask covers all 8 engines: `0-7` and `8-15` pass in both peer modes (M1).
    that set masks of their own are checked. Then the full suite in both
    peer modes on r11 and on the gfx1030.
 
+**A second problem: two nodes' processes' kernels on one gfx90a do not
+run at once (M2).** With every engine covered, `pingpong-gpu`'s
+`processes gpu gpu` and `gpu-to-gpu-gpu` still fail every time: the
+second node's kernel starts none of its teams within the 10 s limit, a
+delay between the launches does not help, and with a 60 s limit it starts
+but the first node's processes then answer nothing. Not GWS (the driver's
+`hws_gws_support` is off) and not too many queues (5 a node, of 24). Next:
+a kernel trace of both nodes, to see whether and how often the GPU
+switches between the two processes, and why `process-gpu-two-nodes`, which
+launches in the other order, passes.
+
 **Related, postponed 2026-12-30: at most one node per GPU.** The user's
 idea: merkrun gives each node on a host a GPU of its own by default, and
-the runtime refuses a second node on a GPU it holds. M1 shows sharing
-works with the right masks, so the reason for it is now weaker. Open
-questions from then: whether it covers only processes' kernels or target
-regions too, whether across jobs or only within one, and whether the
-shared-GPU tests are converted or removed.
+the runtime refuses a second node on a GPU it holds. M1 made the reason
+for it look weaker; M2, two nodes' processes' kernels not running at once
+on one gfx90a, makes it stronger again. Open questions from then: whether
+it covers only processes' kernels or target regions too, whether across
+jobs or only within one, and whether the shared-GPU tests are converted or
+removed.
 
 ## Nvidia GPUs: the NVPTX port
 

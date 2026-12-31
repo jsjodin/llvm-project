@@ -19,10 +19,14 @@ Options:
   --port P              node 0's port; a free one by default on this
                         machine, a random one from 20000 to 59999 on another
   --cu-mask FIRST-LAST  the GPU compute units for the nodes on one host,
-                        split among them in whole work group processors, as
-                        LIBOMPTARGET_AMDGPU_CU_MASK; the environment's by
-                        default. Each node takes every unit it is given, so
-                        nodes that share a GPU must be given parts.
+                        split among them as LIBOMPTARGET_AMDGPU_CU_MASK; the
+                        environment's by default. Each node takes every unit
+                        it is given, so nodes that share a GPU must be given
+                        parts. Each part has as many units on every shader
+                        array of the host's GPUs: whole rounds of the arrays
+                        on gfx9, as the gfx90a's 8, and whole work group
+                        processors, pairs, on gfx10 and later. Units past
+                        the last whole round are left out.
   --gpus-per-node K     give each node K GPUs of its own instead, by
                         ROCR_VISIBLE_DEVICES, counting from 0 on each host;
                         merkrun stops before it starts any node if a host
@@ -51,6 +55,7 @@ the job did not end within --timeout. The nodes it killed do not count.
 """
 
 import argparse
+import math
 import os
 import random
 import secrets
@@ -143,6 +148,68 @@ def remote_gpu_count(host):
         return None
 
 
+def _shape(properties):
+    """A topology node's (gfx_target_version, array_count), from the text
+    of its properties file."""
+    values = {}
+    for line in properties.splitlines():
+        fields = line.split()
+        if len(fields) == 2:
+            values[fields[0]] = fields[1]
+    try:
+        return (int(values.get("gfx_target_version", "0")),
+                int(values.get("array_count", "0")))
+    except ValueError:
+        return (0, 0)
+
+
+def local_gpu_shapes():
+    """This machine's GPUs that its nodes see, in ROCr's order, those that
+    ROCR_VISIBLE_DEVICES names if it is set: each one's _shape."""
+    topology = os.environ.get("MERKRUN_KFD_TOPOLOGY", KFD_TOPOLOGY)
+    try:
+        entries = sorted((e for e in os.listdir(topology) if e.isdigit()),
+                         key=int)
+    except OSError:
+        return []
+    shapes = []
+    for entry in entries:
+        node = os.path.join(topology, entry)
+        try:
+            with open(os.path.join(node, "gpu_id")) as f:
+                if int(f.read().strip() or "0") == 0:
+                    continue
+        except (OSError, ValueError):
+            continue
+        try:
+            with open(os.path.join(node, "properties")) as f:
+                shapes.append(_shape(f.read()))
+        except OSError:
+            shapes.append((0, 0))
+    chosen = os.environ.get("ROCR_VISIBLE_DEVICES")
+    if chosen is not None:
+        picked = [int(i) for i in chosen.split(",") if i.isdigit()]
+        shapes = [shapes[i] for i in picked if i < len(shapes)]
+    return shapes
+
+
+def remote_gpu_shapes(host):
+    """The host's GPUs, each one's _shape, or [] if merkrun cannot ask. The
+    nodes there see every GPU: merkrun passes no ROCR_VISIBLE_DEVICES but
+    --gpus-per-node's."""
+    script = (f"cd {KFD_TOPOLOGY} && for d in $(ls | sort -n); do "
+              '[ -r "$d/gpu_id" ] && [ "$(cat "$d/gpu_id")" != 0 ] || continue; '
+              'echo "=="; cat "$d/properties"; done')
+    try:
+        answer = subprocess.run(
+            ["ssh", "-o", "BatchMode=yes", "-T", host, script],
+            stdin=subprocess.DEVNULL, capture_output=True, text=True,
+            timeout=30)
+    except (OSError, subprocess.TimeoutExpired):
+        return []
+    return [_shape(block) for block in answer.stdout.split("==")[1:]]
+
+
 def check_gpus(options):
     """With --gpus-per-node, that each host has the GPUs that its nodes
     would take, so that no node starts without them."""
@@ -174,19 +241,54 @@ def free_port():
         return s.getsockname()[1]
 
 
-def split_mask(mask, parts):
-    """`parts` ranges of a CU mask "first-last", each of whole WGPs."""
-    first, last = (int(n) for n in mask.split("-"))
-    pairs = (last - first + 1) // 2
-    if pairs < parts:
-        sys.exit(f"merkrun: the CU mask {mask} has fewer than {parts} work "
-                 "group processors, one for each node on the host")
+def unit_round(gpus):
+    """The fewest consecutive bits of a CU mask that give a queue the same
+    units on every shader array of each of `gpus`, (gfx_target_version,
+    array_count) pairs as gpu_shapes gives them. KFD deals a mask's bits
+    out to the arrays in turn, and the dispatcher deals a kernel's work
+    groups out to every array, whether the mask gives it units or not: on
+    a gfx9 GPU, such as the gfx90a's 8 arrays, work groups dealt to an array
+    without units never start, so a processes' kernel loses its teams there
+    (docs/EXPERIMENTS.md, M1). A round is array_count bits there. On gfx10
+    and later, whose masks enable units in pairs, the work group processors,
+    a pair, as the gfx1030 runs two nodes on four units each. Pairs too if
+    the GPUs are not known."""
+    rounds = []
+    for version, arrays in gpus:
+        if version >= 100000 or arrays < 1:
+            rounds.append(2)
+        else:
+            rounds.append(arrays)
+    result = 1
+    for r in rounds or [2]:
+        result = result * r // math.gcd(result, r)
+    return result
+
+
+def split_mask(mask, parts, round_units=2):
+    """`parts` ranges of a CU mask "first-last", each of whole rounds of
+    `round_units` units (unit_round), so that each part has as many units on
+    every shader array. Units past the last whole round are left out, as a
+    part with more on some arrays than others loses teams too."""
+    try:
+        first, last = (int(n) for n in mask.split("-"))
+    except ValueError:
+        sys.exit(f"merkrun: the CU mask {mask} is not FIRST-LAST")
+    rounds = (last - first + 1) // round_units
+    if rounds < parts:
+        if round_units == 2:
+            what = "work group processors,"
+        else:
+            what = (f"rounds of {round_units} units, which give each shader "
+                    "array of the host's GPUs a unit,")
+        sys.exit(f"merkrun: the CU mask {mask} has fewer than {parts} {what} "
+                 "one for each node on the host")
     ranges = []
     start = first
     for k in range(parts):
-        count = pairs // parts + (1 if k < pairs % parts else 0)
-        ranges.append(f"{start}-{start + 2 * count - 1}")
-        start += 2 * count
+        count = rounds // parts + (1 if k < rounds % parts else 0)
+        ranges.append(f"{start}-{start + round_units * count - 1}")
+        start += round_units * count
     return ranges
 
 
@@ -206,6 +308,7 @@ def node_environments(options):
                          for _ in range(32))
     mask = options.cu_mask or os.environ.get("LIBOMPTARGET_AMDGPU_CU_MASK")
     environments = []
+    rounds = {}
     for r, host in enumerate(placed):
         environment = {
             "MERK_RANK": str(r),
@@ -222,8 +325,11 @@ def node_environments(options):
             environment["ROCR_VISIBLE_DEVICES"] = ",".join(
                 str(index * k + g) for g in range(k))
         elif mask:
+            if host not in rounds:
+                rounds[host] = unit_round(local_gpu_shapes() if host is None
+                                          else remote_gpu_shapes(host))
             environment["LIBOMPTARGET_AMDGPU_CU_MASK"] = split_mask(
-                mask, len(on_host[host]))[index]
+                mask, len(on_host[host]), rounds[host])[index]
         environments.append((host, environment))
     return environments, cookie
 

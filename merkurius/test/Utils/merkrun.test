@@ -1,10 +1,23 @@
 utils/merkrun (docs/INPROGRESS.md, Nodes, step 1), with sh as the program:
-what each node is given, the CU mask split among the nodes of a host in
-whole work group processors, the cookie kept out of the arguments, and a
-failed node ending the job with its status.
+what each node is given, the CU mask split among the nodes of a host so
+that each has as many units on every shader array of its GPUs, the cookie
+kept out of the arguments, and a failed node ending the job with its
+status.
+
+The split depends on the host's GPUs, so it is checked on made-up kernel
+driver topologies (MERKRUN_KFD_TOPOLOGY), with all their GPUs visible: one
+GPU whose masks enable units in pairs, the work group processors, as the
+gfx1030's (gfx_target_version 10.3.0), and one with 8 shader arrays, as the
+gfx90a's, whose parts are whole rounds of the arrays (docs/EXPERIMENTS.md,
+M1).
+RUN: rm -rf %t.wgp %t.arrays && mkdir -p %t.wgp/0 %t.wgp/1 %t.arrays/0 %t.arrays/1
+RUN: echo 0 > %t.wgp/0/gpu_id && echo 1 > %t.wgp/1/gpu_id
+RUN: printf 'gfx_target_version 100300\narray_count 8\n' > %t.wgp/1/properties
+RUN: echo 0 > %t.arrays/0/gpu_id && echo 1 > %t.arrays/1/gpu_id
+RUN: printf 'gfx_target_version 90010\narray_count 8\n' > %t.arrays/1/properties
 
 RUN: rm -rf %t.merkrun-home && mkdir %t.merkrun-home
-RUN: %merkrun -n 3 --output ranks --cu-mask 0-11 sh -c 'echo $MERK_RANK $MERK_SIZE $MERK_HOST $LIBOMPTARGET_AMDGPU_CU_MASK; case $MERK_ROOT in 127.0.0.1:*) echo root on loopback;; esac' \
+RUN: env -u ROCR_VISIBLE_DEVICES MERKRUN_KFD_TOPOLOGY=%t.wgp %merkrun -n 3 --output ranks --cu-mask 0-11 sh -c 'echo $MERK_RANK $MERK_SIZE $MERK_HOST $LIBOMPTARGET_AMDGPU_CU_MASK; case $MERK_ROOT in 127.0.0.1:*) echo root on loopback;; esac' \
 RUN:   | FileCheck %s --check-prefix=GIVEN --match-full-lines --strict-whitespace
 GIVEN:== rank 0
 GIVEN-NEXT:0 3 127.0.0.1 0-3
@@ -65,8 +78,24 @@ FAILED-ERR: rank 1 exited with 3
 
 A mask with fewer work group processors than the nodes of a host is an
 error.
-RUN: not %merkrun -n 3 --cu-mask 0-3 sh -c true 2>&1 | FileCheck %s --check-prefix=SMALL
+RUN: not env -u ROCR_VISIBLE_DEVICES MERKRUN_KFD_TOPOLOGY=%t.wgp %merkrun -n 3 --cu-mask 0-3 sh -c true 2>&1 | FileCheck %s --check-prefix=SMALL
 SMALL:merkrun: the CU mask 0-3 has fewer than 3 work group processors, one for each node on the host
+
+On a GPU with 8 shader arrays each part is whole rounds of 8 units, so that
+it has a unit on every array; the units past the last whole round, 16 to
+19, are left out. Eight units are one round, too few for two nodes.
+RUN: env -u ROCR_VISIBLE_DEVICES MERKRUN_KFD_TOPOLOGY=%t.arrays %merkrun -n 2 --output ranks --cu-mask 0-19 sh -c 'echo $LIBOMPTARGET_AMDGPU_CU_MASK' \
+RUN:   | FileCheck %s --check-prefix=ARRAYS --match-full-lines --strict-whitespace
+ARRAYS:== rank 0
+ARRAYS-NEXT:0-7
+ARRAYS-NEXT:== rank 1
+ARRAYS-NEXT:8-15
+RUN: not env -u ROCR_VISIBLE_DEVICES MERKRUN_KFD_TOPOLOGY=%t.arrays %merkrun -n 2 --cu-mask 0-7 sh -c true 2>&1 | FileCheck %s --check-prefix=ARRAYS-SMALL
+ARRAYS-SMALL:merkrun: the CU mask 0-7 has fewer than 2 rounds of 8 units, which give each shader array of the host's GPUs a unit, one for each node on the host
+
+A mask that is not one range is an error.
+RUN: not %merkrun -n 2 --cu-mask 0-3,8-11 sh -c true 2>&1 | FileCheck %s --check-prefix=RANGE
+RANGE:merkrun: the CU mask 0-3,8-11 is not FIRST-LAST
 
 --output plain writes each line as it comes, without the rank, for programs
 whose node 0 alone prints; lines, the default, prefixes it.

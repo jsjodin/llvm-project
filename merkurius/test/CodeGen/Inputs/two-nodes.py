@@ -40,9 +40,11 @@ the user's ~/.merkurius.cookie.
 - partition: that server, and a client whose fault injector silences its
   connection to the server; the schedule is shown without its times.
 - gpu-fence: process-gpu-remote-fence.m's receiver and streamer, each on
-  half of eight compute units of the GPU, with MERK_GPU_PEER=1; the driver
-  stops the streamer with SIGSTOP once numbers come, which leaves its GPU's
-  kernel sending, and lets it run again once the receiver has ended.
+  half of sixteen compute units of the GPU, 0-7 and 8-15, so that each has
+  a unit on every one of a gfx90a's 8 shader arrays, with MERK_GPU_PEER=1;
+  the driver stops the streamer with SIGSTOP once numbers come, which
+  leaves its GPU's kernel sending, and lets it run again once the receiver
+  has ended.
 - gpu-in-flight: the same, but the driver kills the streamer with SIGKILL.
 The output is each node's, prefixed with its role, apart from the ports.
 """
@@ -332,9 +334,9 @@ def gpu_environment(mask):
 
 
 def gpu_stream(kill):
-    receiver = start("receiver", environment=gpu_environment("0-3"))
+    receiver = start("receiver", environment=gpu_environment("0-7"))
     port = port_of(receiver, "receiver")
-    streamer = start("streamer", port, environment=gpu_environment("4-7"))
+    streamer = start("streamer", port, environment=gpu_environment("8-15"))
     print("receiver: " + receiver.stdout.readline().rstrip("\n"))
     if kill:
         streamer.kill()

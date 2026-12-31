@@ -114,8 +114,9 @@ ARCH ?= $(firstword $(shell $(dir $(MERKC))amdgpu-arch 2>/dev/null || \
           amdgpu-arch 2>/dev/null))
 PORT ?= 47100
 # Half of these compute units for each node: few, as it tests messages, not
-# throughput, and whole work group processors on a gfx10.
-CU_MASK ?= 0-7
+# throughput. merkrun gives each node whole work group processors on a
+# gfx10, and a unit on each of the 8 shader arrays of a gfx90a, so 16.
+CU_MASK ?= 0-15
 # Direct sends between the two nodes' GPUs, through memory they share.
 PEER ?= 1
 # Where libomp is in the build tree that merkc is in.

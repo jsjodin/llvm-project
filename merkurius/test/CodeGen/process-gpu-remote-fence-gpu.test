@@ -1,6 +1,7 @@
 process-gpu-remote-fence.m's two nodes, a receiver and a streamer, each a
-process of its own with a persistent kernel on half of eight compute
-units, 0-3 and 4-7, whose GPU processes message each other directly
+process of its own with a persistent kernel on half of sixteen compute
+units, 0-7 and 8-15, a unit on each of a gfx90a's 8 shader arrays
+(docs/EXPERIMENTS.md, M1), whose GPU processes message each other directly
 (docs/INPROGRESS.md, Direct sends between the nodes of one machine, step
 3). The driver stops the streamer's node with SIGSTOP, which leaves its
 kernel sending, or kills it with SIGKILL. It tests the fence, not

@@ -1359,6 +1359,63 @@ MERK_GPU_PEER=<0 or 1> MERK_ROUTE_STATS=1 \
 | 0 | pass | `HOSTS` pass | 0 between nodes, 4 through the hosts |
 | 1 | pass | `DIRECT` pass | 2 between nodes, 2 through the hosts; memory let go by 1 of 1 nodes |
 
-No relaunches. Two nodes on one gfx90a work, direct sends between them
-included, once each node's mask gives every engine a unit. The fixes are
-in INPROGRESS.md, "CU masks on the gfx90a".
+No relaunches: with masks that give every engine a unit, this program's
+two nodes run on one gfx90a, direct sends between them included. The
+fixes are in INPROGRESS.md, "CU masks on the gfx90a".
+
+**Corrected the same day: that is not enough for every program.** With
+the same masks, `pingpong-gpu`'s `processes gpu gpu` and
+`gpu-to-gpu-gpu` still fail every time: one node's processes' kernel
+starts none of its teams. Masks were one cause, not the only one (M2).
+
+### M2. Two nodes' processes' kernels on one gfx90a do not run at once
+
+With merkrun splitting by engine (INPROGRESS.md, "CU masks on the gfx90a",
+step 2) and the tests' masks moved to `0-15` and `0-23` (step 3), each
+test run alone on GPUs 4-7 (`ROCR_VISIBLE_DEVICES=4,5,6,7 llvm-lit`):
+
+| Test | Result |
+| --- | --- |
+| `Utils/merkrun` | pass |
+| `CodeGen/process-gpu-two-nodes-gpu` | pass, no relaunches |
+| `CodeGen/process-gpu-remote-fence-gpu` | pass, no relaunches |
+| `CodeGen/process-job-spawn-gpu` (now `0-23`) | pass |
+| `Benchmarks/pingpong-gpu` | fail: node 0 "started none of the 40 teams ... within 10000 ms" |
+| `Examples/gpu-to-gpu-gpu` | fail: "GPU A did not report", no routes on either node |
+
+`pingpong-gpu`'s failing case on its own: `benchmarks/pingpong/pingpong.m`
+built with `merkc -O2 -fopenmp --offload-arch=gfx90a`, on GPU 4, run as
+
+```
+merkrun -n 2 --cu-mask 0-15 --output plain --timeout 180 \
+  ./pp processes gpu gpu 200
+```
+
+so node 0 has units `0-7` and node 1 `8-15`, every engine a unit each.
+Node 0 spawns the echo on node 1's GPU first, then its own pinger.
+
+| Run | Runs | Result |
+| --- | ---: | --- |
+| As the test runs it | 4 | all fail: node 0's pinger kernel starts none of its 40 teams within 10 s; 10.7 s (one 22.7 s) |
+| `MERK_TEAMS_STALL_MILLISECONDS=60000` | 3 | no error, but the echo never answers: "0 in order", 200 rounds in 10.0 s, which is the pinger giving up on its first ping after 10 s; 40.6 s each |
+| A 3 s `sleep` between the two spawns | 2 | all fail as the first row; 13.7 s |
+
+- **Not a race at launch:** the delay changes nothing. Once node 1's
+  kernel runs, node 0's does not start within 10 s.
+- **With a longer limit node 0's kernel starts, and node 1's then answers
+  nothing,** not one ping in the warm-up or the rounds. Only one of the
+  two nodes' kernels seems to run at a time. When node 0's teams start is
+  not known: the runtime does not report it.
+- **Not GWS:** `/sys/module/amdgpu/parameters/hws_gws_support` is `N`
+  (and `sched_policy` 0, `hws_max_conc_proc` -1, `mes` 0, `cwsr_enable`
+  1).
+- **Not too many queues:** each node has 5 KFD queues
+  (`/sys/class/kfd/kfd/proc/PID/queues`) the whole run, 10 against the
+  GPU's 24 compute queues (`num_cp_queues`).
+- **Not seen with a GPU each:** N1-N3 and the user's ping-pong on r11
+  with a GPU per node work.
+- **Open:** why `process-gpu-two-nodes` passes and these two fail. In it
+  node 0 spawns on its own GPU first; here node 1's kernel is first. And
+  whether the GPU switches between the two processes, and how often: a
+  kernel trace (`rocprofv3 --kernel-trace`) of both nodes would give each
+  kernel's start.
