@@ -1611,3 +1611,28 @@ scratch a lane, 84+4 VGPRs, 112 SGPRs and 1536 bytes of LDS.
   (`AMDGPUStreamManager.init`, `Queues.front().init`) beside the
   processes' kernel's own queue. A program that runs target regions as
   well as GPU processes would have more queues still.
+- **Only three queues in both fails:** `extraq` now takes a count of idle
+  queues, `EXTRAQ_COUNT_<rank>` (else `EXTRAQ_COUNT`, else 1). Both nodes
+  `DISABLED`, each with the node's mask; all runs in the order shown,
+  each after a minute's pause and a health check:
+
+  | Extra queues (rank 0, rank 1) | HSA queues a node | Runs | Result |
+  | --- | --- | --- | --- |
+  | 0, 0 | 2, 2 | many (above) | pass |
+  | 1, 0 | 3, 2 | 1 (above) | passes |
+  | 0, 1 | 2, 3 | 1 | passes, 166 µs a round |
+  | 2, 0 | 4, 2 | 1 | passes, 171 µs |
+  | 0, 2 | 2, 4 | 1 | passes, 177 µs |
+  | 1, 1 | 3, 3 | 3 (2 above) | all fail: started none of the 40 teams |
+  | 2, 2 | 4, 4 | 2 | both pass, 174 and 170 µs |
+  | 3, 3 | 5, 5 | 1 | passes, 169 µs |
+
+  The count is not monotonic: one extra queue in each node fails, two or
+  three in each pass. The extra queues are made first, then liboffload's
+  eager queue, then the processes' kernel's queue, so the failing runs,
+  here and with libomptarget, are exactly those in which both nodes'
+  processes' kernel queue is the third HSA queue its process makes. That
+  points to where a queue lands in the hardware (its queue id, doorbell
+  or pipe), not to how many there are, but this is not shown: KFD's
+  queue ids and the HWS's mapping are not visible to a user, and ROCr's
+  own SDMA queues, made in between, are not counted here.
