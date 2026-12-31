@@ -1546,3 +1546,27 @@ scratch a lane, 84+4 VGPRs, 112 SGPRs and 1536 bytes of LDS.
   as well as liboffload's, four plugin setups of one GPU in two
   processes, where three are fine. What about that combination holds
   the dispatch is not known.
+- **What each process sets up, from the HSA traces** (calls in the first
+  second after rank 1's kernel starts; the same in both ranks unless
+  noted):
+
+  | Trace | Plugins a rank | HSA queues a rank | Signals a rank | Code objects | Event handlers | Scratch a rank | Result |
+  | --- | --- | --- | --- | --- | --- | --- | --- |
+  | libomptarget on (`MANDATORY` or unset) | 2 | 3 | 132 (2 + 130) | 2 | 2 | 15 MiB | fails |
+  | `DISABLED` | 1 | 2 | 66 (1 + 65) | 1 | 1 | 15 MiB | passes |
+  | variant, `DISABLED` | 1 | 2 | 66 | 1 | 1 | 15 MiB | passes |
+  | `process-gpu-two-nodes` | 1 | 2 | 66 | 1 | 1 | 15 MiB | passes |
+
+  libomptarget's plugin adds one queue (it makes one eagerly at its
+  start, `AMDGPUStreamManager.init`, and the rest only when a stream needs
+  one), 65 signals, its own copy of the code object and an event handler.
+  Scratch is the same: 15 MiB a rank, allocated when the rank's kernel
+  starts. Memory-pool calls differ, but only because the failing runs
+  are stuck while the passing ones go on. Each queue gets the node's CU
+  mask (3 `cu_set_mask` calls a rank with libomptarget, 2 without).
+  Counted over the GPU, the HSA queues are 6 when the run fails and 4
+  when it passes; the one-rank runs above, untraced, would have 5 and
+  pass. That a GPU-wide count of queues crosses a limit between 5 and 6
+  fits every run so far but is not shown: the traces do not list the
+  queues ROCr makes for itself, such as its SDMA queues, and 6 is far
+  below the 24 compute queues KFD reports for the die.
