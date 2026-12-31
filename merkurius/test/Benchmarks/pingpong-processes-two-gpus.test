@@ -1,0 +1,15 @@
+The ping-pong latency benchmark's GPU processes on two nodes of a job, on
+few rounds: node 0's pinger on its GPU against node 1's echo on node 1's
+GPU, and at node 0's host against it. Each node has a GPU of its own
+(merkrun --gpus-per-node 1, from the two that lit takes for the test), as
+two nodes' GPU processes on one gfx90a may not run at once
+(docs/EXPERIMENTS.md, M2), and the program has an image for each GPU the
+tests run on.
+REQUIRES: two-gpus
+
+RUN: merkc -O2 -fopenmp -fprocess-declarations --offload-arch=%offload-archs %libomp-flags %S/../../benchmarks/pingpong/pingpong.m -o %t
+RUN: rm -rf %t.merkrun-home && mkdir %t.merkrun-home
+RUN: %gpu-env %merkrun -n 2 --gpus-per-node 1 --output plain --timeout 120 %t processes gpu gpu 200 | FileCheck %s --check-prefix=PROCESSES
+RUN: %gpu-env %merkrun -n 2 --gpus-per-node 1 --output plain --timeout 120 %t processes gpu host 200 | FileCheck %s --check-prefix=PROCESSES-HOST
+PROCESSES: gpu-processes {{ *}}200 rounds, {{ *}}200 in order, {{.*}} us a round
+PROCESSES-HOST: gpu-host-processes {{ *}}200 rounds, {{ *}}200 in order, {{.*}} us a round

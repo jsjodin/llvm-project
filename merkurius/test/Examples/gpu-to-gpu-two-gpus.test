@@ -1,0 +1,37 @@
+The GPU to GPU demo on two of the machine's GPUs: a job of two nodes that
+merkrun starts, two OS processes, each with a GPU of its own (the Makefile's
+merkrun --gpus-per-node 1, from the two that lit takes for the test) and its
+GPU process in a persistent kernel there. Two nodes' GPU processes on one
+gfx90a may not run at once (docs/EXPERIMENTS.md, M2). The program has an
+image for each GPU the tests run on.
+
+By default the two GPUs' sends go directly, through memory the nodes share
+(MERK_GPU_PEER=1), where the two GPUs are joined by a GPU fabric: GPU A's
+arrays to GPU B and GPU B's sums to GPU A are one route between the nodes
+each, and only GPU A's reports to node A's main go through its host. GPUs
+joined only by PCIe send through the hosts (runtime/gpu-processes.cpp,
+LinkWanted), as with PEER=0, where every route goes through the hosts. Each
+node's routes are printed at its end, where its GPU process's last lines may
+come before or after them, so they are checked apart.
+REQUIRES: two-gpus
+
+The program is built afresh: the Makefile rebuilds it only when its sources
+change, not merkc or the runtime, and %t outlives a run.
+RUN: rm -rf %t %t.home && mkdir %t.home
+RUN: %gpu-env env HOME=%t.home make -s -C %S/../../examples run-gpu-to-gpu MERKC=merkc BUILD=%t PORT=47102 ARCH=%offload-archs "LIBOMP_FLAGS=%libomp-flags" > %t.direct
+RUN: grep -v -e '^merkc' -e '^routes:' -e '^GPU memory' %t.direct | FileCheck %S/gpu-to-gpu.test --match-full-lines --strict-whitespace
+RUN: grep -e '^== rank' -e '^routes:' %t.direct | FileCheck %s --check-prefix=%if fabric-gpus %{DIRECT%} %else %{HOSTS%} --match-full-lines
+
+RUN: %gpu-env env HOME=%t.home make -s -C %S/../../examples run-gpu-to-gpu MERKC=merkc BUILD=%t PORT=47102 ARCH=%offload-archs "LIBOMP_FLAGS=%libomp-flags" PEER=0 > %t.hosts
+RUN: grep -v -e '^merkc' -e '^routes:' -e '^GPU memory' %t.hosts | FileCheck %S/gpu-to-gpu.test --match-full-lines --strict-whitespace
+RUN: grep -e '^== rank' -e '^routes:' %t.hosts | FileCheck %s --check-prefix=HOSTS --match-full-lines
+
+DIRECT:      == rank 0
+DIRECT-NEXT: routes: 0 in a kernel, 0 between GPUs, 1 between nodes, 1 through the hosts
+DIRECT-NEXT: == rank 1
+DIRECT-NEXT: routes: 0 in a kernel, 0 between GPUs, 1 between nodes, 0 through the hosts
+
+HOSTS:      == rank 0
+HOSTS-NEXT: routes: 0 in a kernel, 0 between GPUs, 0 between nodes, 2 through the hosts
+HOSTS-NEXT: == rank 1
+HOSTS-NEXT: routes: 0 in a kernel, 0 between GPUs, 0 between nodes, 1 through the hosts

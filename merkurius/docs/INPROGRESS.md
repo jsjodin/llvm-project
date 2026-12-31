@@ -12319,7 +12319,8 @@ A running program starts a new node, modelled on Erlang's `peer` module.
 **Moved to merkrun 2026-12-05:** `process-gpu-two-nodes.m` and its GPU
 test are a job of two nodes, node 0 spawning the ponger and summer on node
 1 by kind; `pingpong processes PLACE PARTNER ROUNDS` is node 0 of such a
-job, and `run.sh`, `pingpong.test` and `pingpong-gpu.test` run it with
+job, and `run.sh`, `pingpong.test` and `pingpong-gpu.test` (since
+2026-12-31 `pingpong-processes-two-gpus.test`) run it with
 `merkrun --output plain` (new: lines unprefixed). The pings still carry the
 pinger's mailbox, as the echo is spawned before the pinger it would need.
 What stays on `two-nodes.py` and `pair.py` tests `listen`, `connect`,
@@ -12813,18 +12814,35 @@ two nodes share one. What is known:
   guarded against, and step 1 (an error for a mask that leaves an engine
   empty) still applies.
 
-**The tests should not share a GPU between nodes.** Whatever is decided,
-the multi-node GPU tests should give each node a GPU of its own, so that
-they test messaging between nodes and not the sharing problems above:
-`Benchmarks/pingpong-gpu`, `CodeGen/process-gpu-two-nodes-gpu`,
-`CodeGen/process-job-spawn-gpu` (3 nodes), `CodeGen/process-gpu-remote-fence-gpu`
-(through `CodeGen/Inputs/two-nodes.py`) and `Examples/gpu-to-gpu-gpu`
-(through `make run-gpu-to-gpu`). That needs `--gpus-per-node` to count
-within the `ROCR_VISIBLE_DEVICES` that merkrun is given (it counts from 0
-on each host today, so on r11 it would use GPU 0), the binaries built for
-every GPU of the machine, and a lit feature for the number of GPUs, so
-that a test needing more than a machine has is unsupported there. The
-sharing cases (M1, M2) would then be kept as experiments, not tests.
+**The tests and the demo: a GPU per node where sharing fails.** Done
+2026-12-31 for the two that failed (M2), decided with the user to leave
+the rest:
+
+- `--gpus-per-node` takes, on this machine, the GPUs that merkrun's own
+  `ROCR_VISIBLE_DEVICES` names, in its order (`utils/merkrun`,
+  `local_gpu_ids`); it counted from 0 before, so on r11 it would have used
+  GPU 0. On another host it still counts from 0. `Utils/merkrun.test`
+  checks both.
+- `Benchmarks/pingpong-gpu.test`'s two `processes` runs moved to
+  `Benchmarks/pingpong-processes-two-gpus.test`, and
+  `Examples/gpu-to-gpu-gpu.test` became `Examples/gpu-to-gpu-two-gpus.test`:
+  `-two-gpus` tests, which lit gives two GPUs of their own
+  (`utils/lit/merkurius_lit.py`, GpuShTest), with `--gpus-per-node 1` and an
+  image for every GPU of `%offload-archs`, so that they run on a machine
+  with two different GPUs. gpu-to-gpu's direct routes are checked where the
+  two GPUs are joined by a fabric (`fabric-gpus`); elsewhere they go through
+  the hosts and are checked as with `PEER=0`.
+- `make run-gpu-to-gpu` gives each node a GPU of its own by default and
+  builds for every architecture `amdgpu-arch` finds; `CU_MASK=` puts both
+  nodes on one GPU, as before.
+- Kept sharing one GPU, since they pass and are the only tests of the
+  direct path between nodes on one GPU, which a machine with GPUs joined
+  only by PCIe (the user's gfx1030 and gfx1201) has no other way to test:
+  `CodeGen/process-gpu-two-nodes-gpu`, `CodeGen/process-gpu-remote-fence-gpu`
+  (through `CodeGen/Inputs/two-nodes.py`) and `CodeGen/process-job-spawn-gpu`
+  (3 nodes). None of them is built with `-fopenmp`, so none has
+  libomptarget's queue; one that gains it, or a third queue otherwise,
+  would hit M2 on a gfx90a.
 
 ## Nvidia GPUs: the NVPTX port
 

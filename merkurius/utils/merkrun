@@ -28,9 +28,11 @@ Options:
                         processors, pairs, on gfx10 and later. Units past
                         the last whole round are left out.
   --gpus-per-node K     give each node K GPUs of its own instead, by
-                        ROCR_VISIBLE_DEVICES, counting from 0 on each host;
-                        merkrun stops before it starts any node if a host
-                        has fewer GPUs than its nodes would take
+                        ROCR_VISIBLE_DEVICES: on this machine from the GPUs
+                        that merkrun's own ROCR_VISIBLE_DEVICES names, in
+                        its order, or all of them; on another host counting
+                        from 0. merkrun stops before it starts any node if
+                        a host has fewer GPUs than its nodes would take
   --output lines|plain|ranks
                         lines: each line as it comes, prefixed with the
                         node's rank, "[r] " (the default); plain: each line
@@ -132,6 +134,16 @@ def local_gpu_count():
     return count
 
 
+def local_gpu_ids():
+    """The GPUs that this machine's nodes may be given, as ROCR_VISIBLE_DEVICES
+    names them: those of merkrun's own ROCR_VISIBLE_DEVICES, in its order,
+    if it is set, else 0 to the machine's count less one."""
+    chosen = os.environ.get("ROCR_VISIBLE_DEVICES")
+    if chosen is not None:
+        return [i.strip() for i in chosen.split(",") if i.strip()]
+    return [str(i) for i in range(local_gpu_count())]
+
+
 def remote_gpu_count(host):
     """The host's GPUs, or None if merkrun cannot ask, which starting the
     node there then reports."""
@@ -217,8 +229,9 @@ def check_gpus(options):
     if not k:
         return
     _, on_host = placement(options)
+    local = local_gpu_ids()
     for host, ranks in on_host.items():
-        have = local_gpu_count() if host is None else remote_gpu_count(host)
+        have = len(local) if host is None else remote_gpu_count(host)
         need = len(ranks) * k
         if have is None or need <= have:
             continue
@@ -228,8 +241,14 @@ def check_gpus(options):
         nodes = f"{len(ranks)} node{'s' if len(ranks) > 1 else ''}"
         verb = "need" if len(ranks) > 1 else "needs"
         gpus = f"GPU{'s' if need > 1 else ''}"
-        given = f"GPU{'s' if k > 1 else ''} " + ",".join(
-            str(first + g) for g in range(k))
+        if host is None and "ROCR_VISIBLE_DEVICES" in os.environ:
+            named = local[first:first + k]
+            given = ("no GPU" if not named else
+                     f"only GPU{'s' if len(named) > 1 else ''} "
+                     + ",".join(named))
+        else:
+            given = f"GPU{'s' if k > 1 else ''} " + ",".join(
+                str(first + g) for g in range(k))
         sys.exit(f"merkrun: {nodes} on {where} with --gpus-per-node {k} "
                  f"{verb} {need} {gpus}, but it has {have}: rank {short[0]} "
                  f"would get {given}")
@@ -309,6 +328,7 @@ def node_environments(options):
     mask = options.cu_mask or os.environ.get("LIBOMPTARGET_AMDGPU_CU_MASK")
     environments = []
     rounds = {}
+    local = local_gpu_ids() if options.gpus_per_node else []
     for r, host in enumerate(placed):
         environment = {
             "MERK_RANK": str(r),
@@ -323,7 +343,8 @@ def node_environments(options):
         if options.gpus_per_node:
             k = options.gpus_per_node
             environment["ROCR_VISIBLE_DEVICES"] = ",".join(
-                str(index * k + g) for g in range(k))
+                local[index * k + g] if host is None else str(index * k + g)
+                for g in range(k))
         elif mask:
             if host not in rounds:
                 rounds[host] = unit_round(local_gpu_shapes() if host is None

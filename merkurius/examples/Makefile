@@ -67,10 +67,10 @@ help:
 	@echo "  ATTRS=1         Show the module's target attributes in the MLIR dumps"
 	@echo "                  (the triple, data layout and address spaces)"
 	@echo "  MERKC=path      The compiler (now $(MERKC))"
-	@echo "  ARCH=name       The GPU's architecture (now $(ARCH))"
+	@echo "  ARCH=names      The GPUs' architectures (now $(ARCH))"
 	@echo "  PORT=N          The port the GPU to GPU demo's nodes meet on (now $(PORT))"
-	@echo "  CU_MASK=list    The GPU's compute units the demo's two nodes share"
-	@echo "                  (now $(CU_MASK))"
+	@echo "  CU_MASK=list    Put the demo's two nodes on one GPU, sharing these"
+	@echo "                  compute units (by default each has a GPU of its own)"
 	@echo "  PEER=0          Send between the demo's GPUs through the hosts"
 	@echo "  WHERE=host      Run the work-stealing places on the CPU"
 
@@ -109,14 +109,18 @@ $(addprefix llvm-,$(PROGRAMS)): llvm-%: $(DEMO_DIR)%.m | check-merkc
 # starts on this machine.
 GPU_SOURCES := $(DEMO_DIR)gpu-to-gpu/gpu_to_gpu.m
 MERKRUN := $(DEMO_DIR)../utils/merkrun
-# This machine's GPU, as amdgpu-arch beside merkc, or on the PATH, finds it.
-ARCH ?= $(firstword $(shell $(dir $(MERKC))amdgpu-arch 2>/dev/null || \
-          amdgpu-arch 2>/dev/null))
+# This machine's GPUs' architectures, each once, as amdgpu-arch beside merkc,
+# or on the PATH, finds them: an image for each, so that a node runs on
+# whichever GPU it is given.
+ARCH ?= $(shell { $(dir $(MERKC))amdgpu-arch 2>/dev/null || \
+          amdgpu-arch 2>/dev/null; } | sort -u | paste -sd, -)
 PORT ?= 47100
-# Half of these compute units for each node: few, as it tests messages, not
-# throughput. merkrun gives each node whole work group processors on a
-# gfx10, and a unit on each of the 8 shader arrays of a gfx90a, so 16.
-CU_MASK ?= 0-15
+# Each node gets a GPU of its own (merkrun --gpus-per-node 1), from those
+# ROCR_VISIBLE_DEVICES names if it is set. CU_MASK=0-15 instead puts both
+# nodes on one GPU, each with half of these compute units; on a gfx90a two
+# nodes' GPU processes may then not run at once (docs/EXPERIMENTS.md, M2).
+CU_MASK ?=
+GPU_PLACE := $(if $(CU_MASK),--cu-mask $(CU_MASK),--gpus-per-node 1)
 # Direct sends between the two nodes' GPUs, through memory they share.
 PEER ?= 1
 # Where libomp is in the build tree that merkc is in.
@@ -142,7 +146,7 @@ gpu-to-gpu-cpu: $(BUILD)/gpu_to_gpu_cpu
 run-gpu-to-gpu: $(BUILD)/gpu_to_gpu
 	@LD_LIBRARY_PATH="$(LIBOMP_PATH):$$LD_LIBRARY_PATH" \
 	  OMP_TARGET_OFFLOAD=MANDATORY MERK_GPU_PEER=$(PEER) MERK_ROUTE_STATS=1 \
-	  python3 -I $(MERKRUN) -n 2 --port $(PORT) --cu-mask $(CU_MASK) \
+	  python3 -I $(MERKRUN) -n 2 --port $(PORT) $(GPU_PLACE) \
 	  --output ranks --timeout 120 $<
 
 run-gpu-to-gpu-cpu: $(BUILD)/gpu_to_gpu_cpu
