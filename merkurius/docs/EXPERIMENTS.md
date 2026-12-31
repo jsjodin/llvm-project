@@ -1461,5 +1461,19 @@ scratch a lane, 84+4 VGPRs, 112 SGPRs and 1536 bytes of LDS.
   without `-fopenmp`, load only `libLLVMOffload.so`, and set up the GPU
   once. That the -0.076 s queue is libomptarget's is inferred from this,
   not traced to a call stack.
-- **Open:** whether that second plugin's idle queue, made before rank 1's
-  kernel starts, holds the dispatch. Timing is ruled out by the 3 s delay.
+- **libomptarget is the cause:** with `OMP_TARGET_OFFLOAD=DISABLED`, which
+  keeps libomptarget off the GPU and changes nothing else (neither
+  program runs a target region in these runs), both failing programs
+  pass on GPU 4 with `--cu-mask 0-15`, each run after a minute's pause
+  and a health check:
+
+  | Program | `OMP_TARGET_OFFLOAD=MANDATORY` | `DISABLED` |
+  | --- | --- | --- |
+  | `pingpong processes gpu gpu 200` | 4 of 4 fail: started none of the 40 teams | 3 of 3 pass, 200 in order, 170 to 178 µs a round, 0.8 s a run |
+  | `gpu_to_gpu` | fails: "GPU A did not report" | passes: "every sum was right" |
+
+  So when a node has both libomptarget's and liboffload's AMDGPU plugins
+  on the GPU, its processes' kernel does not start while the other
+  node's persistent kernel runs. How the first plugin's queue holds
+  the dispatch (the hardware scheduler's handling of a process with
+  several queues, or something the plugin sets up) is not known.
