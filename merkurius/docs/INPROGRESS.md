@@ -12779,23 +12779,52 @@ not enough for every program (M2).
 
 **A second problem: two nodes' processes' kernels on one gfx90a do not
 run at once (M2).** With every engine covered, `pingpong-gpu`'s
-`processes gpu gpu` and `gpu-to-gpu-gpu` still fail every time: the
-second node's kernel starts none of its teams within the 10 s limit, a
-delay between the launches does not help, and with a 60 s limit it starts
-but the first node's processes then answer nothing. Not GWS (the driver's
-`hws_gws_support` is off) and not too many queues (5 a node, of 24). Next:
-a kernel trace of both nodes, to see whether and how often the GPU
-switches between the two processes, and why `process-gpu-two-nodes`, which
-launches in the other order, passes.
+`processes gpu gpu` and `gpu-to-gpu-gpu` still fail every time: node 0's
+dispatch waits in its queue until node 1's persistent kernel ends. Found
+2026-12-31: it happens when the queue of the processes' kernel is the
+third HSA queue its process makes, in both nodes. Those two programs are
+built with `-fopenmp`, so libomptarget's AMDGPU plugin makes a queue at
+the program's start, before liboffload's eager queue and the processes'
+kernel's queue. A preloaded library that makes one idle queue in each
+node (`extraq`) fails the same way without libomptarget; two or three
+extra queues in each, extra queues in one node only, or up to 10 in a
+third process all pass. So it is where a queue lands in the hardware,
+not how many there are, and why is not known (KFD's queue ids and the
+scheduler's mapping need root to see). `OMP_TARGET_OFFLOAD=DISABLED`
+avoids it when no target region runs.
 
-**Related, postponed 2026-12-30: at most one node per GPU.** The user's
-idea: merkrun gives each node on a host a GPU of its own by default, and
-the runtime refuses a second node on a GPU it holds. M1 made the reason
-for it look weaker; M2, two nodes' processes' kernels not running at once
-on one gfx90a, makes it stronger again. Open questions from then: whether
-it covers only processes' kernels or target regions too, whether across
-jobs or only within one, and whether the shared-GPU tests are converted or
-removed.
+**To revisit: at most one node per GPU.** Decided 2026-12-31 to leave
+open for now; two nodes sharing a GPU is probably rare. The user's idea
+(2026-12-30): give each node on a host a GPU of its own, and do not let
+two nodes share one. What is known:
+
+- merkrun could do it: by default give each node on a host one GPU of its
+  own, from the `ROCR_VISIBLE_DEVICES` it was given, and stop with an
+  error when a host has too few, with `--cu-mask` split across nodes
+  dropped. But nodes can be started outside merkrun, so merkrun alone
+  would not enforce it; that would take the runtime, for example a lock
+  per GPU held by the node that uses it.
+- It must keep working on machines whose GPUs differ: the user's has a
+  gfx1030 and a gfx1201, and programs are built with
+  `--offload-arch=gfx1030,gfx1201`, so that a node can run on either.
+- Open from 2026-12-30: whether it covers only processes' kernels or
+  target regions too, and whether across jobs or only within one.
+- If sharing stays allowed, the second problem above has to be fixed or
+  guarded against, and step 1 (an error for a mask that leaves an engine
+  empty) still applies.
+
+**The tests should not share a GPU between nodes.** Whatever is decided,
+the multi-node GPU tests should give each node a GPU of its own, so that
+they test messaging between nodes and not the sharing problems above:
+`Benchmarks/pingpong-gpu`, `CodeGen/process-gpu-two-nodes-gpu`,
+`CodeGen/process-job-spawn-gpu` (3 nodes), `CodeGen/process-gpu-remote-fence-gpu`
+(through `CodeGen/Inputs/two-nodes.py`) and `Examples/gpu-to-gpu-gpu`
+(through `make run-gpu-to-gpu`). That needs `--gpus-per-node` to count
+within the `ROCR_VISIBLE_DEVICES` that merkrun is given (it counts from 0
+on each host today, so on r11 it would use GPU 0), the binaries built for
+every GPU of the machine, and a lit feature for the number of GPUs, so
+that a test needing more than a machine has is unsupported there. The
+sharing cases (M1, M2) would then be kept as experiments, not tests.
 
 ## Nvidia GPUs: the NVPTX port
 
