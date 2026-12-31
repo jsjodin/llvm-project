@@ -1570,3 +1570,21 @@ scratch a lane, 84+4 VGPRs, 112 SGPRs and 1536 bytes of LDS.
   fits every run so far but is not shown: the traces do not list the
   queues ROCr makes for itself, such as its SDMA queues, and 6 is far
   below the 24 compute queues KFD reports for the die.
+- **Not a count of queues on the GPU:** `holdq`, a 40-line C program
+  against ROCr (kept in `/work/jsjodin/local/holdq/holdq.c` on r11), makes
+  idle AQL queues on GPU 4, each with a CU mask, and sleeps. It ran as a
+  third process beside both nodes with `OMP_TARGET_OFFLOAD=DISABLED`
+  (2 HSA queues a node), made its queues before the nodes started, and
+  kept them through the run:
+
+  | `holdq`'s queues (masks) | HSA queues on the GPU | Result |
+  | --- | --- | --- |
+  | 1 (0-7) | 5 | passes, 170 µs a round |
+  | 2 (0-7, 8-15) | 6 | passes, 173 µs a round |
+  | 4 (0-7, 8-15 twice) | 8 | passes, 175 µs a round |
+  | 10 (0-7, 8-15 five times) | 14 | passes, 175 µs a round |
+
+  So 6 or more queues on the GPU are fine when the extra ones are in
+  another process. What fails is the two nodes' processes each having
+  libomptarget's plugin: a third queue in each, or something else the
+  plugin sets up there (65 signals, a code object, an event handler).
