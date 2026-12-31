@@ -1414,8 +1414,37 @@ Node 0 spawns the echo on node 1's GPU first, then its own pinger.
   GPU's 24 compute queues (`num_cp_queues`).
 - **Not seen with a GPU each:** N1-N3 and the user's ping-pong on r11
   with a GPU per node work.
-- **Open:** why `process-gpu-two-nodes` passes and these two fail. In it
-  node 0 spawns on its own GPU first; here node 1's kernel is first. And
-  whether the GPU switches between the two processes, and how often: a
-  kernel trace (`rocprofv3 --kernel-trace`) of both nodes would give each
-  kernel's start.
+- **Open:** why `process-gpu-two-nodes` passes and these two fail.
+
+Kernel traces of both nodes, each node run as
+`rocprofv3 --kernel-trace --scratch-memory-trace [--hsa-trace] -f csv`
+under the same merkrun command, times from rank 1's kernel's start:
+
+| | `pingpong` with a 60 s limit (fails) | `process-gpu-two-nodes` (passes) |
+| --- | --- | --- |
+| Rank 1's kernel | 0.000 to 20.002 s | 0.000 to 0.280 s |
+| Rank 0 writes its dispatch | 0.040 s | 0.254 s |
+| Rank 0's scratch (15 MiB) allocated, its kernel starts | 20.002 s | 0.255 s |
+| Rank 0's kernel ends | 40.005 s | 0.280 s |
+
+Both kernels are `merk_place`, 40 teams of 256 lanes, 1536 bytes of
+scratch a lane, 84+4 VGPRs, 112 SGPRs and 1536 bytes of LDS.
+
+- **The GPU does not switch between the two processes:** in `pingpong`
+  the two kernels never overlap. Node 0's dispatch waits in its queue
+  for 20 s, until node 1's kernel ends, which it does when the echo gives
+  up after 20 s without a ping; only then does the command processor
+  take it (its scratch is allocated then). Rank 0's host is on time:
+  it creates the queue at 0.034 s, sets its mask, writes the dispatch at
+  0.040 s, and then waits on a signal until 20.003 s.
+- **Two processes' kernels can run at once on one gfx90a:** in
+  `process-gpu-two-nodes` they do, rank 0's starting 0.3 ms after its
+  dispatch while rank 1's runs.
+- **Not a queue made while the other kernel runs:** in the passing test
+  rank 0 also creates its queues (0.218 s and 0.248 s) after rank 1's
+  kernel has started.
+- **What only `pingpong`'s rank 0 does:** it has a queue made before rank
+  1's kernel starts (created at -0.076 s, its mask set at -0.065 s), and
+  it does an SDMA copy (`hsa_amd_memory_async_copy_on_engine`) at
+  0.027 s, before the dispatch. Timing is ruled out by the 3 s delay.
+  Which of the two holds the dispatch, if either, is open.
