@@ -1477,3 +1477,22 @@ scratch a lane, 84+4 VGPRs, 112 SGPRs and 1536 bytes of LDS.
   node's persistent kernel runs. How the first plugin's queue holds
   the dispatch (the hardware scheduler's handling of a process with
   several queues, or something the plugin sets up) is not known.
+- **When each node sets up the GPU** (`--hsa-trace`, times from rank 1's
+  kernel's start):
+
+  | `OMP_TARGET_OFFLOAD` | Rank 0's queues made | Rank 0's kernel | Result |
+  | --- | --- | --- | --- |
+  | `MANDATORY` | -0.076, 0.001, 0.034 s | 20.002 s | fails |
+  | unset | -0.075, 0.001, 0.030 s | 20.002 s | fails (60 s limit: 0 of 200 in order) |
+  | `DISABLED` | 0.223, 0.249 s | 0.256 s | passes |
+
+  `LIBOMPTARGET_AMDGPU_NUM_HSA_QUEUES=1` was not run: both plugins read
+  it, and each makes only one queue at its start anyway. With the
+  variable unset libomptarget still sets up the GPU when the program
+  starts, before any target region, so only `DISABLED` keeps it off.
+  With it off, rank 0 sets up the GPU once, after rank 1's kernel has
+  started, as in `process-gpu-two-nodes`. So two explanations are still
+  open: (a) any queue rank 0 makes before rank 1's kernel starts holds
+  its later dispatch, or (b) a second plugin does, whenever its queue is
+  made. These runs cannot tell them apart, because libomptarget always
+  makes its queue at the start, which is before rank 1's kernel.
