@@ -1443,8 +1443,23 @@ scratch a lane, 84+4 VGPRs, 112 SGPRs and 1536 bytes of LDS.
 - **Not a queue made while the other kernel runs:** in the passing test
   rank 0 also creates its queues (0.218 s and 0.248 s) after rank 1's
   kernel has started.
-- **What only `pingpong`'s rank 0 does:** it has a queue made before rank
-  1's kernel starts (created at -0.076 s, its mask set at -0.065 s), and
-  it does an SDMA copy (`hsa_amd_memory_async_copy_on_engine`) at
-  0.027 s, before the dispatch. Timing is ruled out by the 3 s delay.
-  Which of the two holds the dispatch, if either, is open.
+- **What only `pingpong`'s rank 0 does:** it sets up the GPU twice. At
+  -0.076 s, before rank 1's kernel starts, it creates a queue, sets its
+  mask and makes 64 signals; at 0.001 s `hsa_init` runs and it does the
+  same again, then loads two code objects. The SDMA copy
+  (`hsa_amd_memory_async_copy_on_engine`, 0.027 s) is not the difference:
+  the passing test's rank 0 does one too, at 0.241 s, before its own
+  dispatch. (An earlier version of this entry listed the copy as unique.)
+- **Where the first setup comes from:** the failing programs are the ones
+  built with `-fopenmp` that link `libomptarget.so` and register an
+  OpenMP image (`__tgt_register_lib`): `pingpong.m` has target regions,
+  `gpu_to_gpu.m` a `teams distribute parallel do`. libomptarget has an
+  AMDGPU plugin of its own, besides the one in `libLLVMOffload.so` that
+  the processes' runtime opens (`FindGpus`, `runtime/devices.cpp`), and
+  64 signals is that plugin's initial pool. The passing tests
+  (`process-gpu-two-nodes`, `-remote-fence`, `job-spawn`) are built
+  without `-fopenmp`, load only `libLLVMOffload.so`, and set up the GPU
+  once. That the -0.076 s queue is libomptarget's is inferred from this,
+  not traced to a call stack.
+- **Open:** whether that second plugin's idle queue, made before rank 1's
+  kernel starts, holds the dispatch. Timing is ruled out by the 3 s delay.
