@@ -143,6 +143,9 @@ struct MethodModes {
   std::vector<ClauseModes> clauses;
 };
 
+struct LoopTranslation;
+struct ModeCheckOptions;
+
 class ModeChecking {
 public:
   ModeChecking();
@@ -195,10 +198,21 @@ public:
   const Procedure *ProcedureOf(const parser::ProcSpec &spec) const {
     return pragmaProcedures_.lookup(&spec);
   }
+  // The loops' translation that mode checking was given, if any.
+  const LoopTranslation *loops() const { return loops_; }
+  // Where the loop is, if `symbol` is a loop's loop or body predicate: the
+  // clause that holds it and the loops it is in, as errors name it (design
+  // document, "Loops", Errors): "in the clause for p(in, out): in the loop
+  // at line 9".
+  std::optional<std::string> InLoop(const Symbol &symbol) const;
 
 private:
   friend class ModeChecker;
   friend class ProcedureChecker;
+  friend std::unique_ptr<ModeChecking> CheckModes(const parser::ParseTree &,
+      const parser::TokenSequence &, const SemanticForm &,
+      const NameResolution &, TypeChecking &, parser::Messages &,
+      const ModeCheckOptions &);
   common::Arena arena_;
   InstContext insts_;
   std::unique_ptr<InstTypes> constructors_;
@@ -228,6 +242,7 @@ private:
   std::deque<Unify> unifies_;
   std::deque<Conj> conjs_;
   std::deque<Disj> disjs_;
+  const LoopTranslation *loops_{nullptr};
 };
 
 // Prints a checked clause's goals in execution order, each with its
@@ -238,8 +253,6 @@ void DumpClauseModes(llvm::raw_ostream &, const ClauseModes &,
 // Prints a procedure's name and modes, as mmc does: p(in, out), or
 // f(in) = out.
 std::string ProcedureToString(const Procedure &);
-
-struct LoopTranslation;
 
 struct ModeCheckOptions {
   // Infer the modes of predicates without mode declarations, rather than

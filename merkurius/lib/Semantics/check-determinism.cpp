@@ -8,6 +8,7 @@
 
 #include "merkurius/Semantics/check-determinism.h"
 #include "merkurius/Common/idioms.h"
+#include "merkurius/Semantics/translate-loops.h"
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/StringExtras.h"
 #include "llvm/Support/raw_ostream.h"
@@ -1953,6 +1954,12 @@ private:
   }
 
   Components Callee(const Procedure &callee) {
+    if (checking_.IsUnending(callee)) {
+      body_.callsUnending = true;
+    } else if (!callee.determinism) {
+      const ProcedureBody *body{checking_.BodyOf(callee)};
+      body_.callsUnending |= body && body->callsUnending;
+    }
     std::optional<parser::Determinism> determinism{Of(callee)};
     if (!determinism) {
       if (body_.unchecked == DeterminismUnchecked::None) {
@@ -3118,7 +3125,7 @@ private:
           "the determinism declaration of %s is not satisfied: it is declared %s, but inferred %s"_err_en_US,
           Text(), DeterminismName(*declared), DeterminismName(*body_.determinism))};
       Report(message, body_.body, *declared);
-    } else if (*body_.determinism != *declared &&
+    } else if (*body_.determinism != *declared && !body_.callsUnending &&
         !body_.procedure->source.empty() && !body_.method &&
         !checking_.quiet_.contains(body_.procedure->symbol)) {
       // mmc: "warning: determinism declaration could be tighter." Not
@@ -3191,7 +3198,53 @@ static void AnalyseBody(const DeterminismChecking &checking,
   body.goals.clear();
   body.determinism.reset();
   body.unchecked = DeterminismUnchecked::None;
+  body.callsUnending = false;
   DeterminismAnalyser{checking, body, types, ops, tokens, messages}.Run();
+}
+
+// The loop whose loop predicate's body this is, if nothing ends the loop:
+// it has no for, so that the body is ( Ends ; Steps, Body, Next, Recurse ),
+// and Ends cannot fail. Then the loop can stop after any iteration, which
+// no switch chooses: a count never ends a loop, nor does a foreach whose
+// list is free or a fromto whose Last is free, which Ends binds (design
+// document, "Loops", Errors).
+static const TranslatedLoop *UnendingLoop(
+    const ModeChecking &modes, const ProcedureBody &body) {
+  if (body.method || !modes.loops() || !body.body) {
+    return nullptr;
+  }
+  const TranslatedLoop *loop{modes.loops()->Of(*body.procedure->symbol)};
+  if (!loop ||
+      llvm::any_of(loop->loop->iterators, [](const LoopIterator &iterator) {
+        return iterator.kind == parser::LoopIteratorKind::For;
+      })) {
+    return nullptr;
+  }
+  const Body *goal{body.body};
+  while (goal->kind == BodyKind::Conj && goal->goals.size() == 1) {
+    goal = goal->goals.front();
+  }
+  if (goal->kind != BodyKind::Disj || goal->goals.size() != 2) {
+    return nullptr;
+  }
+  auto ends{body.goals.find(goal->goals.front())};
+  return ends != body.goals.end() && !ComponentsOf(ends->second).canFail
+      ? loop
+      : nullptr;
+}
+
+// The error for a loop nothing ends, at its iterators.
+static void ReportUnending(const ModeChecking &modes,
+    const TranslatedLoop &loop, const parser::TokenSequence &tokens,
+    parser::Messages &messages) {
+  llvm::ArrayRef<LoopIterator> iterators{loop.loop->iterators};
+  parser::CharBlock at{
+      tokens.tokens[iterators.front().tokens.first].spelling.begin(),
+      tokens.tokens[iterators.back().tokens.last].spelling.end()};
+  std::optional<std::string> where{modes.InLoop(*loop.loopPredicate)};
+  messages.Say(at,
+      "%s: nothing ends the loop, so it could stop after any number of iterations: a count never ends a loop, nor does a foreach whose list is free or a fromto whose Last is free; give it a for, a foreach over a list bound before it, or a fromto whose Last is bound"_err_en_US,
+      where ? *where : "in the loop at line " + std::to_string(loop.line));
 }
 
 static std::string SymbolText(const Symbol &symbol) {
@@ -3448,10 +3501,18 @@ std::unique_ptr<DeterminismChecking> CheckDeterminism(
         continue;
       }
       parser::Messages ignored;
+      bool calledUnending{body->callsUnending};
       AnalyseBody(*result, *body, types, modes.ops(), tokens, ignored);
+      // Its callers then learn that they call it.
+      changed |= body->callsUnending != calledUnending;
       if (!body->determinism) {
         result->inferred_.erase(body->procedure);
         changed = true;
+        continue;
+      }
+      // A loop predicate of a loop nothing ends stays erroneous.
+      if (UnendingLoop(modes, *body)) {
+        changed |= result->unending_.insert(body->procedure).second;
         continue;
       }
       parser::Determinism &inferred{result->inferred_[body->procedure]};
@@ -3465,8 +3526,17 @@ std::unique_ptr<DeterminismChecking> CheckDeterminism(
       }
     }
   }
+  llvm::DenseSet<const TranslatedLoop *> reported;
   for (ProcedureBody &body : result->bodies_) {
     AnalyseBody(*result, body, types, modes.ops(), tokens, messages);
+    if (result->unending_.contains(body.procedure)) {
+      if (const TranslatedLoop *loop{UnendingLoop(modes, body)};
+          loop && reported.insert(loop).second) {
+        ReportUnending(modes, *loop, tokens, messages);
+      }
+      // As its callers see it.
+      body.determinism = parser::Determinism::Erroneous;
+    }
   }
   if (resolution) {
     CheckEmptyProcedures(*result, modes, resolution->module(), messages);

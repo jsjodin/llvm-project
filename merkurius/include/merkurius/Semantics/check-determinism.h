@@ -178,6 +178,10 @@ struct ProcedureBody {
   // same to the goals around them, so that only the first is wanted.
   std::set<const Body *> unseen;
   DeterminismUnchecked unchecked{DeterminismUnchecked::None};
+  // Whether the body calls a loop predicate of a loop that nothing ends,
+  // or a procedure without a determinism declaration whose body does: its
+  // determinism is erroneous because of an error reported at the loop.
+  bool callsUnending{false};
 };
 
 class DeterminismChecking {
@@ -206,6 +210,13 @@ public:
   bool IsEmpty(const Procedure &procedure) const {
     return empty_.contains(&procedure);
   }
+  // Whether a procedure is a loop predicate of a loop that nothing ends,
+  // which was reported, and which stays erroneous, as a procedure with a
+  // mode error does, so that its callers' determinisms are not reported
+  // too.
+  bool IsUnending(const Procedure &procedure) const {
+    return unending_.contains(&procedure);
+  }
 
 private:
   friend class BodyBuilder;
@@ -230,6 +241,7 @@ private:
   // declarations that could be tighter are not warned of.
   llvm::DenseSet<const Symbol *> quiet_;
   llvm::DenseSet<const Procedure *> empty_;
+  llvm::DenseSet<const Procedure *> unending_;
 };
 
 // Whether mode analysis reaches the end of a goal, as in mmc.

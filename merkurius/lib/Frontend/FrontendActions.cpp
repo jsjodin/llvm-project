@@ -792,7 +792,7 @@ ModeRun CheckModesOnce(CompilerInstance &ci, Resolved &r,
   semantics::CheckPragmas(
       *r.tree, r.tokens, *r.resolution, *run.modes, r.messages);
   run.shared = semantics::CheckUniqueness(r.tokens, *run.modes,
-      *run.determinism, r.messages, frontend.mmcUniqueness, options.loops);
+      *run.determinism, r.messages, frontend.mmcUniqueness);
   std::list<parser::Message> &list{r.messages.messages()};
   run.messages.messages().splice(run.messages.messages().end(), list,
       std::next(list.begin(), before), list.end());

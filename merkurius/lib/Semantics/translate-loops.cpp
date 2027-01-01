@@ -946,6 +946,7 @@ Goal LoopTranslator::TranslateLoop(const Loop &loop) {
       }
     }
   }
+  std::size_t inner{result_.loops.size()};
   Goal body{Rebuild(rest)};
 
   // The body predicate's arguments: the iterators' own variables and
@@ -997,6 +998,13 @@ Goal LoopTranslator::TranslateLoop(const Loop &loop) {
     }
   }
   const Symbol &bodySymbol{NewPredicate("body", loop, bodyHead.size())};
+  // The loops in the body, translated by Rebuild, are in its predicate's
+  // clause; those in theirs already name their own.
+  for (std::size_t i{inner}; i < result_.loops.size(); ++i) {
+    if (result_.loops[i].enclosing == clause_->definition) {
+      result_.loops[i].enclosing = &bodySymbol;
+    }
+  }
 
   // The loop predicate's arguments.
   LoopHead head;

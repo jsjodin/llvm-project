@@ -4,7 +4,7 @@
 % has no variables. Lists bound before the loop, in lockstep with each
 % other or with a for, keep it det: a list at its end too early or too late
 % is a software error rather than a failure. A loop with nothing to end it
-% is multi.
+% is an error at the loop (unending.m), and its predicate erroneous.
 %
 % RUN: not merkc -fc1 -fdo-loops -fdebug-dump-determinism %s 2>&1 \
 % RUN:   | FileCheck --implicit-check-not=error: --implicit-check-not=warning: %s
@@ -18,7 +18,7 @@
 :- pred copy(list(int)::in, list(int)::out) is det.
 :- pred last(list(int)::in, int::out) is semidet.
 :- pred endless(list(int)::out) is det.
-% CHECK: determinism.m:[[@LINE-1]]:9: error: the determinism declaration of endless(out) is not satisfied: it is declared det, but inferred multi
+% CHECK: determinism.m:[[@LINE+28]]:7: error: in the clause for endless(out): in the loop at line [[@LINE+28]]: nothing ends the loop, so it could stop after any number of iterations: a count never ends a loop, nor does a foreach whose list is free or a fromto whose Last is free; give it a for, a foreach over a list bound before it, or a fromto whose Last is bound
 :- implementation.
 :- import_module int.
 
@@ -47,4 +47,4 @@ last(L, Last) :-
 
 endless(Xs) :-
     ( foreach(X, Xs) do X = 1 ).
-% CHECK: [[@LINE-1]]:7 pred determinism.endless__loop_[[@LINE-1]]_7/1 inferred mode 0: endless__loop_[[@LINE-1]]_7(uo), inferred multi
+% CHECK: [[@LINE-1]]:7 pred determinism.endless__loop_[[@LINE-1]]_7/1 inferred mode 0: endless__loop_[[@LINE-1]]_7(uo), inferred erroneous

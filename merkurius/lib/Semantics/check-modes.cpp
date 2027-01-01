@@ -5204,11 +5204,33 @@ void DumpClauseModes(llvm::raw_ostream &os, const ClauseModes &modes,
   os << '\n';
 }
 
+std::optional<std::string> ModeChecking::InLoop(const Symbol &symbol) const {
+  const TranslatedLoop *loop{nullptr};
+  if (loops_) {
+    loop = loops_->Of(symbol) ? loops_->Of(symbol) : loops_->OfBody(symbol);
+  }
+  if (!loop || !loop->enclosing) {
+    return std::nullopt;
+  }
+  std::string where{": in the loop at line " + std::to_string(loop->line)};
+  if (std::optional<std::string> outer{InLoop(*loop->enclosing)}) {
+    return *outer + where;
+  }
+  // The clause's procedure, if it has one; else the predicate.
+  llvm::ArrayRef<const Procedure *> procedures{ProceduresOf(*loop->enclosing)};
+  return "in the clause for " +
+      (procedures.size() == 1 ? ProcedureToString(*procedures.front())
+                              : loop->enclosing->name.str() + "/" +
+              std::to_string(loop->enclosing->arity)) +
+      where;
+}
+
 std::unique_ptr<ModeChecking> CheckModes(const parser::ParseTree &tree,
     const parser::TokenSequence &tokens, const SemanticForm &,
     const NameResolution &resolution, TypeChecking &types,
     parser::Messages &messages, const ModeCheckOptions &options) {
   auto result{std::make_unique<ModeChecking>()};
+  result->loops_ = options.loops;
   ModeChecker declarations{
       *result, resolution, types, tokens, messages, options};
   declarations.Run(tree);
