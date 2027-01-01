@@ -56,6 +56,9 @@ merkurius/benchmarks/bandwidth/run.sh "" gfx1030
 - **OpenMP on a GPU**, `merkc -O2 -fopenmp -fdo-loops --offload-arch=gfx1030`,
   run with `OMP_TARGET_OFFLOAD=MANDATORY`. Each kernel is an SPMD kernel.
 
+`BANDWIDTH_GPU_ONLY=1` runs only the GPU builds, for when the host is busy
+and its times would not count.
+
 The OpenMP builds link libomp and libomptarget from the build; the script
 sets `-L` and `LD_LIBRARY_PATH` for them.
 

@@ -5479,6 +5479,18 @@ to 97,000:
 | Triad | 324,071 | 78,711 |
 | Dot | 413,621 | 515,025 |
 
+On the RX 9070 XT (gfx1201), 2027-01-01, on 9369a529b3fb: the same kernels beside BabelStream 5.0's own OpenMP model (UoB-HPC/BabelStream e01b4a4). BabelStream was built by the same build's clang++, `-O3 -march=native -fopenmp --offload-arch=gfx1201`, with its `OFFLOAD=ON`, and run with its defaults: 2^25 doubles an array, 100 times. Ours is `run.sh` with `BANDWIDTH_GPU_ONLY=1`. One run each, MB/s of the fastest run. The card's memory is rated at about 640 GB/s.
+
+| Kernel | BabelStream, OpenMP | Ours, OpenMP | Ours, GPU process |
+| --- | ---: | ---: | ---: |
+| Copy | 599,326 | 607,690 | 567,181 |
+| Mul | 583,825 | 580,786 | 534,583 |
+| Add | 582,797 | 581,357 | 564,256 |
+| Triad | 598,144 | 597,915 | 576,075 |
+| Dot | 592,927 | 591,792 | 579,774 |
+
+The OpenMP builds agree within 1.5%, about 93% of the rated bandwidth. The GPU process, whose kernels run across its worker teams in one persistent kernel, is 2–8% slower; why is not measured yet.
+
 The stack's overflow check, 2026-11-08, on 6d58c6434fe0 and its change, -O2, the same compiler with the check on and off, 7 alternating runs, median seconds. nrev is 30000 rounds of a 400-element list; Fibonacci is `fib(42)`, the worst case, a small procedure that is nearly all calls.
 
 | Program | No check | Check |

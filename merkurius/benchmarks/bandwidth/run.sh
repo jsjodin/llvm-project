@@ -9,7 +9,8 @@
 # offload-arch is the GPU's, this machine's by default, as amdgpu-arch finds
 # it, and without one the GPU build is left out. BANDWIDTH_ARRAY_SIZE and
 # BANDWIDTH_NUM_TIMES pass through to the program; OMP_NUM_THREADS sets the
-# host's threads.
+# host's threads. BANDWIDTH_GPU_ONLY=1 leaves out the two host builds, for a
+# GPU run while the host is busy.
 set -euo pipefail
 here="$(cd "$(dirname "$0")" && pwd)"
 build="$(cd "${1:-$here/../../../../build-merk}" && pwd)"
@@ -24,13 +25,15 @@ for d in "${libs[@]}"; do flags+=("-L$d"); done
 export LD_LIBRARY_PATH="$(IFS=:; echo "${libs[*]}")${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
 src="$here/bandwidth.m"
 
-echo "== sequential"
-"$merkc" -O2 -fdo-loops "$src" -o "$out/sequential"
-"$out/sequential"
+if [[ "${BANDWIDTH_GPU_ONLY:-0}" != 1 ]]; then
+  echo "== sequential"
+  "$merkc" -O2 -fdo-loops "$src" -o "$out/sequential"
+  "$out/sequential"
 
-echo "== OpenMP, host"
-"$merkc" -O2 -fopenmp -fdo-loops "${flags[@]}" "$src" -o "$out/host"
-OMP_TARGET_OFFLOAD=DISABLED "$out/host"
+  echo "== OpenMP, host"
+  "$merkc" -O2 -fopenmp -fdo-loops "${flags[@]}" "$src" -o "$out/host"
+  OMP_TARGET_OFFLOAD=DISABLED "$out/host"
+fi
 
 if [[ -n "$arch" ]]; then
   echo "== OpenMP, GPU ($arch)"
