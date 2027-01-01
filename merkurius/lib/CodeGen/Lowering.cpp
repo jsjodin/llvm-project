@@ -7178,6 +7178,9 @@ llvm::LogicalResult Lowerer::Lower() {
       noTag.insert(name);
     }
   }
+  // What the expansions above left unused, before the passes that count
+  // a value's uses.
+  EraseUnusedOps(module_);
   if (kernels_ && !FreeAtLastUse(module_, &noTag)) {
     return llvm::failure();
   }
@@ -7201,7 +7204,7 @@ llvm::LogicalResult Lowerer::Lower() {
   });
   // What the passes before left unused, a device's too, whose cells it
   // would make.
-  EraseDeadCoercions(module_);
+  EraseUnusedOps(module_);
   // After that pass, which looks for a call next to the cells it fills.
   if (!device_) {
     MarkSafepoints(module_);

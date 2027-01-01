@@ -1099,10 +1099,13 @@ no process to collect.
    - A note goes in the region that defines the value. Outlining captures the
      `type_info`s with the value and notes it again in the continuation; a value
      converted to or from a word shares its note.
-   - No type comes from code that nothing uses (2027-01-01). `EraseDeadCoercions`
-     removes unused `merk.to_word` and `merk.from_word` after generation and again
-     before `MarkSafepoints`. Without this, a dead box of a flat union was left at
-     each send, and dead coercions were what typed some roots. A type that is
+   - No type comes from code that nothing uses (2027-01-01). `EraseUnusedOps`
+     removes every op that nothing uses and that has no effects: after
+     generation, in lowering before the passes that count uses (the free pass,
+     last call modulo constructor), and before `MarkSafepoints`. A negation and a
+     switch with `can_fail` stay, as tests. Without this, a dead box of a flat
+     union was left at each send, each spawn of a known body made its closure
+     twice, and dead coercions were what typed some roots. A type that is
      known only that way is now a note with a type, `merk.root_type %w : ... ()
      as T`:
      - MLIRGen notes it where a value back from its word is the word again.

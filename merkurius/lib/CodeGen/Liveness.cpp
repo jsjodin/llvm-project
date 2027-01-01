@@ -445,23 +445,63 @@ void Marker::Scan(mlir::Block &block, Live &live) {
 
 } // namespace
 
-void EraseDeadCoercions(mlir::Operation *root) {
+namespace {
+// Whether the op, or one in its regions, fails with nothing that declares
+// it: a negation fails when its goal succeeds, and a switch with can_fail
+// when no case has the value. merk.fail and merk.guard declare no effects,
+// which makes the ops around them effectful, but these two can fail with
+// pure regions. Such an op is a test, not dead, when nothing uses it.
+bool FailsByItself(mlir::Operation *op) {
+  return op
+      ->walk([](mlir::Operation *inner) {
+        auto switchOp{mlir::dyn_cast<merk::SwitchOp>(inner)};
+        return mlir::isa<merk::NotOp>(inner) ||
+                (switchOp && switchOp.getCanFail())
+            ? mlir::WalkResult::interrupt()
+            : mlir::WalkResult::advance();
+      })
+      .wasInterrupted();
+}
+
+bool Unused(mlir::Operation *op) {
+  return mlir::isOpTriviallyDead(op) && !FailsByItself(op);
+}
+} // namespace
+
+void EraseUnusedOps(mlir::Operation *root) {
+  // On the list, and not yet erased: an op in the regions of one erased
+  // goes with it.
+  llvm::DenseSet<mlir::Operation *> pending;
   llvm::SmallVector<mlir::Operation *> work;
   root->walk([&](mlir::Operation *op) {
-    if (mlir::isa<merk::ToWordOp, merk::FromWordOp>(op) && op->use_empty()) {
+    if (op != root && Unused(op) && pending.insert(op).second) {
       work.push_back(op);
     }
   });
   while (!work.empty()) {
     mlir::Operation *op{work.pop_back_val()};
-    mlir::Value operand{op->getOperand(0)};
+    if (!pending.erase(op)) {
+      continue;
+    }
+    // What the op and those in its regions use from outside it, which may
+    // be left unused.
+    llvm::SmallVector<mlir::Operation *> defs;
+    op->walk([&](mlir::Operation *inner) {
+      if (inner != op) {
+        pending.erase(inner);
+      }
+      for (mlir::Value operand : inner->getOperands()) {
+        if (mlir::Operation *def{operand.getDefiningOp()};
+            def && !op->isAncestor(def)) {
+          defs.push_back(def);
+        }
+      }
+    });
     op->erase();
-    // Its operand's coercion, when this was its last use, which is then
-    // not on the list yet.
-    mlir::Operation *from{operand.getDefiningOp()};
-    if (mlir::isa_and_nonnull<merk::ToWordOp, merk::FromWordOp>(from) &&
-        from->use_empty()) {
-      work.push_back(from);
+    for (mlir::Operation *def : defs) {
+      if (Unused(def) && pending.insert(def).second) {
+        work.push_back(def);
+      }
     }
   }
 }
@@ -469,7 +509,7 @@ void EraseDeadCoercions(mlir::Operation *root) {
 void MarkSafepoints(mlir::ModuleOp module) {
   // What says a root's type is what the code uses (Described), whatever
   // pass left a coercion unused.
-  EraseDeadCoercions(module);
+  EraseUnusedOps(module);
   for (auto proc : module.getOps<merk::ProcOp>()) {
     if (proc.isExternal()) {
       continue;

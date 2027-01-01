@@ -68,7 +68,8 @@ saxpy(A, X, !Y) :-
     ( for(I, 0, N - 1) do
         !Y ^ elem(I) := A * X ^ elem(I) + !.Y ^ elem(I)
     ).
-% The host computes the bounds and the step from N, and maps N too.
+% The host computes the bounds and the step from N, and maps N too. The
+% region does not load N: nothing there reads it.
 % MERK-LABEL: merk.proc private @omp_target_teams_distribute_parallel_do.saxpy_4_0(
 % MERK:         %[[SIZE:.*]] = merk.array_size %arg1
 % MERK-NEXT:    %[[HLO:.*]] = merk.constant 0 : i64
@@ -81,9 +82,8 @@ saxpy(A, X, !Y) :-
 % MERK:         omp.target kernel_type(spmd) host_eval(%[[HLO]] -> %[[LO:.*]], %[[HHI]] -> %[[HI:.*]], %[[HSTEP]] -> %[[STEP:.*]] : i64, i64, i64) map_entries(%{{.*}} -> %{{.*}}, %{{.*}} -> %[[N:.*]], %{{.*}} -> %[[Y:.*]], %{{.*}} -> %[[A:.*]], %{{.*}} -> %[[X:.*]] : !llvm.ptr, !llvm.ptr, !llvm.ptr, !llvm.ptr, !llvm.ptr) {
 % MERK-NEXT:      omp.teams {
 % MERK-NEXT:        omp.parallel {
-% MERK:               %[[NV:.*]] = llvm.load %[[N]] : !llvm.ptr -> i64
+% MERK-NOT:           llvm.load %[[N]]
 % MERK:               %[[AV:.*]] = llvm.load %[[A]] : !llvm.ptr -> f64
-% MERK:               arith.subi %[[NV]], %{{.*}} : i64
 % MERK:               omp.distribute {
 % MERK-NEXT:            omp.wsloop {
 % MERK-NEXT:              omp.loop_nest (%[[I:.*]]) : i64 = (%[[LO]]) to (%[[HI]]) inclusive step (%[[STEP]]) {

@@ -2076,8 +2076,9 @@ mlir::OwningOpRef<mlir::ModuleOp> MerkGenerator::Generate() {
   // it stay.
   PruneSolutions(*owned);
   // A merk operation that replaced a library call, as FormSend's
-  // merk.send, leaves the call's arguments' coercions.
-  EraseDeadCoercions(*owned);
+  // merk.send, leaves the call's arguments' coercions, and a spawn the
+  // closure that a variable held (FormSpawn).
+  EraseUnusedOps(*owned);
   return owned;
 }
 

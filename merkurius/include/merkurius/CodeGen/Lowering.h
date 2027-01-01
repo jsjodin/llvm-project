@@ -57,11 +57,14 @@ bool FreeAtLastUse(
 // Puts a merk.live before each safepoint (Liveness.cpp).
 void MarkSafepoints(mlir::ModuleOp);
 
-// Erases the coercions to and from a word that nothing uses, with those
-// that only they used (Liveness.cpp): what a value's type is must not hang
-// on code that does nothing, and a to_word of a flat record or union is a
-// new cell, which lowering would make though nothing reads it.
-void EraseDeadCoercions(mlir::Operation *root);
+// Erases the ops in `root` that nothing uses and that have no effects, with
+// those that only they used (Liveness.cpp). No analysis may take what it
+// knows from code that does nothing: not a root's type from a coercion,
+// nor a value's other uses from an op that reads nothing of it. And what
+// is left would still be made: a to_word of a flat record or union, or a
+// closure, is a new cell. A negation and a switch that can fail are tests,
+// and stay.
+void EraseUnusedOps(mlir::Operation *root);
 
 // Whether a value of the type needs type_infos to say what it is: a word, or
 // a term or an array whose type has type variables (Liveness.cpp).

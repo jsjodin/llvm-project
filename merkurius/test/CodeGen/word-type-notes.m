@@ -2,7 +2,7 @@
 % is passed as that word, not boxed again; the word's type, a flat record's
 % here, is then in a note (merk.root_type ... as), not in the from_word
 % that nothing uses, which code generation erases (Liveness.cpp,
-% EraseDeadCoercions). The collector must still find the word's type at
+% EraseUnusedOps). The collector must still find the word's type at
 % every safepoint.
 %
 % mmc 22.01 prints the same for this module.

@@ -1,7 +1,7 @@
 % A send of a flat union, a value with no cell, boxes it once, for the
 % runtime's send: the library call's coercion of the message to a word,
 % which the merk.send replaces, is erased, not lowered to a second cell
-% that nothing reads (Liveness.cpp, EraseDeadCoercions).
+% that nothing reads (Liveness.cpp, EraseUnusedOps).
 %
 % mmc has no process module, so the output is written by hand.
 %
