@@ -58,12 +58,13 @@ bool FreeAtLastUse(
 void MarkSafepoints(mlir::ModuleOp);
 
 // Erases the ops in `root` that nothing uses and that have no effects, with
-// those that only they used (Liveness.cpp). No analysis may take what it
-// knows from code that does nothing: not a root's type from a coercion,
-// nor a value's other uses from an op that reads nothing of it. And what
-// is left would still be made: a to_word of a flat record or union, or a
-// closure, is a new cell. A negation and a switch that can fail are tests,
-// and stay.
+// those that only they used, by MLIR's greedy driver (Liveness.cpp). No
+// analysis may take what it knows from code that does nothing: not a
+// root's type from a coercion, nor a value's other uses from an op that
+// reads nothing of it. And what is left would still be made: a to_word of
+// a flat record or union, or a closure, is a new cell. A negation and a
+// switch that can fail are tests, which write the failure resource
+// (MerkDialect.h), and stay.
 void EraseUnusedOps(mlir::Operation *root);
 
 // Whether a value of the type needs type_infos to say what it is: a word, or

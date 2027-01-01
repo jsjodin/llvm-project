@@ -176,6 +176,17 @@ llvm::LogicalResult ConstantOp::verify() {
 // SwitchOp
 //===----------------------------------------------------------------------===//
 
+// Its own effect, with its cases' (RecursiveMemoryEffects).
+void SwitchOp::getEffects(
+    llvm::SmallVectorImpl<
+        mlir::SideEffects::EffectInstance<mlir::MemoryEffects::Effect>>
+        &effects) {
+  if (getCanFail()) {
+    effects.emplace_back(
+        mlir::MemoryEffects::Write::get(), FailureResource::get());
+  }
+}
+
 llvm::LogicalResult SwitchOp::verify() {
   if (getCases().size() != getCaseRegions().size()) {
     return emitOpError("has ")

@@ -22,6 +22,8 @@
 #include "mlir/Dialect/OpenMP/OpenMPDialect.h"
 #include "mlir/IR/Builders.h"
 #include "mlir/IR/Dominance.h"
+#include "mlir/Rewrite/FrozenRewritePatternSet.h"
+#include "mlir/Transforms/GreedyPatternRewriteDriver.h"
 
 namespace merkurius::codegen {
 namespace {
@@ -445,65 +447,15 @@ void Marker::Scan(mlir::Block &block, Live &live) {
 
 } // namespace
 
-namespace {
-// Whether the op, or one in its regions, fails with nothing that declares
-// it: a negation fails when its goal succeeds, and a switch with can_fail
-// when no case has the value. merk.fail and merk.guard declare no effects,
-// which makes the ops around them effectful, but these two can fail with
-// pure regions. Such an op is a test, not dead, when nothing uses it.
-bool FailsByItself(mlir::Operation *op) {
-  return op
-      ->walk([](mlir::Operation *inner) {
-        auto switchOp{mlir::dyn_cast<merk::SwitchOp>(inner)};
-        return mlir::isa<merk::NotOp>(inner) ||
-                (switchOp && switchOp.getCanFail())
-            ? mlir::WalkResult::interrupt()
-            : mlir::WalkResult::advance();
-      })
-      .wasInterrupted();
-}
-
-bool Unused(mlir::Operation *op) {
-  return mlir::isOpTriviallyDead(op) && !FailsByItself(op);
-}
-} // namespace
-
 void EraseUnusedOps(mlir::Operation *root) {
-  // On the list, and not yet erased: an op in the regions of one erased
-  // goes with it.
-  llvm::DenseSet<mlir::Operation *> pending;
-  llvm::SmallVector<mlir::Operation *> work;
-  root->walk([&](mlir::Operation *op) {
-    if (op != root && Unused(op) && pending.insert(op).second) {
-      work.push_back(op);
-    }
-  });
-  while (!work.empty()) {
-    mlir::Operation *op{work.pop_back_val()};
-    if (!pending.erase(op)) {
-      continue;
-    }
-    // What the op and those in its regions use from outside it, which may
-    // be left unused.
-    llvm::SmallVector<mlir::Operation *> defs;
-    op->walk([&](mlir::Operation *inner) {
-      if (inner != op) {
-        pending.erase(inner);
-      }
-      for (mlir::Value operand : inner->getOperands()) {
-        if (mlir::Operation *def{operand.getDefiningOp()};
-            def && !op->isAncestor(def)) {
-          defs.push_back(def);
-        }
-      }
-    });
-    op->erase();
-    for (mlir::Operation *def : defs) {
-      if (Unused(def) && pending.insert(def).second) {
-        work.push_back(def);
-      }
-    }
-  }
+  // The greedy driver with no patterns, folding, constants' CSE or region
+  // simplification only erases the ops that are trivially dead, as they go.
+  mlir::GreedyRewriteConfig config;
+  config.enableFolding(false)
+      .enableConstantCSE(false)
+      .setRegionSimplificationLevel(mlir::GreedySimplifyRegionLevel::Disabled);
+  (void)mlir::applyPatternsGreedily(
+      root, mlir::FrozenRewritePatternSet{}, config);
 }
 
 void MarkSafepoints(mlir::ModuleOp module) {

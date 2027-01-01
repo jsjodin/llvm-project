@@ -22,6 +22,10 @@ include "mlir/Interfaces/ControlFlowInterfaces.td"
 include "mlir/Interfaces/FunctionInterfaces.td"
 include "mlir/Interfaces/SideEffectInterfaces.td"
 
+// The effects that are not memory (MerkDialect.h).
+def Merk_FailureResource : Resource<"::merkurius::merk::FailureResource">;
+def Merk_NoteResource : Resource<"::merkurius::merk::NoteResource">;
+
 // After the Toy tutorial's toy.func (mlir/examples/toy), as func.func is.
 def Merk_ProcOp : Merk_Op<"proc", [
     SymbolName, SymbolVisibility, FunctionOpInterface, IsolatedFromAbove
@@ -916,11 +920,11 @@ def Merk_RefStoreOp : Merk_Op<"ref_store"> {
   let assemblyFormat = "$value `,` $ref `[` $offset `]` attr-dict `:` type($value)";
 }
 
-// A note, not code: it is declared to write, so that it is not trivially
-// dead, as an op of no results and no effects is, and no cleanup erases it
-// before the pass that reads it. The passes before skip it where an effect
-// would matter (LastCall.cpp, Movable).
-def Merk_RootTypeOp : Merk_Op<"root_type", [MemoryEffects<[MemWrite]>]> {
+// A note, not code: it writes the note resource, not memory, so that it is
+// not trivially dead, as an op of no results and no effects is, and no
+// cleanup erases it before the pass that reads it.
+def Merk_RootTypeOp : Merk_Op<"root_type",
+    [MemoryEffects<[MemWrite<Merk_NoteResource>]>]> {
   let summary = "the type_infos that say a polymorphic value's type";
   let description = [{
     For a `!merk.word`, the type_info of its type variable; for a term whose
@@ -1373,7 +1377,11 @@ def Merk_TryOp : Merk_Op<"try", [RecursiveMemoryEffects]> {
   }]>];
 }
 
-def Merk_SwitchOp : Merk_Op<"switch", [RecursiveMemoryEffects]> {
+// With can_fail it fails when no case has the value, which nothing in its
+// cases says: it then writes the failure resource, besides what its cases
+// do (getEffects).
+def Merk_SwitchOp : Merk_Op<"switch", [RecursiveMemoryEffects,
+    DeclareOpInterfaceMethods<MemoryEffectsOpInterface>]> {
   let summary = "branch on a primitive value or a term's constructor";
   let description = [{
     Runs the case whose constants include the value, one region for each
@@ -1749,7 +1757,10 @@ def Merk_CallContOp : Merk_Op<"call_cont"> {
   let assemblyFormat = "$cont `(` $env (`,` $values^)? `)` attr-dict (`:` type($values)^)?";
 }
 
-def Merk_NotOp : Merk_Op<"not", [RecursiveMemoryEffects, NoRegionArguments]> {
+// It fails when its goal succeeds, which nothing in its goal says: it
+// writes the failure resource, besides what its goal does.
+def Merk_NotOp : Merk_Op<"not", [RecursiveMemoryEffects, NoRegionArguments,
+    MemoryEffects<[MemWrite<Merk_FailureResource>]>]> {
   let summary = "negation";
   let description = [{
     Succeeds, binding nothing, if its goal fails, and fails if it succeeds.

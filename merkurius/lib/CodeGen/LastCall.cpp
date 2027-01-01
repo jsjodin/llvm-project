@@ -136,15 +136,26 @@ void DropRootTypes(mlir::Operation *op) {
   }
 }
 
+// Whether the op's effects, with those of the ops in its regions, are on
+// no memory: only notes, and failure, a pure test's, which can come before
+// the call as well as after it.
+bool EffectFreeButFailure(mlir::Operation *op) {
+  std::optional<llvm::SmallVector<mlir::MemoryEffects::EffectInstance>>
+      effects{mlir::getEffectsRecursively(op)};
+  return effects &&
+      llvm::all_of(*effects, [](const mlir::MemoryEffects::EffectInstance &e) {
+        return mlir::isa<merk::FailureResource, merk::NoteResource>(
+            e.getResource());
+      });
+}
+
 // Whether everything between `call` and `end` but `except` is free of
 // effects, so that the call can go last.
 bool Movable(merk::CallOp call, mlir::Operation *end,
     llvm::ArrayRef<mlir::Operation *> except) {
   for (mlir::Operation *op{call->getNextNode()}; op != end;
       op = op->getNextNode()) {
-    // A note of a root's type does nothing, though declared to write.
-    if (!llvm::is_contained(except, op) && !mlir::isa<merk::RootTypeOp>(op) &&
-        !mlir::isMemoryEffectFree(op)) {
+    if (!llvm::is_contained(except, op) && !EffectFreeButFailure(op)) {
       return false;
     }
   }

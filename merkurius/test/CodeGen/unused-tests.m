@@ -1,6 +1,7 @@
 % A switch with can_fail whose cases bind nothing has no results and pure
-% cases, but it is a test: the sweep of unused ops (Liveness.cpp,
-% EraseUnusedOps) keeps it, or f_or_h(g) would succeed.
+% cases, but it is a test: it writes the failure resource (MerkDialect.h),
+% so the sweep of unused ops (Liveness.cpp, EraseUnusedOps) keeps it, or
+% f_or_h(g) would succeed.
 %
 % mmc 22.01 prints the same for this module.
 %

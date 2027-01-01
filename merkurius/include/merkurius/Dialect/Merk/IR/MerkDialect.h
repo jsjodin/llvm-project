@@ -32,6 +32,26 @@
 #define GET_TYPEDEF_CLASSES
 #include "merkurius/Dialect/Merk/IR/MerkTypes.h.inc"
 
+namespace merkurius::merk {
+// A goal's failure, as an effect: an op that can fail with nothing in its
+// regions that says so writes it, a negation and a switch with can_fail.
+// So an op that binds nothing and that nothing uses is not trivially dead
+// if it is a test. It is not memory: nothing aliases it.
+struct FailureResource
+    : public mlir::SideEffects::Resource::Base<FailureResource> {
+  llvm::StringRef getName() const override { return "merk::Failure"; }
+  bool isAddressable() const override { return false; }
+};
+
+// What a note writes (merk.root_type): what a later pass reads, not
+// memory, and nothing that runs. So a note of no results is not trivially
+// dead, and it is no store.
+struct NoteResource : public mlir::SideEffects::Resource::Base<NoteResource> {
+  llvm::StringRef getName() const override { return "merk::Note"; }
+  bool isAddressable() const override { return false; }
+};
+} // namespace merkurius::merk
+
 #define GET_OP_CLASSES
 #include "merkurius/Dialect/Merk/IR/MerkOps.h.inc"
 
