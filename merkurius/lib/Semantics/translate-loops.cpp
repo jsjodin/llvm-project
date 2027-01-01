@@ -1136,6 +1136,7 @@ Goal LoopTranslator::TranslateLoop(const Loop &loop) {
   const Symbol &loopSymbol{NewPredicate("loop", loop, head.vars.size())};
   translated.loopPredicate = &loopSymbol;
   translated.bodyPredicate = &bodySymbol;
+  translated.enclosing = clause_->definition;
   result_.loops.push_back(std::move(translated));
   parser::Purity purity{purities_.lookup(&loop)};
   purity_[&loopSymbol] = purity;

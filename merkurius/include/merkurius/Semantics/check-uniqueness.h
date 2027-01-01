@@ -65,9 +65,14 @@ namespace merkurius::semantics {
 // module: a loop's predicate inferred from a call with a literal list is
 // first inferred (di, uo), which a body that leaves a choice point does
 // not allow.
+//
+// With `loops`, an error in a loop's predicates names the loop by its line
+// and the clause that holds it, not the translation's predicate (design
+// document, "Loops", Errors).
 std::set<std::pair<const Symbol *, unsigned>> CheckUniqueness(
     const parser::TokenSequence &, ModeChecking &, const DeterminismChecking &,
-    parser::Messages &, bool mmc = false);
+    parser::Messages &, bool mmc = false,
+    const LoopTranslation *loops = nullptr);
 
 } // namespace merkurius::semantics
 #endif // MERKURIUS_SEMANTICS_CHECK_UNIQUENESS_H_

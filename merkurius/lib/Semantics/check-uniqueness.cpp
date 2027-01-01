@@ -7,6 +7,7 @@
 //===----------------------------------------------------------------------===//
 
 #include "merkurius/Semantics/check-uniqueness.h"
+#include "merkurius/Semantics/translate-loops.h"
 #include "llvm/ADT/STLExtras.h"
 #include <map>
 #include <optional>
@@ -60,9 +61,9 @@ void Merge(Marks &marks, const Marks &more) {
 class UniquenessChecker {
 public:
   UniquenessChecker(const parser::TokenSequence &tokens, ModeChecking &modes,
-      const ProcedureBody &body, bool mmc)
+      const ProcedureBody &body, bool mmc, const LoopTranslation *loops)
       : tokens_{tokens}, modes_{modes}, insts_{modes.insts()},
-        ops_{modes.ops()}, body_{body}, mmc_{mmc} {}
+        ops_{modes.ops()}, body_{body}, mmc_{mmc}, loops_{loops} {}
 
   // The first error in the body, if any: where, and its text.
   std::optional<std::pair<parser::CharBlock, std::string>> Check();
@@ -79,6 +80,10 @@ private:
   const Type *TypeOf(BodyVar var) const { return body_.vars[var].type; }
   std::string Name(BodyVar var) const { return body_.vars[var].name; }
   std::string InClause() const;
+  // The clause that holds the loop whose loop or body predicate `symbol`
+  // is, with the loops it is in, as mode analysis names it: "in the clause
+  // for p(in, out): in the loop at line 9"; none for another predicate.
+  std::optional<std::string> InLoop(const Symbol &symbol) const;
   // The variables a goal uses.
   const Vars &Uses(const Body *);
   std::optional<parser::Determinism> DeterminismOf(const Body *goal) const {
@@ -144,6 +149,7 @@ private:
   const ProcedureBody &body_;
   // Whether to miss what mmc misses.
   bool mmc_;
+  const LoopTranslation *loops_;
   // The argument of an inferred procedure that the error is at, if any.
   std::optional<std::pair<const Symbol *, unsigned>> shared_;
   std::map<const Body *, Vars> uses_;
@@ -161,7 +167,36 @@ private:
   parser::CharBlock last_{};
 };
 
+std::optional<std::string> UniquenessChecker::InLoop(
+    const Symbol &symbol) const {
+  const TranslatedLoop *loop{nullptr};
+  if (loops_) {
+    loop = loops_->Of(symbol) ? loops_->Of(symbol) : loops_->OfBody(symbol);
+  }
+  if (!loop || !loop->enclosing) {
+    return std::nullopt;
+  }
+  std::string where{": in the loop at line " + std::to_string(loop->line)};
+  if (std::optional<std::string> outer{InLoop(*loop->enclosing)}) {
+    return *outer + where;
+  }
+  // The clause's procedure, if it has one; else the predicate.
+  llvm::ArrayRef<const Procedure *> procedures{
+      modes_.ProceduresOf(*loop->enclosing)};
+  return "in the clause for " +
+      (procedures.size() == 1
+              ? ProcedureToString(*procedures.front())
+              : loop->enclosing->name.str() + "/" +
+                  std::to_string(loop->enclosing->arity)) +
+      where;
+}
+
 std::string UniquenessChecker::InClause() const {
+  if (!body_.method) {
+    if (std::optional<std::string> loop{InLoop(*body_.procedure->symbol)}) {
+      return *loop;
+    }
+  }
   return "in the clause for " +
       (body_.method ? "the method " + ProcedureToString(*body_.procedure) +
                   " of instance " + body_.method->method->instanceText
@@ -772,6 +807,13 @@ void UniquenessChecker::CheckArgument(const Body *goal, const ArgMode &mode,
   if (it == goal->entry.end() || !it->second) {
     return;
   }
+  // In an implied mode, an output that is bound already is not the call's
+  // argument: the call outputs to a fresh variable, which is then tested
+  // against it, and a test needs no uniqueness (check-modes.h, GoalModes).
+  if (goal->modes && goal->modes->implied && ops_.IsFree(mode.initial) &&
+      !ops_.IsFree(it->second)) {
+    return;
+  }
   const Inst *inst{Apply(it->second, *mark)};
   if (inst == it->second || Matches(inst, mode.initial, TypeOf(var), var)) {
     return;
@@ -870,7 +912,7 @@ UniquenessChecker::Check() {
 std::set<std::pair<const Symbol *, unsigned>> CheckUniqueness(
     const parser::TokenSequence &tokens, ModeChecking &modes,
     const DeterminismChecking &determinism, parser::Messages &messages,
-    bool mmc) {
+    bool mmc, const LoopTranslation *loops) {
   std::set<std::pair<const Symbol *, unsigned>> shared;
   for (const ProcedureBody &body : determinism.bodies()) {
     // Only bodies whose determinisms were inferred, so that it is known
@@ -878,7 +920,7 @@ std::set<std::pair<const Symbol *, unsigned>> CheckUniqueness(
     if (!body.body || !body.determinism) {
       continue;
     }
-    UniquenessChecker checker{tokens, modes, body, mmc};
+    UniquenessChecker checker{tokens, modes, body, mmc, loops};
     if (auto error{checker.Check()}) {
       messages.Say(error->first, "%s"_err_en_US, error->second);
       if (checker.shared()) {

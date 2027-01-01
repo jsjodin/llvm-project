@@ -47,6 +47,9 @@ struct TranslatedLoop {
   const Loop *loop;
   const Symbol *loopPredicate;
   const Symbol *bodyPredicate;
+  // The predicate whose clause holds the loop: the clause's own, or for a
+  // loop in a loop's body, that loop's body predicate.
+  const Symbol *enclosing{nullptr};
   // The loop's line, which errors name it by.
   unsigned line{0};
   // The positions in the loop predicate's arguments of the shared
