@@ -25,10 +25,10 @@
 %
 % MERK-LABEL: merk.proc @mailbox_ops.main_2_0()
 % MERK: merk.new_mailbox with %{{.*}} : !merk.term<"process.mailbox(T0)">
-% MERK: merk.monitor %{{.*}}, %{{.*}}, %{{.*}} with %{{.*}}, %{{.*}} : !merk.term<"process.mailbox(T0)">, !merk.term<"process.mailbox(T0)"> -> !merk.term<"process.monitor_ref">
-% MERK: merk.stop %{{.*}} with %{{.*}} : !merk.term<"process.mailbox(T0)">
+% MERK: merk.monitor %{{.*}}, %{{.*}}, %{{.*}} with %{{.*}}, %{{.*}} : !merk.term<"process.mailbox(int)">, !merk.term<"process.mailbox(mailbox_ops.happening)"> -> !merk.term<"process.monitor_ref">
+% MERK: merk.stop %{{.*}} with %{{.*}} : !merk.term<"process.mailbox(int)">
 % MERK: merk.demonitor %{{.*}} : !merk.term<"process.monitor_ref">
-% MERK: merk.close_mailbox %{{.*}} with %{{.*}} : !merk.term<"process.mailbox(T0)">
+% MERK: merk.close_mailbox %{{.*}} with %{{.*}} : !merk.term<"process.mailbox(int)">
 %
 % LLVM-LABEL: define {{.*}} @mailbox_ops.main_2_0(
 % LLVM-NOT: @process.{{(stop|close_mailbox)}}_3_0(

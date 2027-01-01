@@ -84,8 +84,12 @@ public:
     llvm::SmallVector<merk::RootTypeOp> notes;
     proc.walk([&](merk::RootTypeOp note) { notes.push_back(note); });
     for (merk::RootTypeOp note : notes) {
-      infos_[note.getValue()].assign(
-          note.getInfos().begin(), note.getInfos().end());
+      if (mlir::TypeAttr described{note.getDescribedAttr()}) {
+        typed_.try_emplace(note.getValue(), described.getValue());
+      } else {
+        infos_[note.getValue()].assign(
+            note.getInfos().begin(), note.getInfos().end());
+      }
       note.erase();
     }
     // A polymorphic get's element, whose type_info the get has.
@@ -111,6 +115,12 @@ private:
   // the code that finds its type_info.
   bool Available(llvm::ArrayRef<mlir::Value> infos, mlir::Operation *op);
   mlir::Value Described(mlir::Value value);
+  // The type that says what a value Described gave is: its own, or the
+  // one a note gives its word.
+  mlir::Type TypeOf(mlir::Value described) const {
+    mlir::Type noted{typed_.lookup(described)};
+    return noted ? noted : described.getType();
+  }
 
 public:
   // What was made only to say a root's type and no safepoint needed: left
@@ -121,6 +131,8 @@ private:
 
   // The type_infos of each polymorphic value that has them.
   llvm::DenseMap<mlir::Value, llvm::SmallVector<mlir::Value, 2>> infos_;
+  // The type of the value that each word with a note of it holds.
+  llvm::DenseMap<mlir::Value, mlir::Type> typed_;
   mlir::DominanceInfo dominance_;
   // Read back from what -emit-merk printed, which has no notes.
   bool printed_;
@@ -159,13 +171,16 @@ namespace {
 
 // The value that says what `value` is: of those that are it at another type
 // across conversions to and from a word, as a callee's instance of a type is
-// made the caller's, one with a type or a note that says.
+// made the caller's, one with a type or a note that says (TypeOf). Only
+// coercions that the code uses are followed, as MarkSafepoints erased the
+// others.
 mlir::Value Marker::Described(mlir::Value value) {
   llvm::SetVector<mlir::Value> seen;
   seen.insert(value);
   for (std::size_t i = 0; i < seen.size(); ++i) {
     mlir::Value at{seen[i]};
-    if (!IsPolymorphic(at.getType()) || infos_.count(at)) {
+    if (!IsPolymorphic(at.getType()) || infos_.count(at) ||
+        typed_.count(at)) {
       return at;
     }
     if (mlir::Operation *def{at.getDefiningOp()};
@@ -254,17 +269,17 @@ void Marker::Mark(mlir::Operation *op, Live &live) {
     if (IsRoot(value.getType())) {
       mlir::Value described{Described(value)};
       values.push_back(value);
-      types.push_back(mlir::TypeAttr::get(described.getType()));
+      types.push_back(mlir::TypeAttr::get(TypeOf(described)));
       auto it{infos_.find(described)};
       if (it != infos_.end() && Available(it->second, op)) {
         values.append(it->second.begin(), it->second.end());
         counts.push_back(it->second.size());
       } else {
-        if (IsPolymorphic(described.getType()) && !printed_) {
+        if (IsPolymorphic(TypeOf(described)) && !printed_) {
           std::string text;
           llvm::raw_string_ostream os{text};
           os << "not yet implemented: a garbage collector root of type "
-             << described.getType() << " whose type_infos are not known, in "
+             << TypeOf(described) << " whose type_infos are not known, in "
              << op->getParentOfType<merk::ProcOp>().getSymName() << ": "
              << value;
           llvm::report_fatal_error(llvm::StringRef{text});
@@ -288,8 +303,8 @@ void Marker::Mark(mlir::Operation *op, Live &live) {
           }
           // A word of a value whose type says what it is, as a root's.
           mlir::Value at{Described(field)};
-          if (!IsPolymorphic(at.getType())) {
-            type = at.getType();
+          if (!IsPolymorphic(TypeOf(at))) {
+            type = TypeOf(at);
             continue;
           }
           auto it{infos_.find(at)};
@@ -430,7 +445,31 @@ void Marker::Scan(mlir::Block &block, Live &live) {
 
 } // namespace
 
+void EraseDeadCoercions(mlir::Operation *root) {
+  llvm::SmallVector<mlir::Operation *> work;
+  root->walk([&](mlir::Operation *op) {
+    if (mlir::isa<merk::ToWordOp, merk::FromWordOp>(op) && op->use_empty()) {
+      work.push_back(op);
+    }
+  });
+  while (!work.empty()) {
+    mlir::Operation *op{work.pop_back_val()};
+    mlir::Value operand{op->getOperand(0)};
+    op->erase();
+    // Its operand's coercion, when this was its last use, which is then
+    // not on the list yet.
+    mlir::Operation *from{operand.getDefiningOp()};
+    if (mlir::isa_and_nonnull<merk::ToWordOp, merk::FromWordOp>(from) &&
+        from->use_empty()) {
+      work.push_back(from);
+    }
+  }
+}
+
 void MarkSafepoints(mlir::ModuleOp module) {
+  // What says a root's type is what the code uses (Described), whatever
+  // pass left a coercion unused.
+  EraseDeadCoercions(module);
   for (auto proc : module.getOps<merk::ProcOp>()) {
     if (proc.isExternal()) {
       continue;

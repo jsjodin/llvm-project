@@ -184,6 +184,23 @@ mlir::Value Uncoerced(mlir::Value value) {
   return value;
 }
 
+// A value as the goal had it, before Coerce made the library call's
+// argument of it: back through the coercions to the first value whose type
+// says what it is, the caller's, or to the first value of all if none does.
+// Not further, to the value the caller's was made from at a polymorphic
+// type, as a callee's result: that value's type would then be known only
+// from coercions that nothing uses (Liveness.cpp, Described).
+mlir::Value AsGoalHad(mlir::Value value) {
+  while (IsPolymorphic(value.getType())) {
+    mlir::Operation *op{value.getDefiningOp()};
+    if (!mlir::isa_and_nonnull<merk::ToWordOp, merk::FromWordOp>(op)) {
+      break;
+    }
+    value = op->getOperand(0);
+  }
+  return value;
+}
+
 // Whether an operation is part of a receive goal's selector: a call of
 // process.selecting_matching or process.new_selector, or a closure.
 bool IsSelectorPart(mlir::Operation *op) {
@@ -354,7 +371,7 @@ bool MerkGenerator::FormReceiveOp(const Body &goal,
   bool layouts{true};
   for (Case &c : cases) {
     // The mailbox as the goal had it, not as the library's call takes it.
-    mlir::Value mailbox{Uncoerced(c.mailbox)};
+    mlir::Value mailbox{AsGoalHad(c.mailbox)};
     mailboxes.push_back(
         mlir::isa<merk::TermType>(mailbox.getType()) ? mailbox : c.mailbox);
     infos.push_back(c.info);
@@ -493,7 +510,7 @@ namespace {
 // A mailbox as its own type, before Coerce made a word of it, if that is a
 // term.
 mlir::Value MailboxTerm(mlir::Value mailbox) {
-  mlir::Value term{Uncoerced(mailbox)};
+  mlir::Value term{AsGoalHad(mailbox)};
   return mlir::isa<merk::TermType>(term.getType()) ? term : mailbox;
 }
 
@@ -531,7 +548,7 @@ void MerkGenerator::FormSend() {
   mlir::OpBuilder::InsertionGuard guard{builder_};
   builder_.setInsertionPoint(call);
   auto send{merk::SendOp::create(builder_, call.getLoc(),
-      Uncoerced(call.getInputs()[2]), MailboxTerm(call.getInputs()[1]),
+      AsGoalHad(call.getInputs()[2]), MailboxTerm(call.getInputs()[1]),
       call.getInputs()[0], /*message_type=*/nullptr, /*ring_kind=*/nullptr)};
   if (target_.options().IsDevice()) {
     NotOnDevice(send, "sends messages of a type that a device does not send");
@@ -809,7 +826,7 @@ void MerkGenerator::FormPlainReceive(
   } else {
     captured.push_back(selector);
   }
-  mlir::Value mailbox{Uncoerced(call.getInputs()[2])};
+  mlir::Value mailbox{AsGoalHad(call.getInputs()[2])};
   if (!mlir::isa<merk::TermType>(mailbox.getType())) {
     mailbox = call.getInputs()[2];
   }

@@ -596,6 +596,7 @@ private:
   // A value at another instance of its type, such as list(int) at list(T):
   // one word whichever, so they meet at the word.
   mlir::Value Coerce(mlir::Value, mlir::Type, mlir::Location);
+  void NoteWordType(mlir::Value word, mlir::Type, mlir::Location);
   void Called(const Body &, const Procedure &, llvm::ArrayRef<BodyVar>,
       const ProcedureBody &);
   // Closures (design document, Lowering, "Closures"). X = Lambda: the lambda

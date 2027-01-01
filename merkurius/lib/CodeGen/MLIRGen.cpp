@@ -764,6 +764,22 @@ std::string MerkGenerator::InstanceSymbol(
   return text;
 }
 
+// Notes that a word holds a value of `type`, if that says what it is, for
+// the collector (Liveness.cpp): the word is passed on in place of the value
+// made from it, which may then go unused. Once per word.
+void MerkGenerator::NoteWordType(
+    mlir::Value word, mlir::Type type, mlir::Location loc) {
+  if (IsPolymorphic(type) ||
+      llvm::any_of(word.getUsers(), [](mlir::Operation *user) {
+        auto note{mlir::dyn_cast<merk::RootTypeOp>(user)};
+        return note && note.getDescribedAttr();
+      })) {
+    return;
+  }
+  merk::RootTypeOp::create(builder_, loc, word, mlir::ValueRange{},
+      mlir::TypeAttr::get(type));
+}
+
 mlir::Value MerkGenerator::Coerce(
     mlir::Value value, mlir::Type type, mlir::Location loc) {
   if (value.getType() == type) {
@@ -775,6 +791,7 @@ mlir::Value MerkGenerator::Coerce(
   if (mlir::Operation *from{value.getDefiningOp()};
       from && from->getParentRegion() == builder_.getInsertionBlock()->getParent()) {
     if (auto fromWord{mlir::dyn_cast<merk::FromWordOp>(from)}; fromWord && type == word) {
+      NoteWordType(fromWord.getWord(), fromWord.getType(), loc);
       return fromWord.getWord();
     }
     if (auto toWord{mlir::dyn_cast<merk::ToWordOp>(from)};
@@ -2058,6 +2075,9 @@ mlir::OwningOpRef<mlir::ModuleOp> MerkGenerator::Generate() {
   // A goal's solutions give every variable it binds; only those used after
   // it stay.
   PruneSolutions(*owned);
+  // A merk operation that replaced a library call, as FormSend's
+  // merk.send, leaves the call's arguments' coercions.
+  EraseDeadCoercions(*owned);
   return owned;
 }
 

@@ -1099,6 +1099,18 @@ no process to collect.
    - A note goes in the region that defines the value. Outlining captures the
      `type_info`s with the value and notes it again in the continuation; a value
      converted to or from a word shares its note.
+   - No type comes from code that nothing uses (2027-01-01). `EraseDeadCoercions`
+     removes unused `merk.to_word` and `merk.from_word` after generation and again
+     before `MarkSafepoints`. Without this, a dead box of a flat union was left at
+     each send, and dead coercions were what typed some roots. A type that is
+     known only that way is now a note with a type, `merk.root_type %w : ... ()
+     as T`:
+     - MLIRGen notes it where a value back from its word is the word again.
+     - Outlining notes it for a captured word.
+     - The Form* ops of messages and mailboxes take the goal's concrete values
+       (`AsGoalHad`), not the library's polymorphic ones.
+     - Notes are declared to write memory, so that they are not trivially dead;
+       `LastCall`'s `Movable` skips them.
    - An environment's layout holds, for a polymorphic field, the positions of the
      `type_info`s among its captures. Accumulator and result slots get theirs from
      outlining (`slot_infos`).

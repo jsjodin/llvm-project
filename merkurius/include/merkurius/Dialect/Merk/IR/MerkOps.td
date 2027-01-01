@@ -916,15 +916,34 @@ def Merk_RefStoreOp : Merk_Op<"ref_store"> {
   let assemblyFormat = "$value `,` $ref `[` $offset `]` attr-dict `:` type($value)";
 }
 
-def Merk_RootTypeOp : Merk_Op<"root_type", [NoMemoryEffect]> {
+// A note, not code: it is declared to write, so that it is not trivially
+// dead, as an op of no results and no effects is, and no cleanup erases it
+// before the pass that reads it. The passes before skip it where an effect
+// would matter (LastCall.cpp, Movable).
+def Merk_RootTypeOp : Merk_Op<"root_type", [MemoryEffects<[MemWrite]>]> {
   let summary = "the type_infos that say a polymorphic value's type";
   let description = [{
     For a `!merk.word`, the type_info of its type variable; for a term whose
-    type has type variables, theirs, by increasing number. Made by MLIRGen, and
-    read and erased by the pass that makes `merk.live`.
+    type has type variables, theirs, by increasing number. Or, for a word of a
+    value whose type says what it is, that type, `described`, and no
+    type_infos, as when a value back from its word is passed as the word
+    again. Made by MLIRGen, and read and erased by the pass that makes
+    `merk.live`.
+
+    ```mlir
+    merk.root_type %w : !merk.word () as !merk.term<"m.t">
+    ```
   }];
-  let arguments = (ins AnyType:$value, Variadic<Merk_TypeInfoType>:$infos);
-  let assemblyFormat = "$value `:` type($value) `(` $infos `)` attr-dict";
+  let arguments = (ins AnyType:$value, Variadic<Merk_TypeInfoType>:$infos,
+      OptionalAttr<TypeAttr>:$described);
+  let assemblyFormat =
+      "$value `:` type($value) `(` $infos `)` (`as` $described^)? attr-dict";
+  let builders = [
+    // A note of type_infos.
+    OpBuilder<(ins "mlir::Value":$value, "mlir::ValueRange":$infos), [{
+      build($_builder, $_state, value, infos, mlir::TypeAttr{});
+    }]>,
+  ];
 }
 
 def Merk_LiveOp : Merk_Op<"live"> {

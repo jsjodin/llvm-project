@@ -144,7 +144,8 @@ bool Unused(mlir::Value value) {
 }
 
 // The type of the same value as `value` across conversions to and from a
-// word that says what it is, if there is one.
+// word that says what it is, or that a note of a word's type gives, if
+// there is one.
 mlir::Type TypedOf(mlir::Value value) {
   llvm::SetVector<mlir::Value> seen;
   seen.insert(value);
@@ -158,6 +159,10 @@ mlir::Type TypedOf(mlir::Value value) {
       seen.insert(def->getOperand(0));
     }
     for (mlir::Operation *user : at.getUsers()) {
+      if (auto note{mlir::dyn_cast<merk::RootTypeOp>(user)};
+          note && note.getDescribedAttr()) {
+        return note.getDescribedAttr().getValue();
+      }
       if (mlir::isa<merk::ToWordOp, merk::FromWordOp>(user)) {
         seen.insert(user->getResult(0));
       }
@@ -178,7 +183,9 @@ merk::RootTypeOp NoteOf(mlir::Value value) {
       seen.insert(def->getOperand(0));
     }
     for (mlir::Operation *user : at.getUsers()) {
-      if (auto note{mlir::dyn_cast<merk::RootTypeOp>(user)}) {
+      // Not one of a type, which has no type_infos.
+      if (auto note{mlir::dyn_cast<merk::RootTypeOp>(user)};
+          note && !note.getDescribedAttr()) {
         return note;
       }
       if (mlir::isa<merk::ToWordOp, merk::FromWordOp>(user)) {
@@ -1095,11 +1102,12 @@ merk::ProcOp Outliner::OutlineWith(
     merk::RootTypeOp note{NoteOf(capture)};
     if (!note) {
       // A word of a value whose type says what it is, as a specialized
-      // procedure's call passes a closure's captured value: that value's
-      // conversion, which the collector reads as MLIR generation's.
+      // procedure's call passes a closure's captured value: a note of that
+      // type, for the collector.
       if (mlir::isa<merk::WordType>(value.getType())) {
         if (mlir::Type type{TypedOf(capture)}) {
-          merk::FromWordOp::create(builder_, loc, type, value);
+          merk::RootTypeOp::create(builder_, loc, value, mlir::ValueRange{},
+              mlir::TypeAttr::get(type));
         }
       }
       continue;

@@ -57,6 +57,12 @@ bool FreeAtLastUse(
 // Puts a merk.live before each safepoint (Liveness.cpp).
 void MarkSafepoints(mlir::ModuleOp);
 
+// Erases the coercions to and from a word that nothing uses, with those
+// that only they used (Liveness.cpp): what a value's type is must not hang
+// on code that does nothing, and a to_word of a flat record or union is a
+// new cell, which lowering would make though nothing reads it.
+void EraseDeadCoercions(mlir::Operation *root);
+
 // Whether a value of the type needs type_infos to say what it is: a word, or
 // a term or an array whose type has type variables (Liveness.cpp).
 bool IsPolymorphic(mlir::Type);

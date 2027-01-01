@@ -1,5 +1,6 @@
 % send/4 is a merk.send (docs/INPROGRESS.md, Concurrency in merk, step 2),
-% which shows the message's own type, and which lowering makes the
+% which shows the message's and the mailbox's types as the goal had them,
+% not the library's, and which lowering makes the
 % runtime's send on the host, merk_send with the handle's cell, with no
 % call of the library's send:
 %
@@ -28,8 +29,8 @@
 % CHECK-NOT:{{.}}
 %
 % MERK-LABEL: merk.proc @send.main_2_0()
-% MERK: merk.send %{{.*}} to %{{.*}} with %{{.*}} : i64, !merk.term<"process.mailbox(T0)">
-% MERK: merk.send %{{.*}} to %{{.*}} with %{{.*}} : !merk.string, !merk.term<"process.mailbox(T0)">
+% MERK: merk.send %{{.*}} to %{{.*}} with %{{.*}} : i64, !merk.term<"process.mailbox(int)">
+% MERK: merk.send %{{.*}} to %{{.*}} with %{{.*}} : !merk.string, !merk.term<"process.mailbox(string)">
 % MERK-LABEL: merk.proc private @send.forward_4_0(
 % MERK: merk.send %{{.*}} to %{{.*}} with %{{.*}} : !merk.word, !merk.term<"process.mailbox(T0)">
 %

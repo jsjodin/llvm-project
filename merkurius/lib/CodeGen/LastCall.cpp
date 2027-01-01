@@ -142,7 +142,9 @@ bool Movable(merk::CallOp call, mlir::Operation *end,
     llvm::ArrayRef<mlir::Operation *> except) {
   for (mlir::Operation *op{call->getNextNode()}; op != end;
       op = op->getNextNode()) {
-    if (!llvm::is_contained(except, op) && !mlir::isMemoryEffectFree(op)) {
+    // A note of a root's type does nothing, though declared to write.
+    if (!llvm::is_contained(except, op) && !mlir::isa<merk::RootTypeOp>(op) &&
+        !mlir::isMemoryEffectFree(op)) {
       return false;
     }
   }

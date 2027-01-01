@@ -7199,6 +7199,9 @@ llvm::LogicalResult Lowerer::Lower() {
       words.push_back(!device_ && mlir::isa<merk::WordType>(input.getType()));
     }
   });
+  // What the passes before left unused, a device's too, whose cells it
+  // would make.
+  EraseDeadCoercions(module_);
   // After that pass, which looks for a call next to the cells it fills.
   if (!device_) {
     MarkSafepoints(module_);
