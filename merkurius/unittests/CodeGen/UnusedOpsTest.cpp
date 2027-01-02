@@ -56,14 +56,41 @@ module {
 }
 )mlir"};
 
+// Tests in merk.fail and merk.guard: an if-then-else whose condition is a
+// guard, and one whose else part fails, neither's result used.
+constexpr const char *kGuards{R"mlir(
+module {
+  merk.proc private @u.q_1_0(%x: i64) attributes {determinism = #merk.determinism<semidet>} {
+    %zero = arith.constant 0 : i64
+    %y = merk.ite -> i64 {
+      %lt = arith.cmpi slt, %x, %zero : i64
+      merk.guard %lt
+      merk.yield
+    } then {
+      merk.yield %x : i64
+    } else {
+      merk.yield %zero : i64
+    }
+    %z = merk.ite -> i64 {
+      merk.yield
+    } then {
+      merk.yield %x : i64
+    } else {
+      merk.fail
+    }
+    merk.succeed
+  }
+}
+)mlir"};
+
 class UnusedOpsTest : public testing::Test {
 protected:
   UnusedOpsTest() {
     context_.loadDialect<merkurius::merk::MerkDialect, mlir::arith::ArithDialect>();
   }
 
-  mlir::OwningOpRef<mlir::ModuleOp> Parse() {
-    return mlir::parseSourceString<mlir::ModuleOp>(kProc, &context_);
+  mlir::OwningOpRef<mlir::ModuleOp> Parse(const char *source = kProc) {
+    return mlir::parseSourceString<mlir::ModuleOp>(source, &context_);
   }
 
   static int Count(mlir::ModuleOp module, llvm::StringRef name) {
@@ -111,6 +138,38 @@ TEST_F(UnusedOpsTest, SweepKeepsTests) {
   EXPECT_EQ(Count(*module, "merk.not"), 1);
   EXPECT_EQ(Count(*module, "merk.ite"), 1);
   EXPECT_EQ(Count(*module, "merk.switch"), 2);
+}
+
+// merk.fail and merk.guard declare their effect, failure, and nothing else:
+// an op that holds them has known effects, all on the failure resource, and
+// is not trivially dead, though nothing uses it.
+TEST_F(UnusedOpsTest, FailureIsDeclared) {
+  mlir::OwningOpRef<mlir::ModuleOp> module{Parse(kGuards)};
+  ASSERT_TRUE(module);
+  int checked{0};
+  module->walk([&](mlir::Operation *op) {
+    llvm::StringRef name{op->getName().getStringRef()};
+    if (name != "merk.guard" && name != "merk.fail" && name != "merk.ite") {
+      return;
+    }
+    ++checked;
+    std::optional<llvm::SmallVector<mlir::MemoryEffects::EffectInstance>>
+        effects{mlir::getEffectsRecursively(op)};
+    ASSERT_TRUE(effects.has_value()) << name.str();
+    EXPECT_FALSE(effects->empty()) << name.str();
+    for (const mlir::MemoryEffects::EffectInstance &effect : *effects) {
+      EXPECT_TRUE(mlir::isa<mlir::MemoryEffects::Write>(effect.getEffect()));
+      EXPECT_TRUE(
+          mlir::isa<merkurius::merk::FailureResource>(effect.getResource()))
+          << name.str();
+    }
+    if (name == "merk.ite") {
+      EXPECT_FALSE(mlir::isOpTriviallyDead(op));
+    }
+  });
+  EXPECT_EQ(checked, 4);
+  merkurius::codegen::EraseUnusedOps(module->getOperation());
+  EXPECT_EQ(Count(*module, "merk.ite"), 2);
 }
 
 } // namespace

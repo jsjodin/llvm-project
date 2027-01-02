@@ -33,10 +33,13 @@
 #include "merkurius/Dialect/Merk/IR/MerkTypes.h.inc"
 
 namespace merkurius::merk {
-// A goal's failure, as an effect: an op that can fail with nothing in its
-// regions that says so writes it, a negation and a switch with can_fail.
-// So an op that binds nothing and that nothing uses is not trivially dead
-// if it is a test. It is not memory: nothing aliases it.
+// A goal's failure, as an effect: each op that can fail writes it, as
+// merk.fail, merk.guard, a negation and a switch with can_fail do, and an
+// op holds the effects of the ops in its regions. So an op that binds
+// nothing and that nothing uses is not trivially dead if it is a test, and
+// no pass may move a test across a call, since under the strict sequential
+// semantics a call that throws or does not end before a failing test must
+// still throw or not end. It is not memory: nothing aliases it.
 struct FailureResource
     : public mlir::SideEffects::Resource::Base<FailureResource> {
   llvm::StringRef getName() const override { return "merk::Failure"; }

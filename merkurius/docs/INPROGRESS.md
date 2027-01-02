@@ -1105,14 +1105,16 @@ no process to collect.
      count uses (the free pass, last call modulo constructor), and before
      `MarkSafepoints`.
      - Failure is an effect, on a resource of its own that is not memory
-       (`merk::FailureResource`). A negation writes it, and so does a switch with
-       `can_fail`: they fail with nothing in their regions that says so. So
-       MLIR's `isOpTriviallyDead`, and any standard pass that uses it, keeps
-       them. `merk.fail` and `merk.guard` still declare nothing, which MLIR takes
-       as unknown effects; giving them the failure effect would let `LastCall`
-       move a call past a guard, a change of its own.
+       (`merk::FailureResource`). `merk.fail`, `merk.guard`, a negation and a
+       switch with `can_fail` write it, and an op holds its regions' effects. So
+       MLIR's `isOpTriviallyDead`, and any standard pass that uses it, keeps a
+       test that binds nothing.
      - A note writes `merk::NoteResource`, not memory. `LastCall`'s `Movable`
-       moves a call past ops whose only effects are failure and notes. Without this, a dead box of a flat
+       moves a call only past ops whose only effects are notes. A test stays
+       after the call, as the strict sequential semantics has it; until
+       2027-01-01 a switch that could fail, with cases that bound nothing, was
+       moved, and a call that threw before it failed instead
+       (`Conformance/semantics/run-tests-after-calls.m`). Without this, a dead box of a flat
      union was left at each send, each spawn of a known body made its closure
      twice, and dead coercions were what typed some roots. A type that is
      known only that way is now a note with a type, `merk.root_type %w : ... ()

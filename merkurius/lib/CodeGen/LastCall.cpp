@@ -136,16 +136,17 @@ void DropRootTypes(mlir::Operation *op) {
   }
 }
 
-// Whether the op's effects, with those of the ops in its regions, are on
-// no memory: only notes, and failure, a pure test's, which can come before
-// the call as well as after it.
-bool EffectFreeButFailure(mlir::Operation *op) {
+// Whether the op's effects, with those of the ops in its regions, are only
+// notes, which nothing runs. A test is not: it can fail, and under the
+// strict sequential semantics it runs after the call, so that a call that
+// throws or does not end still does, though the test would fail
+// (Conformance/semantics/run-tests-after-calls.m).
+bool EffectFreeButNotes(mlir::Operation *op) {
   std::optional<llvm::SmallVector<mlir::MemoryEffects::EffectInstance>>
       effects{mlir::getEffectsRecursively(op)};
   return effects &&
       llvm::all_of(*effects, [](const mlir::MemoryEffects::EffectInstance &e) {
-        return mlir::isa<merk::FailureResource, merk::NoteResource>(
-            e.getResource());
+        return mlir::isa<merk::NoteResource>(e.getResource());
       });
 }
 
@@ -155,7 +156,7 @@ bool Movable(merk::CallOp call, mlir::Operation *end,
     llvm::ArrayRef<mlir::Operation *> except) {
   for (mlir::Operation *op{call->getNextNode()}; op != end;
       op = op->getNextNode()) {
-    if (!llvm::is_contained(except, op) && !EffectFreeButFailure(op)) {
+    if (!llvm::is_contained(except, op) && !EffectFreeButNotes(op)) {
       return false;
     }
   }

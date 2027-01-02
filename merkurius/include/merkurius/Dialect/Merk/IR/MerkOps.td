@@ -1213,7 +1213,9 @@ def Merk_YieldOp : Merk_Op<"yield", [
   let assemblyFormat = "attr-dict ($values^ `:` type($values))?";
 }
 
-def Merk_FailOp : Merk_Op<"fail", [Terminator]> {
+// Failure is its effect, on the failure resource, not memory.
+def Merk_FailOp : Merk_Op<"fail", [Terminator,
+    MemoryEffects<[MemWrite<Merk_FailureResource>]>]> {
   let summary = "fail";
   let description = [{
     Fails: in the condition of `merk.ite`, the else part runs; in a
@@ -1223,7 +1225,9 @@ def Merk_FailOp : Merk_Op<"fail", [Terminator]> {
   let assemblyFormat = "attr-dict";
 }
 
-def Merk_GuardOp : Merk_Op<"guard"> {
+// It may fail, its one effect, on the failure resource.
+def Merk_GuardOp : Merk_Op<"guard",
+    [MemoryEffects<[MemWrite<Merk_FailureResource>]>]> {
   let summary = "continue if a test succeeded, else fail";
   let description = [{
     A test, such as a comparison or a unification of two bound values:
