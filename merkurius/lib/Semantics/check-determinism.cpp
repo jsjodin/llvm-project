@@ -1799,8 +1799,8 @@ public:
       // mmc: "Error: unification for non-canonical type `t'/0 is not
       // guaranteed to succeed."
       messages_.Say(Where(goal->tokens),
-          "the deconstruction of %s can fail, but its type %s has a user-defined equality"_err_en_US,
-          Name(var), TypeToString(*body_.vars[var].type));
+          "%sthe deconstruction of %s can fail, but its type %s has a user-defined equality"_err_en_US,
+          InLoop(), Name(var), TypeToString(*body_.vars[var].type));
     }
     Requirements(body_.body);
     for (auto &[goal, determinism] : body_.goals) {
@@ -2311,7 +2311,8 @@ private:
         // mmc: "Error: this `arbitrary' scope is not nested inside a
         // `promise_equivalent_solution_sets' scope."
         messages_.Say(Where(goal->tokens),
-            "this arbitrary scope is not nested inside a promise_equivalent_solution_sets scope"_err_en_US);
+            "%sthis arbitrary scope is not nested inside a promise_equivalent_solution_sets scope"_err_en_US,
+            InLoop());
       } else {
         std::vector<BodyVar> both;
         for (BodyVar var : Sorted(goal->promised)) {
@@ -2382,7 +2383,7 @@ private:
         // mmc: "Error: the `promise_equivalent_solutions' goal binds a
         // variable that is not listed: Y."
         messages_.Say(Where(goal->tokens),
-            "the %s goal binds %s: %s"_err_en_US, what,
+            "%sthe %s goal binds %s: %s"_err_en_US, InLoop(), what,
             unlisted.size() == 1 ? "a variable that is not listed"
                                  : "some variables that are not listed",
             Names(unlisted));
@@ -2390,8 +2391,8 @@ private:
       if (!extra.empty()) {
         // mmc: "Error: the `promise_equivalent_solutions' goal lists an
         // extra variable: X."
-        messages_.Say(Where(goal->tokens), "the %s goal lists %s: %s"_err_en_US,
-            what,
+        messages_.Say(Where(goal->tokens),
+            "%sthe %s goal lists %s: %s"_err_en_US, InLoop(), what,
             extra.size() == 1 ? "an extra variable" : "some extra variables",
             Names(extra));
       }
@@ -2418,8 +2419,8 @@ private:
         d.most = Solutions::Many;
       }
       messages_.Say(Where(goal->tokens),
-          "the trace goal has determinism %s, but must be det or cc_multi"_err_en_US,
-          DeterminismName(DeterminismOf(d, true)));
+          "%sthe trace goal has determinism %s, but must be det or cc_multi"_err_en_US,
+          InLoop(), DeterminismName(DeterminismOf(d, true)));
     }
     if (r.d.most == Solutions::Many) {
       r.d.most = Solutions::One;
@@ -2498,6 +2499,141 @@ private:
     causes.push_back({goal->tokens, context + text});
   }
 
+  // The loop whose loop predicate, or body predicate, a procedure is.
+  const TranslatedLoop *LoopOf(const Procedure &procedure) const {
+    const LoopTranslation *loops{
+        checking_.modes_ ? checking_.modes_->loops() : nullptr};
+    if (!loops) {
+      return nullptr;
+    }
+    const TranslatedLoop *loop{loops->Of(*procedure.symbol)};
+    return loop ? loop : loops->OfBody(*procedure.symbol);
+  }
+
+  // A call as messages name it: a loop's predicates by the loop, not by
+  // the names and modes of its translation (design document, "Loops",
+  // Errors).
+  std::string CallText(const Procedure &callee) const {
+    const TranslatedLoop *loop{LoopOf(callee)};
+    if (!loop) {
+      return "the call to " + ProcedureToString(callee);
+    }
+    std::string line{std::to_string(loop->line)};
+    return loop->loopPredicate == callee.symbol
+        ? "the loop at line " + line
+        : "the body of the loop at line " + line;
+  }
+
+  // A call of a loop's predicate that is a cause: then so are the goals in
+  // the loop that make it fail or succeed too often. Its body is analysed
+  // again, in a copy, to find them. A loop's call of itself is not one
+  // more cause, nor is a call of a loop being diagnosed already.
+  void DiagnoseCall(const Body *goal, const Procedure &callee, bool fails,
+      bool many, bool canFail, Solutions most, const std::string &context,
+      std::vector<Cause> &causes) {
+    const TranslatedLoop *loop{LoopOf(callee)};
+    if (llvm::is_contained(within_, callee.symbol)) {
+      return;
+    }
+    // A loop predicate's call of its body is the loop itself.
+    bool own{loop && loop->bodyPredicate == callee.symbol &&
+        loop->loopPredicate == body_.procedure->symbol};
+    if (!own) {
+      AddCause(causes, goal, context,
+          CallText(callee) + ' ' + Beyond(fails, many, most));
+    }
+    const ProcedureBody *body{checking_.BodyOf(callee)};
+    if (!loop || !body || !body->body) {
+      return;
+    }
+    ProcedureBody copy{*body};
+    copy.goals.clear();
+    copy.determinism.reset();
+    copy.unchecked = DeterminismUnchecked::None;
+    copy.callsUnending = false;
+    parser::Messages ignored;
+    DeterminismAnalyser inner{checking_, copy, types_, ops_, tokens_, ignored};
+    inner.within_ = within_;
+    inner.within_.push_back(callee.symbol);
+    inner.loop_ = loop;
+    inner.Run();
+    if (!copy.determinism) {
+      return;
+    }
+    inner.Diagnose(copy.body, canFail, most,
+        own ? context
+            : context + "in the loop at line " + std::to_string(loop->line) +
+                ": ",
+        causes);
+  }
+
+  // Before an error at a goal of a loop's predicates: the loop, and the
+  // clause that holds it, as mode analysis names them.
+  std::string InLoop() const {
+    if (body_.method || !checking_.modes_) {
+      return "";
+    }
+    std::optional<std::string> loop{
+        checking_.modes_->InLoop(*body_.procedure->symbol)};
+    return loop ? *loop + ": " : "";
+  }
+
+  // Whether the goal is the loop predicate's choice between the loop's end
+  // and its next iteration, which the translation puts at the loop.
+  bool IsLoopControl(const Body *goal) const {
+    return loop_ && loop_->loopPredicate == body_.procedure->symbol &&
+        goal->tokens.first == loop_->loop->tokens.first;
+  }
+
+  // The iterator of the loop whose predicate this is, if the translation
+  // made the goal from it.
+  const LoopIterator *IteratorOf(const Body *goal) const {
+    if (!loop_ || loop_->loopPredicate != body_.procedure->symbol) {
+      return nullptr;
+    }
+    for (const LoopIterator &iterator : loop_->loop->iterators) {
+      if (iterator.tokens.first == goal->tokens.first &&
+          iterator.tokens.last == goal->tokens.last) {
+        return &iterator;
+      }
+    }
+    return nullptr;
+  }
+
+  // A goal of an iterator that can fail, as the iterator the user wrote: a
+  // count whose Hi, or a fromto whose Last, is bound before the loop is a
+  // test at the loop's end, which fails unless the iterations end there.
+  std::optional<std::string> IteratorCause(
+      const Body *goal, bool fails, bool many, Solutions most) const {
+    const LoopIterator *iterator{IteratorOf(goal)};
+    if (!iterator) {
+      return std::nullopt;
+    }
+    parser::CharBlock text{
+        tokens_.tokens[iterator->tokens.first].spelling.begin(),
+        tokens_.tokens[iterator->tokens.last].spelling.end()};
+    std::string cause{text.ToString() + ' ' + Beyond(fails, many, most)};
+    if (goal->kind == BodyKind::Unify && fails && !many) {
+      switch (iterator->kind) {
+      case parser::LoopIteratorKind::Count:
+        cause += ": " + Name(goal->left) +
+            " is bound before the loop, so the loop fails unless the count "
+            "ends at " +
+            Name(goal->left);
+        break;
+      case parser::LoopIteratorKind::Fromto:
+        cause += ": " + Name(goal->left) +
+            " is bound before the loop, so the loop fails unless its last "
+            "value is " +
+            Name(goal->left);
+        break;
+      default:
+        break;
+      }
+    }
+    return cause;
+  }
+
   // The goals in `goal` that make it fail, or succeed more than `most`
   // times, beyond what is allowed (Henderson, Somogyi and Conway, section
   // 5.3).
@@ -2528,10 +2664,12 @@ private:
           (goal->switchTest && goal->arguments.empty() && !context.empty())) {
         return;
       }
-      if (goal->unify == UnifyKind::Call) {
-        AddCause(causes, goal, context,
-            "the call to " + ProcedureToString(*goal->modes->callee) + ' ' +
-                Beyond(fails, many, most));
+      if (std::optional<std::string> cause{
+              IteratorCause(goal, fails, many, most)}) {
+        AddCause(causes, goal, context, *cause);
+      } else if (goal->unify == UnifyKind::Call) {
+        DiagnoseCall(goal, *goal->modes->callee, fails, many, canFail, most,
+            context, causes);
       } else if (goal->isVar) {
         AddCause(causes, goal, context,
             "the unification of " + Name(goal->left) + " and " +
@@ -2543,9 +2681,8 @@ private:
       }
       return;
     case BodyKind::Call:
-      AddCause(causes, goal, context,
-          "the call to " + ProcedureToString(*goal->modes->callee) + ' ' +
-              Beyond(fails, many, most));
+      DiagnoseCall(goal, *goal->modes->callee, fails, many, canFail, most,
+          context, causes);
       return;
     case BodyKind::HOCall:
       AddCause(causes, goal, context,
@@ -2598,9 +2735,12 @@ private:
         for (const InstFunctor &other : c.others) {
           functors += " or " + FunctorText(other);
         }
+        // A loop's switch between its end and its next iteration, on a
+        // foreach's list, is the loop itself, not a switch the user wrote.
         Diagnose(c.goal, canFail, inner,
-            context + "in the case " + functors + " of the switch on " +
-                Name(goal->switchVar) + ": ",
+            IsLoopControl(goal) ? context
+                                : context + "in the case " + functors +
+                    " of the switch on " + Name(goal->switchVar) + ": ",
             causes);
       }
       return;
@@ -2745,8 +2885,9 @@ private:
       // `det', but its actual determinism is `semidet'."
       if (actual != *goal->required) {
         auto &message{messages_.Say(Where(goal->tokens),
-            "the goal in this scope is required to be %s, but its determinism is %s"_err_en_US,
-            DeterminismName(*goal->required), DeterminismName(actual))};
+            "%sthe goal in this scope is required to be %s, but its determinism is %s"_err_en_US,
+            InLoop(), DeterminismName(*goal->required),
+            DeterminismName(actual))};
         Report(message, inner, *goal->required);
       }
       return;
@@ -2765,7 +2906,8 @@ private:
       // mmc: "Error: the goal inside the require_complete_switch [X] scope
       // is not a switch on `X'."
       messages_.Say(Where(goal->tokens),
-          "the goal inside the %s [%s] scope is not a switch on %s"_err_en_US,
+          "%sthe goal inside the %s [%s] scope is not a switch on %s"_err_en_US,
+          InLoop(),
           goal->required ? std::string{"require_switch_arms_"} +
                   DeterminismName(*goal->required)
                          : std::string{"require_complete_switch"},
@@ -2779,12 +2921,12 @@ private:
         std::vector<std::string> missing{Missing(inner)};
         if (missing.empty()) {
           messages_.Say(Where(goal->tokens),
-              "the switch on %s is required to be complete, but it is not"_err_en_US,
-              var);
+              "%sthe switch on %s is required to be complete, but it is not"_err_en_US,
+              InLoop(), var);
         } else {
           messages_.Say(Where(goal->tokens),
-              "the switch on %s is required to be complete, but it does not cover %s"_err_en_US,
-              var, llvm::join(missing, ", "));
+              "%sthe switch on %s is required to be complete, but it does not cover %s"_err_en_US,
+              InLoop(), var, llvm::join(missing, ", "));
         }
       }
       return;
@@ -2809,8 +2951,8 @@ private:
       // determinism that is acceptable in a `det' context, but the actual
       // determinism of the arm for r1.b/0 is `semidet'." At the arm.
       auto &message{messages_.Say(Where(c.goal->tokens),
-          "the arms of the switch on %s are required to have a determinism acceptable in a %s context, but the arm for %s is %s"_err_en_US,
-          var, DeterminismName(*goal->required), functors,
+          "%sthe arms of the switch on %s are required to have a determinism acceptable in a %s context, but the arm for %s is %s"_err_en_US,
+          InLoop(), var, DeterminismName(*goal->required), functors,
           DeterminismName(DeterminismOf(d, first)))};
       Report(message, c.goal, *goal->required);
     }
@@ -2901,8 +3043,8 @@ private:
     // mmc: "Error: call to predicate `p'/1 with determinism `cc_multi'
     // occurs in a context which requires all solutions."
     auto &message{messages_.Say(Where(goal->tokens),
-        "%s with determinism %s is in a context that requires all solutions"_err_en_US,
-        what, DeterminismName(determinism))};
+        "%s%s with determinism %s is in a context that requires all solutions"_err_en_US,
+        InLoop(), what, DeterminismName(determinism))};
     std::vector<Cause> causes;
     for (const Body *g : context.failing) {
       Diagnose(g, false, Solutions::Many, "", causes);
@@ -2968,16 +3110,14 @@ private:
         Contexts(goal->lambda, {IsCommittedChoice(declared), {}});
       } else if (goal->unify == UnifyKind::Call) {
         const Procedure &callee{*goal->modes->callee};
-        CheckCommitted(goal, context, *Of(callee),
-            "the call to " + ProcedureToString(callee));
+        CheckCommitted(goal, context, *Of(callee), CallText(callee));
       } else if (noncanonical_.count(goal)) {
         CheckNoncanonical(goal, goal->left, context);
       }
       return false;
     case BodyKind::Call: {
       const Procedure &callee{*goal->modes->callee};
-      CheckCommitted(goal, context, *Of(callee),
-          "the call to " + ProcedureToString(callee));
+      CheckCommitted(goal, context, *Of(callee), CallText(callee));
       return false;
     }
     case BodyKind::HOCall:
@@ -3085,8 +3225,8 @@ private:
         // mmc: "Determinism error in lambda expression. Declared `det',
         // inferred `semidet''."
         auto &message{messages_.Say(Where(goal->tokens),
-            "the lambda expression is declared %s, but its determinism is inferred to be %s"_err_en_US,
-            DeterminismName(declared),
+            "%sthe lambda expression is declared %s, but its determinism is inferred to be %s"_err_en_US,
+            InLoop(), DeterminismName(declared),
             DeterminismName(DeterminismOf(d, IsCommittedChoice(declared))))};
         Report(message, goal->lambda, declared);
       }
@@ -3150,6 +3290,11 @@ private:
   // once because of that.
   std::set<const Body *> unseen_;
   std::set<const Body *> pruned_;
+  // The loop predicates whose goals a diagnosis is in, from the
+  // outermost: their calls are not diagnosed again.
+  std::vector<const Symbol *> within_;
+  // In a diagnosis in a loop's predicate, the loop.
+  const TranslatedLoop *loop_{nullptr};
   // The promise_equivalent_solution_sets scopes that the goal is in, and
   // the determinism casts checked, by their first token.
   std::vector<const Body *> sets_;

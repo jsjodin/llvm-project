@@ -9573,22 +9573,6 @@ Under the first rule a hole in a pattern is a mode error, as a lambda that
 captures a variable that is not ground is, so nothing compiles now that
 the second rule would change.
 
-## Do loops: what is left
-
-- **Errors that name the translation (2027-01-01).** Mode and uniqueness
-  errors in a loop name the loop and the clause that holds it. A
-  determinism error does not: it names the loop's predicate and its
-  inferred modes, as in "because: the call to p__loop_6_15(di, in, in, di)
-  can fail", for a `det` loop whose count's `Hi` is bound before it. It
-  should say "the loop at line 6 can fail", and why: here, a count with a
-  bound `Hi` fails unless the count matches. The modes are the inferred
-  ones, `di` for plain ints, because the call passes freshly made
-  constants; they are harmless, but no user wrote them. An error naming
-  the translation's variables, as `HeadVar__2` for `Hi`, was seen on
-  2027-01-01 while the implied-mode fix was being made, but six loops
-  tried after it gave none. A test in `extensions/do-loops/` for each
-  kind of error keeps them named.
-
 ## Open types: what is left
 
 Open types are built (design document, Language extensions, "Open terms as
