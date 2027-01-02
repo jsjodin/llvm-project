@@ -535,6 +535,9 @@ private:
       mlir::Value array, mlir::Value index, std::int64_t width, mlir::Location);
   // A function of the runtime library, declared once.
   llvm::DenseMap<mlir::Operation *, llvm::SmallVector<bool>> foreignWords_;
+  // What a note says a procedure's word argument holds, kept for LowerProc
+  // from before MarkSafepoints, which reads the notes and erases them.
+  llvm::DenseMap<mlir::Value, mlir::Type> notedArguments_;
   void LowerMathToCalls(bool all);
   // The libm functions LowerMathToCalls calls, which the device link
   // resolves from LLVM libc's libm.
@@ -1832,13 +1835,19 @@ void Lowerer::LowerProc(merk::ProcOp proc) {
     for (auto [i, declared] : llvm::enumerate(type.getInputs())) {
       mlir::Type input{declared};
       // A word the procedure makes a value of one type, as a unify or
-      // compare entry does, is of that type.
+      // compare entry does, is of that type; else one that a note says
+      // holds a value of a type, as a word passed on does (NoteWordType).
       if (mlir::isa<merk::WordType>(input) && !proc.isExternal()) {
-        for (mlir::Operation *user :
-            proc.getBody().front().getArgument(i).getUsers()) {
+        mlir::Value argument{proc.getBody().front().getArgument(i)};
+        for (mlir::Operation *user : argument.getUsers()) {
           if (mlir::isa<merk::FromWordOp>(user)) {
             input = user->getResult(0).getType();
             break;
+          }
+        }
+        if (mlir::isa<merk::WordType>(input)) {
+          if (mlir::Type noted{notedArguments_.lookup(argument)}) {
+            input = noted;
           }
         }
       }
@@ -7207,6 +7216,15 @@ llvm::LogicalResult Lowerer::Lower() {
   EraseUnusedOps(module_);
   // After that pass, which looks for a call next to the cells it fills.
   if (!device_) {
+    // The notes of the arguments' types, which LowerProc needs too.
+    module_.walk([&](merk::RootTypeOp note) {
+      auto argument{mlir::dyn_cast<mlir::BlockArgument>(note.getValue())};
+      if (mlir::TypeAttr described{note.getDescribedAttr()};
+          described && argument && argument.getOwner()->isEntryBlock() &&
+          mlir::isa<merk::ProcOp>(argument.getOwner()->getParentOp())) {
+        notedArguments_.try_emplace(argument, described.getValue());
+      }
+    });
     MarkSafepoints(module_);
   } else {
     module_.walk([](merk::RootTypeOp note) { note.erase(); });
